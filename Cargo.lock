@@ -523,7 +523,9 @@ dependencies = [
  "clap",
  "crossbeam-channel",
  "crossterm",
+ "f8nt-audio",
  "f8nt-radio",
+ "f8nt-radio-audio",
  "f8nt-radio-flex",
  "f8nt-radio-hamlib",
  "f8nt-radio-sim",
@@ -537,10 +539,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "f8nt-audio"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "crossbeam-channel",
+ "f8nt-radio",
+]
+
+[[package]]
 name = "f8nt-radio"
 version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
+]
+
+[[package]]
+name = "f8nt-radio-audio"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "f8nt-audio",
+ "f8nt-radio",
 ]
 
 [[package]]
@@ -555,8 +575,8 @@ dependencies = [
 name = "f8nt-radio-hamlib"
 version = "0.1.0"
 dependencies = [
- "cpal",
  "crossbeam-channel",
+ "f8nt-audio",
  "f8nt-radio",
 ]
 

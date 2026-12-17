@@ -1,0 +1,11 @@
+[package]
+name = "f8nt-radio-audio"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Direct soundcard (manual / VOX) radio driver for F8nt"
+
+[dependencies]
+f8nt-radio = { path = "../f8nt-radio" }
+f8nt-audio = { path = "../f8nt-audio" }
+crossbeam-channel = "0.5"

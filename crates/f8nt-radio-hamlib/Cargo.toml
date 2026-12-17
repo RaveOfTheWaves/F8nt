@@ -7,5 +7,5 @@ description = "Hamlib rigctld CAT/PTT + local soundcard (cpal) radio driver for 
 
 [dependencies]
 f8nt-radio = { path = "../f8nt-radio" }
+f8nt-audio = { path = "../f8nt-audio" }
 crossbeam-channel = "0.5"
-cpal = "0.15"

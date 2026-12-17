@@ -20,7 +20,8 @@
 - **Four Modular Radio Protocol Crates** (`crates/f8nt-radio` core trait + independent driver crates):
   1. **TCI (default)** (`crates/f8nt-radio-tci`): WebSocket CAT + RX/TX audio stream for ExpertSDR3 / SunSDR2 / Thetis (`ws://127.0.0.1:50001`).
   2. **FlexRadio SmartSDR** (`crates/f8nt-radio-flex`): Native SmartSDR TCP/IP control + UDP 4992 discovery + VITA-49 DAX RX/TX audio (`24 kHz`) + live VITA-49 `FWDPWR`/`SWR` meters (no virtual audio cables or CAT drivers needed). See `docs/FLEXRADIO-API.md`.
-  3. **Hamlib (`rigctld`) + Soundcard** (`crates/f8nt-radio-hamlib`): TCP CAT/PTT via `rigctld` (`127.0.0.1:4532`) paired with local `cpal` audio I/O.
+  3. **Hamlib (`rigctld`) + Soundcard** (`crates/f8nt-radio-hamlib`): TCP CAT via `rigctld` (`127.0.0.1:4532`) paired with local `cpal` audio I/O; CAT PTT or `--vox` keying.
+  4. **Direct Soundcard (VOX / Manual)** (`crates/f8nt-radio-audio`, `--radio audio` / `--radio vox`): no CAT; local soundcard in/out with radio-side VOX. Shared audio code lives in `crates/f8nt-audio`.
   4. **RF Simulator (`sim`)** (`crates/f8nt-radio-sim`): Synthesizes live FT8/FT4 CQs and responds to your calls with no radio hardware required.
 
 ---
@@ -29,7 +30,7 @@
 
 ### First-Run Setup Wizard & Config File
 
-On first launch (`./target/release/f8nt` with no flags), if no config file exists yet at `~/.config/f8nt/config.json`, **f8nt** automatically opens an interactive 4-step **Quick Start** TUI wizard to configure and save your station callsign, grid square, radio backend (TCI / Hamlib / Sim), RF power %, TX audio gain, default mode/band, and auto-arm preference.
+On first launch (`./target/release/f8nt` with no flags), if no config file exists yet at `~/.config/f8nt/config.json`, **f8nt** automatically opens an interactive 4-step **Quick Start** TUI wizard to configure and save your station callsign, grid square, radio backend (TCI / Flex / Hamlib / Direct Soundcard VOX / Sim), RF power %, TX audio gain, default mode/band, and auto-arm preference.
 
 After that, just run `f8nt` with **no arguments** — all saved preferences load automatically, and runtime adjustments (power, band, mode, TX gain, watchdogs) are retained on exit (or immediately with `:save`). Any explicit CLI flag overrides the saved config for that run.
 
@@ -78,7 +79,29 @@ cargo run --release -- \
   --mode ft8
 ```
 
-### 3. Built-in RF Simulator (No Radio Hardware Needed)
+#### Hybrid `rigctld` CAT + soundcard with VOX keying
+
+`rigctld` handles frequency, mode, S-meter and RF power while audio flows through the local soundcard. Add `--vox` to key TX via your radio's VOX (no `T 1`/`T 0` sent to `rigctld`), with an optional `--vox-lead-ms` lead-in tone (default `100`; `0` = none):
+
+```bash
+cargo run --release -- --radio hamlib --rigctld 127.0.0.1:4532 \
+  --audio-in "USB Audio" --audio-out "USB Audio" --vox --vox-lead-ms 100
+```
+
+Without `--vox`, CAT PTT is used; if `rigctld` rejects PTT (rig with no CAT PTT), f8nt logs a warning and falls back to soundcard/VOX keying for that transmission instead of dropping the CAT connection.
+
+### 3. Direct Soundcard (VOX / Manual, no CAT)
+
+Connect your radio's audio in/out to a local soundcard and enable **VOX** on the radio. F8nt plays TX audio (preceded by a short VOX trigger lead-in) and the radio keys itself. Frequency/mode are tracked locally (band switching, per-band queues and ADIF logging still work); set the radio's dial yourself. `-`/`+` and `:power` scale the TX audio level (VOX/ALC drive).
+
+```bash
+cargo run --release -- --call W1AW --grid FN31 --radio audio \
+  --audio-in "USB Audio" --audio-out "USB Audio" --vox-lead-ms 100 --band 20m
+```
+
+`--radio vox` is an alias for `--radio audio`.
+
+### 4. Built-in RF Simulator (No Radio Hardware Needed)
 
 Try the full decoder, waterfall, QSO sequencer, and call queue offline:
 
@@ -99,7 +122,7 @@ cargo run --release -- \
 |------|---------|-------------|
 | `--call <CALL>` | `N0CALL` | Your station callsign (e.g. `W1AW`) |
 | `--grid <GRID>` | `EM00` | Your 4-character Maidenhead grid square (e.g. `FN31`) |
-| `--radio <BACKEND>` | `tci` | Radio backend: `tci`, `flex`, `hamlib`, or `sim` |
+| `--radio <BACKEND>` | `tci` | Radio backend: `tci`, `flex`, `hamlib`, `audio` (alias `vox`), or `sim` |
 | `--tci-url <URL>` | `ws://127.0.0.1:50001` | TCI WebSocket URL (`--radio tci`) |
 | `--tci-trx <N>` | `0` | TCI transceiver index (`0` = RX1/TX1, `1` = RX2) |
 | `--tci-sample-rate <HZ>` | `48000` | TCI audio sample rate (`12000`, `24000`, or `48000`) |
@@ -109,8 +132,10 @@ cargo run --release -- \
 | `--flex-dax-ch <1..8>` | `1` | FlexRadio DAX audio channel (`1..=8`) |
 | `--flex-client-id <UUID>` | *(none)* | Optional MultiFLEX GUI client UUID for `client bind` |
 | `--rigctld <HOST:PORT>` | `127.0.0.1:4532` | Hamlib `rigctld` TCP address (`--radio hamlib`) |
-| `--audio-in <SUBSTR>` | system default | Soundcard input device name substring (`--radio hamlib`) |
-| `--audio-out <SUBSTR>` | system default | Soundcard output device name substring (`--radio hamlib`) |
+| `--audio-in <SUBSTR>` | system default | Soundcard input device name substring (`--radio hamlib`/`audio`) |
+| `--audio-out <SUBSTR>` | system default | Soundcard output device name substring (`--radio hamlib`/`audio`) |
+| `--vox` | `false` | Key TX via radio VOX instead of CAT PTT (`--radio hamlib`) |
+| `--vox-lead-ms <MS>` | `100` | VOX trigger lead-in before TX, `0` = none (`hamlib --vox`, `audio`) |
 | `--list-audio` | `false` | List available local soundcard input/output devices and exit |
 | `--mode <MODE>` | `ft8` | Initial digital mode: `ft8` or `ft4` |
 | `--freq <HZ>` | *(from band/mode)* | Initial dial frequency in Hz (e.g. `14074000`); overrides `--band` |

@@ -9,6 +9,10 @@ use crate::config::{CliOverrides, Config, DigitalModeArg, RadioKind};
 
 pub const CONFIG_VERSION: u32 = 1;
 
+fn default_vox_lead_ms() -> u16 {
+    100
+}
+
 /// Saved user preferences written to `~/.config/f8nt/config.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -28,6 +32,10 @@ pub struct UserSettings {
     pub rigctld: String,
     pub audio_in: Option<String>,
     pub audio_out: Option<String>,
+    #[serde(default)]
+    pub vox: bool,
+    #[serde(default = "default_vox_lead_ms")]
+    pub vox_lead_ms: u16,
     pub mode: DigitalModeArg,
     pub band: Option<String>,
     pub tx_freq: f32,
@@ -65,6 +73,8 @@ impl Default for UserSettings {
             rigctld: "127.0.0.1:4532".to_string(),
             audio_in: None,
             audio_out: None,
+            vox: false,
+            vox_lead_ms: 100,
             mode: DigitalModeArg::Ft8,
             band: Some("20M".to_string()),
             tx_freq: 1500.0,
@@ -144,6 +154,8 @@ impl UserSettings {
             rigctld: cfg.rigctld.clone(),
             audio_in: cfg.audio_in.clone(),
             audio_out: cfg.audio_out.clone(),
+            vox: cfg.vox,
+            vox_lead_ms: cfg.vox_lead_ms,
             mode: cfg.mode,
             band: cfg.band.clone(),
             tx_freq: cfg.tx_freq,
@@ -206,6 +218,12 @@ impl UserSettings {
         }
         if !cli.has("audio_out") {
             cfg.audio_out = self.audio_out.clone();
+        }
+        if !cli.has("vox") {
+            cfg.vox = self.vox;
+        }
+        if !cli.has("vox_lead_ms") {
+            cfg.vox_lead_ms = self.vox_lead_ms;
         }
         if !cli.has("mode") {
             cfg.mode = self.mode;

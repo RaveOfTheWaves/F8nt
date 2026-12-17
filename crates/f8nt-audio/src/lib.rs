@@ -1,4 +1,4 @@
-//! Local soundcard audio I/O via `cpal` (used by the Hamlib `rigctld` backend).
+//! Shared local soundcard audio I/O via `cpal` (used by the Hamlib and direct VOX backends).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,6 +67,33 @@ fn find_output_device(filter: Option<&str>) -> Option<Device> {
         }
     }
     host.default_output_device()
+}
+
+/// Frequency of the VOX trigger lead-in tone.
+pub const VOX_LEAD_TONE_HZ: f32 = 1500.0;
+/// Peak level of the VOX lead-in tone (before `gain`).
+const VOX_LEAD_PEAK: f32 = 0.5;
+
+/// Scale `samples` by `gain` and prepend a soft-ramped ~1500 Hz lead-in of
+/// `lead_ms` milliseconds so a radio's VOX trips before the first FT8 symbol.
+///
+/// `lead_ms == 0` adds no lead tone. Output is clamped to `[-1.0, 1.0]`.
+pub fn prep_vox_lead(samples: &[f32], sample_rate: u32, lead_ms: u16, gain: f32) -> Vec<f32> {
+    let gain = if gain.is_finite() { gain.max(0.0) } else { 0.0 };
+    let lead_len = (sample_rate as u64 * lead_ms as u64 / 1000) as usize;
+    let mut out = Vec::with_capacity(lead_len + samples.len());
+    let sr = sample_rate.max(1) as f32;
+    for i in 0..lead_len {
+        // Raised-sine ramp up over the first half of the lead-in, hold, so it
+        // joins the payload at full level without a click.
+        let ramp = ((i as f32 / (lead_len as f32 * 0.5).max(1.0)).min(1.0) * std::f32::consts::FRAC_PI_2)
+            .sin();
+        let t = i as f32 / sr;
+        let s = (2.0 * std::f32::consts::PI * VOX_LEAD_TONE_HZ * t).sin() * VOX_LEAD_PEAK * ramp;
+        out.push((s * gain).clamp(-1.0, 1.0));
+    }
+    out.extend(samples.iter().map(|&s| (s * gain).clamp(-1.0, 1.0)));
+    out
 }
 
 /// Manages active `cpal` RX and TX streams for soundcard-based radio operation.
@@ -330,6 +357,14 @@ impl SoundcardAudio {
         self.tx_active.store(true, Ordering::Relaxed);
     }
 
+    /// Queue TX audio with an optional VOX lead-in and gain.
+    ///
+    /// See [`prep_vox_lead`] for the lead-in shape. `lead_ms == 0` adds no lead.
+    pub fn queue_tx_with_lead(&self, samples: &[f32], sample_rate: u32, lead_ms: u16, gain: f32) {
+        let prepared = prep_vox_lead(samples, sample_rate, lead_ms, gain);
+        self.queue_tx(&prepared, sample_rate);
+    }
+
     pub fn is_tx_playing(&self) -> bool {
         self.tx_active.load(Ordering::Relaxed)
     }
@@ -343,5 +378,35 @@ impl SoundcardAudio {
 
     pub fn has_output(&self) -> bool {
         self._out_stream.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_lead_is_unchanged_at_unity_gain() {
+        let src = vec![0.1, -0.2, 0.3];
+        assert_eq!(prep_vox_lead(&src, 12_000, 0, 1.0), src);
+    }
+
+    #[test]
+    fn lead_prepends_expected_length_and_stays_in_range() {
+        let src = vec![0.9f32; 1200];
+        let out = prep_vox_lead(&src, 12_000, 100, 1.0);
+        assert_eq!(out.len(), 1200 + 1200);
+        assert!(out.iter().all(|s| (-1.0..=1.0).contains(s)));
+        assert!(out[..1200].iter().any(|s| s.abs() > 0.1));
+        assert_eq!(&out[1200..], &src[..]);
+    }
+
+    #[test]
+    fn gain_scales_and_clamps() {
+        let out = prep_vox_lead(&[0.5, -0.5], 12_000, 0, 0.5);
+        assert_eq!(out, vec![0.25, -0.25]);
+        let loud = prep_vox_lead(&[0.9, -0.9], 12_000, 20, 4.0);
+        assert!(loud.iter().all(|s| (-1.0..=1.0).contains(s)));
+        assert!(prep_vox_lead(&[0.5], 12_000, 10, 0.0).iter().all(|&s| s == 0.0));
     }
 }

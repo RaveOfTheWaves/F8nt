@@ -9,9 +9,7 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError};
 
 use f8nt_radio::{RadioCommand, RadioDriver, RadioEvent, RadioHandle, RadioState};
 
-pub mod audio;
-
-pub use audio::{list_audio_devices, SoundcardAudio};
+pub use f8nt_audio::{list_audio_devices, SoundcardAudio};
 
 /// Simple synchronous Hamlib `rigctld` TCP client.
 pub struct RigctldClient {
@@ -83,8 +81,13 @@ impl RigctldClient {
     pub fn set_ptt(&mut self, on: bool) -> std::io::Result<()> {
         let v = if on { 1 } else { 0 };
         self.send_line(&format!("T {v}"))?;
-        let _ = self.read_line()?; // RPRT 0
-        Ok(())
+        let resp = self.read_line()?;
+        match resp.strip_prefix("RPRT ").and_then(|c| c.trim().parse::<i32>().ok()) {
+            Some(code) if code < 0 => Err(std::io::Error::other(format!(
+                "rigctld rejected PTT (RPRT {code})"
+            ))),
+            _ => Ok(()),
+        }
     }
 
     pub fn get_strength(&mut self) -> std::io::Result<f32> {
@@ -169,6 +172,10 @@ pub struct HamlibConfig {
     pub audio_out: Option<String>,
     /// Dial frequency to tune on connect.
     pub initial_freq_hz: u64,
+    /// Key TX through the radio's VOX (soundcard audio) instead of CAT `T 1`/`T 0`.
+    pub vox_ptt: bool,
+    /// VOX trigger lead-in before each transmission, in ms (`0` = none).
+    pub vox_lead_ms: u16,
 }
 
 impl Default for HamlibConfig {
@@ -178,6 +185,8 @@ impl Default for HamlibConfig {
             audio_in: None,
             audio_out: None,
             initial_freq_hz: 14_074_000,
+            vox_ptt: false,
+            vox_lead_ms: 100,
         }
     }
 }
@@ -214,6 +223,8 @@ pub fn spawn(config: HamlibConfig) -> RadioHandle {
             config.audio_in,
             config.audio_out,
             config.initial_freq_hz,
+            config.vox_ptt,
+            config.vox_lead_ms,
             cmd_rx,
             evt_tx,
         );
@@ -225,10 +236,23 @@ fn run_hamlib_loop(
     audio_in: Option<String>,
     audio_out: Option<String>,
     initial_freq_hz: u64,
+    vox_ptt: bool,
+    vox_lead_ms: u16,
     cmd_rx: Receiver<RadioCommand>,
     evt_tx: Sender<RadioEvent>,
 ) {
     let audio = SoundcardAudio::open(audio_in.as_deref(), audio_out.as_deref(), evt_tx.clone());
+
+    let tx = TxMode {
+        vox_ptt,
+        vox_lead_ms,
+    };
+    if vox_ptt {
+        let _ = evt_tx.send(RadioEvent::Log(
+            "Hamlib: VOX TX — CAT for freq/mode/meters, soundcard audio keys the radio (enable VOX)"
+                .into(),
+        ));
+    }
 
     let mut state = RadioState {
         backend_name: format!("Hamlib ({addr})"),
@@ -265,7 +289,7 @@ fn run_hamlib_loop(
                 let _ = evt_tx.send(RadioEvent::Log(format!("Hamlib: connected to {addr}")));
 
                 let shutdown =
-                    run_connected_hamlib(&mut client, &audio, &mut state, &cmd_rx, &evt_tx);
+                    run_connected_hamlib(&mut client, &audio, tx, &mut state, &cmd_rx, &evt_tx);
                 if shutdown {
                     let _ = client.set_ptt(false);
                     audio.abort_tx();
@@ -300,9 +324,17 @@ fn run_hamlib_loop(
     }
 }
 
+/// How TX is keyed in the hybrid CAT + soundcard mode.
+#[derive(Debug, Clone, Copy)]
+struct TxMode {
+    vox_ptt: bool,
+    vox_lead_ms: u16,
+}
+
 fn run_connected_hamlib(
     client: &mut RigctldClient,
     audio: &SoundcardAudio,
+    tx: TxMode,
     state: &mut RadioState,
     cmd_rx: &Receiver<RadioCommand>,
     evt_tx: &Sender<RadioEvent>,
@@ -311,6 +343,7 @@ fn run_connected_hamlib(
     let mut last_tx_meter_poll = Instant::now() - Duration::from_secs(10);
     let mut tx_active = false;
     let mut tx_deadline: Option<Instant> = None;
+    let mut cat_ptt = false;
 
     loop {
         // 1. Handle outbound commands
@@ -354,15 +387,30 @@ fn run_connected_hamlib(
                     samples,
                     sample_rate,
                 }) => {
-                    if client.set_ptt(true).is_err() {
-                        return false;
+                    let mut lead_ms = tx.vox_lead_ms;
+                    if tx.vox_ptt {
+                        cat_ptt = false;
+                    } else {
+                        match client.set_ptt(true) {
+                            Ok(()) => {
+                                cat_ptt = true;
+                                lead_ms = 0;
+                            }
+                            Err(e) => {
+                                cat_ptt = false;
+                                let _ = evt_tx.send(RadioEvent::Log(format!(
+                                    "Hamlib: CAT PTT failed ({e}); falling back to soundcard VOX keying"
+                                )));
+                            }
+                        }
                     }
                     state.ptt = true;
                     tx_active = true;
-                    let dur_s = samples.len() as f64 / sample_rate.max(1) as f64;
+                    let dur_s = samples.len() as f64 / sample_rate.max(1) as f64
+                        + lead_ms as f64 / 1000.0;
                     tx_deadline = Some(Instant::now() + Duration::from_secs_f64(dur_s + 0.1));
                     if audio.has_output() {
-                        audio.queue_tx(&samples, sample_rate);
+                        audio.queue_tx_with_lead(&samples, sample_rate, lead_ms, 1.0);
                     }
                     let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
                     let _ = evt_tx.send(RadioEvent::TxStarted);
@@ -372,7 +420,10 @@ fn run_connected_hamlib(
                     if tx_active || state.ptt {
                         tx_active = false;
                         tx_deadline = None;
-                        let _ = client.set_ptt(false);
+                        if cat_ptt {
+                            let _ = client.set_ptt(false);
+                        }
+                        cat_ptt = false;
                         state.ptt = false;
                         let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
                         let _ = evt_tx.send(RadioEvent::TxFinished);
@@ -405,7 +456,10 @@ fn run_connected_hamlib(
             if done_audio || done_time {
                 tx_active = false;
                 tx_deadline = None;
-                let _ = client.set_ptt(false);
+                if cat_ptt {
+                    let _ = client.set_ptt(false);
+                }
+                cat_ptt = false;
                 state.ptt = false;
                 let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
                 let _ = evt_tx.send(RadioEvent::TxFinished);
@@ -431,7 +485,7 @@ fn run_connected_hamlib(
                 }
             }
             if let Ok(p) = client.get_ptt() {
-                if p != state.ptt {
+                if !tx.vox_ptt && p != state.ptt {
                     state.ptt = p;
                     changed = true;
                 }

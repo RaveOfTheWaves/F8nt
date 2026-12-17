@@ -1,15 +1,16 @@
 //! Radio facade: re-exports the protocol-independent contract from
 //! [`f8nt_radio`] and maps the CLI/persisted [`Config`] onto concrete
-//! protocol drivers (TCI, Hamlib, simulator).
+//! protocol drivers (TCI, Hamlib, direct soundcard/VOX, simulator).
 //!
 //! Adding a protocol means adding a crate that implements
 //! [`RadioDriver`], a [`RadioKind`] variant, and one arm in [`driver_for`].
 
 pub use f8nt_radio::*;
 
-pub use f8nt_radio_hamlib::list_audio_devices;
+pub use f8nt_audio::list_audio_devices;
 
 /// Protocol driver crates, re-exported for callers that want them directly.
+pub use f8nt_radio_audio as audio;
 pub use f8nt_radio_flex as flex;
 pub use f8nt_radio_hamlib as hamlib;
 pub use f8nt_radio_sim as sim;
@@ -41,6 +42,14 @@ pub fn driver_for(cfg: &Config) -> Box<dyn RadioDriver> {
             audio_in: cfg.audio_in.clone(),
             audio_out: cfg.audio_out.clone(),
             initial_freq_hz,
+            vox_ptt: cfg.vox,
+            vox_lead_ms: cfg.vox_lead_ms,
+        })),
+        RadioKind::Audio => Box::new(audio::AudioDriver::new(audio::AudioConfig {
+            audio_in: cfg.audio_in.clone(),
+            audio_out: cfg.audio_out.clone(),
+            vox_lead_ms: cfg.vox_lead_ms,
+            initial_freq_hz,
         })),
         RadioKind::Sim => Box::new(sim::SimDriver::new(sim::SimConfig {
             my_call: cfg.normalized_call(),
@@ -53,7 +62,7 @@ pub fn driver_for(cfg: &Config) -> Box<dyn RadioDriver> {
 /// Registry of every built-in driver, configured from `cfg`, keyed by protocol id.
 pub fn registry(cfg: &Config) -> RadioRegistry {
     let mut reg = RadioRegistry::new();
-    for kind in [RadioKind::Tci, RadioKind::Flex, RadioKind::Hamlib, RadioKind::Sim] {
+    for kind in [RadioKind::Tci, RadioKind::Flex, RadioKind::Hamlib, RadioKind::Audio, RadioKind::Sim] {
         let mut c = cfg.clone();
         c.radio = kind;
         reg.register(driver_for(&c));
@@ -77,6 +86,7 @@ mod tests {
             (RadioKind::Tci, "tci"),
             (RadioKind::Flex, "flex"),
             (RadioKind::Hamlib, "hamlib"),
+            (RadioKind::Audio, "audio"),
             (RadioKind::Sim, "sim"),
         ] {
             let mut cfg = Config::parse_from(["f8nt"]);
@@ -84,6 +94,6 @@ mod tests {
             assert_eq!(driver_for(&cfg).id(), id);
         }
         let reg = registry(&Config::parse_from(["f8nt"]));
-        assert_eq!(reg.ids(), vec!["tci", "flex", "hamlib", "sim"]);
+        assert_eq!(reg.ids(), vec!["tci", "flex", "hamlib", "audio", "sim"]);
     }
 }

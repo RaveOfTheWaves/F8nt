@@ -3,6 +3,8 @@ members = [
     ".",
     "crates/ft8-codec",
     "crates/f8nt-radio",
+    "crates/f8nt-audio",
+    "crates/f8nt-radio-audio",
     "crates/f8nt-radio-tci",
     "crates/f8nt-radio-flex",
     "crates/f8nt-radio-hamlib",
@@ -25,6 +27,8 @@ path = "src/main.rs"
 [dependencies]
 ft8-queue-engine = { path = "crates/ft8-codec" }
 f8nt-radio = { path = "crates/f8nt-radio" }
+f8nt-audio = { path = "crates/f8nt-audio" }
+f8nt-radio-audio = { path = "crates/f8nt-radio-audio" }
 f8nt-radio-tci = { path = "crates/f8nt-radio-tci" }
 f8nt-radio-flex = { path = "crates/f8nt-radio-flex" }
 f8nt-radio-hamlib = { path = "crates/f8nt-radio-hamlib" }

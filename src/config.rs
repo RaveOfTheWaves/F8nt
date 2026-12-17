@@ -17,6 +17,9 @@ pub enum RadioKind {
     Flex,
     /// Hamlib rigctld (TCP CAT/PTT) + local soundcard (cpal)
     Hamlib,
+    /// Direct soundcard in/out with radio-side VOX keying (no CAT)
+    #[value(alias = "vox")]
+    Audio,
     /// Built-in FT8/FT4 RF simulator (synthesizes live CQs & answers your calls)
     Sim,
 }
@@ -52,7 +55,7 @@ pub struct Config {
     #[arg(long, default_value = "EM00")]
     pub grid: String,
 
-    /// Radio connection backend (tci first, hamlib rigctld, or sim)
+    /// Radio connection backend (tci first, hamlib rigctld, audio/vox direct soundcard, or sim)
     #[arg(long, value_enum, default_value_t = RadioKind::Tci)]
     pub radio: RadioKind,
 
@@ -92,13 +95,21 @@ pub struct Config {
     #[arg(long, default_value = "127.0.0.1:4532")]
     pub rigctld: String,
 
-    /// Audio input device name substring (used with --radio hamlib; empty = system default)
+    /// Audio input device name substring (used with --radio hamlib/audio; empty = system default)
     #[arg(long)]
     pub audio_in: Option<String>,
 
-    /// Audio output device name substring (used with --radio hamlib; empty = system default)
+    /// Audio output device name substring (used with --radio hamlib/audio; empty = system default)
     #[arg(long)]
     pub audio_out: Option<String>,
+
+    /// Key TX via radio VOX (soundcard audio) instead of CAT PTT (used with --radio hamlib)
+    #[arg(long)]
+    pub vox: bool,
+
+    /// VOX trigger lead-in before each transmission in ms (0 = none; hamlib --vox / audio)
+    #[arg(long, default_value_t = 100)]
+    pub vox_lead_ms: u16,
 
     /// List available local soundcard input/output devices and exit
     #[arg(long)]

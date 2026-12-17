@@ -78,6 +78,7 @@ pub struct QuickStartState {
     pub rigctld: String,
     pub audio_in: String,
     pub audio_out: String,
+    pub vox_lead_str: String,
 
     // Step 3: Power & Operating defaults
     pub power_pct: u8,
@@ -129,6 +130,7 @@ impl QuickStartState {
             rigctld: settings.rigctld.clone(),
             audio_in: settings.audio_in.clone().unwrap_or_default(),
             audio_out: settings.audio_out.clone().unwrap_or_default(),
+            vox_lead_str: settings.vox_lead_ms.to_string(),
             power_pct: settings.power.unwrap_or(25).min(100),
             tx_gain_str: format!("{:.2}", settings.tx_gain),
             mode: settings.mode,
@@ -145,6 +147,7 @@ impl QuickStartState {
                 RadioKind::Tci => 4,    // backend, url, trx, sample_rate
                 RadioKind::Flex => 4,   // backend, host, slice, dax_ch
                 RadioKind::Hamlib => 4, // backend, rigctld, audio_in, audio_out
+                RadioKind::Audio => 4,  // backend, audio_in, audio_out, vox_lead_ms
                 RadioKind::Sim => 1,    // backend only
             },
             WizardStep::PowerAndMode => 5, // power, tx_gain, mode, band, arm
@@ -200,6 +203,7 @@ impl QuickStartState {
             let v = self.audio_out.trim();
             if v.is_empty() { None } else { Some(v.to_string()) }
         };
+        s.vox_lead_ms = self.vox_lead_str.trim().parse::<u16>().unwrap_or(100).min(1000);
         s.power = Some(self.power_pct.min(100));
         s.tx_gain = self
             .tx_gain_str
@@ -243,6 +247,14 @@ impl QuickStartState {
                 RadioKind::Hamlib => {
                     if !self.rigctld.trim().contains(':') {
                         self.error = Some("rigctld address should be host:port (e.g. 127.0.0.1:4532)".into());
+                        return false;
+                    }
+                    true
+                }
+                RadioKind::Audio => {
+                    let v = self.vox_lead_str.trim();
+                    if !v.is_empty() && v.parse::<u16>().map(|n| n > 1000).unwrap_or(true) {
+                        self.error = Some("VOX lead must be 0..1000 ms".into());
                         return false;
                     }
                     true
@@ -346,6 +358,7 @@ impl QuickStartState {
                     RadioKind::Tci,
                     RadioKind::Flex,
                     RadioKind::Hamlib,
+                    RadioKind::Audio,
                     RadioKind::Sim,
                 ];
                 let idx = order.iter().position(|&r| r == self.radio).unwrap_or(0) as isize;
@@ -395,6 +408,7 @@ impl QuickStartState {
                 RadioKind::Tci => self.tci_url.push(c),
                 RadioKind::Flex => self.flex_host.push(c),
                 RadioKind::Hamlib => self.rigctld.push(c),
+                RadioKind::Audio => self.audio_in.push(c),
                 RadioKind::Sim => {}
             },
             (WizardStep::Radio, 2) => match self.radio {
@@ -404,7 +418,13 @@ impl QuickStartState {
                 RadioKind::Flex if c.is_ascii_digit() && self.flex_slice.len() < 2 => {
                     self.flex_slice.push(c);
                 }
-                RadioKind::Hamlib => self.audio_in.push(c),
+                RadioKind::Hamlib | RadioKind::Audio => {
+                    if self.radio == RadioKind::Hamlib {
+                        self.audio_in.push(c)
+                    } else {
+                        self.audio_out.push(c)
+                    }
+                }
                 _ => {}
             },
             (WizardStep::Radio, 3) => match self.radio {
@@ -412,6 +432,9 @@ impl QuickStartState {
                     self.flex_dax_ch.push(c);
                 }
                 RadioKind::Hamlib => self.audio_out.push(c),
+                RadioKind::Audio if c.is_ascii_digit() && self.vox_lead_str.len() < 4 => {
+                    self.vox_lead_str.push(c);
+                }
                 _ => {}
             },
             (WizardStep::PowerAndMode, 0) if c.is_ascii_digit() => {
@@ -446,6 +469,9 @@ impl QuickStartState {
                 RadioKind::Hamlib => {
                     self.rigctld.pop();
                 }
+                RadioKind::Audio => {
+                    self.audio_in.pop();
+                }
                 RadioKind::Sim => {}
             },
             (WizardStep::Radio, 2) => match self.radio {
@@ -458,6 +484,9 @@ impl QuickStartState {
                 RadioKind::Hamlib => {
                     self.audio_in.pop();
                 }
+                RadioKind::Audio => {
+                    self.audio_out.pop();
+                }
                 RadioKind::Sim => {}
             },
             (WizardStep::Radio, 3) => match self.radio {
@@ -466,6 +495,9 @@ impl QuickStartState {
                 }
                 RadioKind::Hamlib => {
                     self.audio_out.pop();
+                }
+                RadioKind::Audio => {
+                    self.vox_lead_str.pop();
                 }
                 _ => {}
             },
@@ -592,6 +624,7 @@ pub fn render_quickstart(frame: &mut Frame, st: &QuickStartState) {
                 RadioKind::Tci => "TCI (ExpertSDR / SunSDR / Thetis)",
                 RadioKind::Flex => "FlexRadio SmartSDR (TCP + VITA-49 DAX)",
                 RadioKind::Hamlib => "Hamlib (rigctld + Soundcard)",
+                RadioKind::Audio => "Direct Soundcard (VOX / Manual)",
                 RadioKind::Sim => "RF Simulator (No Hardware)",
             };
             body.push(Line::from(Span::styled(
@@ -617,6 +650,15 @@ pub fn render_quickstart(frame: &mut Frame, st: &QuickStartState) {
                     body.push(field_line("rigctld Host:Port", &st.rigctld, st.field == 1, false));
                     body.push(field_line("Audio In (optional)", &st.audio_in, st.field == 2, false));
                     body.push(field_line("Audio Out (optional)", &st.audio_out, st.field == 3, false));
+                }
+                RadioKind::Audio => {
+                    body.push(field_line("Audio In (optional)", &st.audio_in, st.field == 1, false));
+                    body.push(field_line("Audio Out (optional)", &st.audio_out, st.field == 2, false));
+                    body.push(field_line("VOX Lead (ms)", &st.vox_lead_str, st.field == 3, false));
+                    body.push(Line::from(Span::styled(
+                        "   No CAT: set your radio to VOX; frequency changes are tracked locally.",
+                        Style::default().fg(Color::Green),
+                    )));
                 }
                 RadioKind::Sim => {
                     body.push(Line::from(Span::styled(
@@ -666,6 +708,12 @@ pub fn render_quickstart(frame: &mut Frame, st: &QuickStartState) {
                 RadioKind::Tci => format!("TCI  {} (trx {}, {} Hz)", s.tci_url, s.tci_trx, s.tci_sample_rate),
                 RadioKind::Flex => format!("FlexRadio  {}:{} (slice {}, DAX {})", s.flex_host, s.flex_port, s.flex_slice, s.flex_dax_ch),
                 RadioKind::Hamlib => format!("Hamlib  {}", s.rigctld),
+                RadioKind::Audio => format!(
+                    "Direct Soundcard (VOX)  in: {}  out: {}  lead: {} ms",
+                    s.audio_in.as_deref().unwrap_or("default"),
+                    s.audio_out.as_deref().unwrap_or("default"),
+                    s.vox_lead_ms
+                ),
                 RadioKind::Sim => "RF Simulator".to_string(),
             };
             body.push(Line::from(format!("   Radio:    {radio_desc}")));

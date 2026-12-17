@@ -1,0 +1,11 @@
+[package]
+name = "f8nt-audio"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Shared local soundcard (cpal) RX/TX audio I/O for F8nt radio drivers"
+
+[dependencies]
+f8nt-radio = { path = "../f8nt-radio" }
+crossbeam-channel = "0.5"
+cpal = "0.15"
