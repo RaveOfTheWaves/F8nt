@@ -10,11 +10,11 @@ use std::net::TcpStream;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{bounded, unbounded, Receiver, Sender, TryRecvError};
+use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{connect, Error as WsError, Message, WebSocket};
 
-use crate::radio::{resample_linear, RadioCommand, RadioEvent, RadioHandle, RadioState};
+use f8nt_radio::{resample_linear, RadioCommand, RadioDriver, RadioEvent, RadioHandle, RadioState};
 
 pub const TCI_HEADER_LEN: usize = 64;
 
@@ -291,24 +291,69 @@ fn configure_socket_timeout(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>) {
     }
 }
 
+/// Protocol id of the TCI driver.
+pub const ID: &str = "tci";
+
+/// Connection settings for the TCI backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TciConfig {
+    /// WebSocket URL, e.g. `ws://127.0.0.1:50001`.
+    pub url: String,
+    /// Transceiver index (0 = RX1/TX1, 1 = RX2).
+    pub trx: u32,
+    /// Audio sample rate to negotiate (12000, 24000 or 48000).
+    pub sample_rate: u32,
+    /// Dial frequency to tune on connect.
+    pub initial_freq_hz: u64,
+}
+
+impl Default for TciConfig {
+    fn default() -> Self {
+        Self {
+            url: "ws://127.0.0.1:50001".to_string(),
+            trx: 0,
+            sample_rate: 48_000,
+            initial_freq_hz: 14_074_000,
+        }
+    }
+}
+
+/// [`RadioDriver`] for Expert Electronics TCI.
+#[derive(Debug, Clone, Default)]
+pub struct TciDriver {
+    pub config: TciConfig,
+}
+
+impl TciDriver {
+    pub fn new(config: TciConfig) -> Self {
+        Self { config }
+    }
+}
+
+impl RadioDriver for TciDriver {
+    fn id(&self) -> &'static str {
+        ID
+    }
+    fn display_name(&self) -> &'static str {
+        "Expert Electronics TCI"
+    }
+    fn spawn(&self) -> RadioHandle {
+        spawn(self.config.clone())
+    }
+}
+
 /// Spawn the TCI radio worker thread.
-pub fn spawn(
-    url: String,
-    trx: u32,
-    desired_sample_rate: u32,
-    initial_freq_hz: u64,
-) -> RadioHandle {
-    let (cmd_tx, cmd_rx) = unbounded::<RadioCommand>();
-    let (evt_tx, evt_rx) = bounded::<RadioEvent>(256);
-
-    let worker = thread::Builder::new()
-        .name("radio-tci".to_string())
-        .spawn(move || {
-            run_tci_loop(url, trx, desired_sample_rate, initial_freq_hz, cmd_rx, evt_tx);
-        })
-        .expect("spawn radio-tci thread");
-
-    RadioHandle::new(cmd_tx, evt_rx, worker)
+pub fn spawn(config: TciConfig) -> RadioHandle {
+    RadioHandle::spawn_worker("radio-tci", move |cmd_rx, evt_tx| {
+        run_tci_loop(
+            config.url,
+            config.trx,
+            config.sample_rate,
+            config.initial_freq_hz,
+            cmd_rx,
+            evt_tx,
+        );
+    })
 }
 
 fn run_tci_loop(
@@ -987,7 +1032,12 @@ mod tests {
             assert!(got_tx_audio, "server should have received TxAudioStream");
         });
 
-        let handle = spawn(format!("ws://127.0.0.1:{port}"), 0, 12_000, 14_074_000);
+        let handle = spawn(TciConfig {
+            url: format!("ws://127.0.0.1:{port}"),
+            trx: 0,
+            sample_rate: 12_000,
+            initial_freq_hz: 14_074_000,
+        });
         let mut saw_rx = false;
         let mut saw_connected = false;
         let deadline = Instant::now() + Duration::from_secs(3);

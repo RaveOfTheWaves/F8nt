@@ -20,6 +20,11 @@ pub struct UserSettings {
     pub tci_url: String,
     pub tci_trx: u32,
     pub tci_sample_rate: u32,
+    pub flex_host: String,
+    pub flex_port: u16,
+    pub flex_slice: u32,
+    pub flex_dax_ch: u8,
+    pub flex_client_id: Option<String>,
     pub rigctld: String,
     pub audio_in: Option<String>,
     pub audio_out: Option<String>,
@@ -52,6 +57,11 @@ impl Default for UserSettings {
             tci_url: "ws://127.0.0.1:50001".to_string(),
             tci_trx: 0,
             tci_sample_rate: 48_000,
+            flex_host: "auto".to_string(),
+            flex_port: 4992,
+            flex_slice: 0,
+            flex_dax_ch: 1,
+            flex_client_id: None,
             rigctld: "127.0.0.1:4532".to_string(),
             audio_in: None,
             audio_out: None,
@@ -126,6 +136,11 @@ impl UserSettings {
             tci_url: cfg.tci_url.clone(),
             tci_trx: cfg.tci_trx,
             tci_sample_rate: cfg.tci_sample_rate,
+            flex_host: cfg.flex_host.clone(),
+            flex_port: cfg.flex_port,
+            flex_slice: cfg.flex_slice,
+            flex_dax_ch: cfg.flex_dax_ch,
+            flex_client_id: cfg.flex_client_id.clone(),
             rigctld: cfg.rigctld.clone(),
             audio_in: cfg.audio_in.clone(),
             audio_out: cfg.audio_out.clone(),
@@ -167,6 +182,21 @@ impl UserSettings {
         }
         if !cli.has("tci_sample_rate") {
             cfg.tci_sample_rate = self.tci_sample_rate;
+        }
+        if !cli.has("flex_host") {
+            cfg.flex_host = self.flex_host.clone();
+        }
+        if !cli.has("flex_port") {
+            cfg.flex_port = self.flex_port;
+        }
+        if !cli.has("flex_slice") {
+            cfg.flex_slice = self.flex_slice;
+        }
+        if !cli.has("flex_dax_ch") {
+            cfg.flex_dax_ch = self.flex_dax_ch;
+        }
+        if !cli.has("flex_client_id") {
+            cfg.flex_client_id = self.flex_client_id.clone();
         }
         if !cli.has("rigctld") {
             cfg.rigctld = self.rigctld.clone();

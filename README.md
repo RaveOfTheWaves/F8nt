@@ -17,10 +17,11 @@
   - **Watchdogs**: Configurable TX-turn limit (`--tx-turns`) and silence timeout (`--silence-timeout`) with skip cooldowns.
   - **Worked-before (`[B4]`)**: Loads and appends standard ADIF logs (`--adif`) and tracks once-per-UTC-day worked-before marks per band.
   - **State persistence**: Automatically saves and restores queues, levers, and worked-before history (`--state-file`).
-- **Three Radio Backends**:
-  1. **TCI (default)**: WebSocket CAT + RX/TX audio stream for ExpertSDR3 / SunSDR2 / Thetis (`ws://127.0.0.1:50001`).
-  2. **Hamlib (`rigctld`) + Soundcard**: TCP CAT/PTT via `rigctld` (`127.0.0.1:4532`) paired with local `cpal` audio I/O.
-  3. **RF Simulator (`sim`)**: Synthesizes live FT8/FT4 CQs and responds to your calls with no radio hardware required.
+- **Four Modular Radio Protocol Crates** (`crates/f8nt-radio` core trait + independent driver crates):
+  1. **TCI (default)** (`crates/f8nt-radio-tci`): WebSocket CAT + RX/TX audio stream for ExpertSDR3 / SunSDR2 / Thetis (`ws://127.0.0.1:50001`).
+  2. **FlexRadio SmartSDR** (`crates/f8nt-radio-flex`): Native SmartSDR TCP/IP control + UDP 4992 discovery + VITA-49 DAX RX/TX audio (`24 kHz`) + live VITA-49 `FWDPWR`/`SWR` meters (no virtual audio cables or CAT drivers needed). See `docs/FLEXRADIO-API.md`.
+  3. **Hamlib (`rigctld`) + Soundcard** (`crates/f8nt-radio-hamlib`): TCP CAT/PTT via `rigctld` (`127.0.0.1:4532`) paired with local `cpal` audio I/O.
+  4. **RF Simulator (`sim`)** (`crates/f8nt-radio-sim`): Synthesizes live FT8/FT4 CQs and responds to your calls with no radio hardware required.
 
 ---
 
@@ -98,10 +99,15 @@ cargo run --release -- \
 |------|---------|-------------|
 | `--call <CALL>` | `N0CALL` | Your station callsign (e.g. `W1AW`) |
 | `--grid <GRID>` | `EM00` | Your 4-character Maidenhead grid square (e.g. `FN31`) |
-| `--radio <BACKEND>` | `tci` | Radio backend: `tci`, `hamlib`, or `sim` |
+| `--radio <BACKEND>` | `tci` | Radio backend: `tci`, `flex`, `hamlib`, or `sim` |
 | `--tci-url <URL>` | `ws://127.0.0.1:50001` | TCI WebSocket URL (`--radio tci`) |
 | `--tci-trx <N>` | `0` | TCI transceiver index (`0` = RX1/TX1, `1` = RX2) |
 | `--tci-sample-rate <HZ>` | `48000` | TCI audio sample rate (`12000`, `24000`, or `48000`) |
+| `--flex-host <HOST\|auto>` | `auto` | FlexRadio IP/hostname, or `auto` for UDP 4992 discovery (`--radio flex`) |
+| `--flex-port <PORT>` | `4992` | FlexRadio SmartSDR TCP port (`--radio flex`) |
+| `--flex-slice <N>` | `0` | FlexRadio target slice index (`0` = Slice A) |
+| `--flex-dax-ch <1..8>` | `1` | FlexRadio DAX audio channel (`1..=8`) |
+| `--flex-client-id <UUID>` | *(none)* | Optional MultiFLEX GUI client UUID for `client bind` |
 | `--rigctld <HOST:PORT>` | `127.0.0.1:4532` | Hamlib `rigctld` TCP address (`--radio hamlib`) |
 | `--audio-in <SUBSTR>` | system default | Soundcard input device name substring (`--radio hamlib`) |
 | `--audio-out <SUBSTR>` | system default | Soundcard output device name substring (`--radio hamlib`) |

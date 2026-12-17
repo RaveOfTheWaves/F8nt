@@ -1,0 +1,9 @@
+[package]
+name = "f8nt-radio"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Protocol-independent radio contract (state, commands, events, driver trait, registry) for F8nt"
+
+[dependencies]
+crossbeam-channel = "0.5"

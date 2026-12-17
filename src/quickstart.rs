@@ -72,6 +72,9 @@ pub struct QuickStartState {
     pub tci_url: String,
     pub tci_trx: String,
     pub tci_sample_rate_idx: usize,
+    pub flex_host: String,
+    pub flex_slice: String,
+    pub flex_dax_ch: String,
     pub rigctld: String,
     pub audio_in: String,
     pub audio_out: String,
@@ -120,6 +123,9 @@ impl QuickStartState {
             tci_url: settings.tci_url.clone(),
             tci_trx: settings.tci_trx.to_string(),
             tci_sample_rate_idx: sr_idx,
+            flex_host: settings.flex_host.clone(),
+            flex_slice: settings.flex_slice.to_string(),
+            flex_dax_ch: settings.flex_dax_ch.to_string(),
             rigctld: settings.rigctld.clone(),
             audio_in: settings.audio_in.clone().unwrap_or_default(),
             audio_out: settings.audio_out.clone().unwrap_or_default(),
@@ -137,6 +143,7 @@ impl QuickStartState {
             WizardStep::Station => 2, // call, grid
             WizardStep::Radio => match self.radio {
                 RadioKind::Tci => 4,    // backend, url, trx, sample_rate
+                RadioKind::Flex => 4,   // backend, host, slice, dax_ch
                 RadioKind::Hamlib => 4, // backend, rigctld, audio_in, audio_out
                 RadioKind::Sim => 1,    // backend only
             },
@@ -173,6 +180,13 @@ impl QuickStartState {
         };
         s.tci_trx = self.tci_trx.trim().parse::<u32>().unwrap_or(0);
         s.tci_sample_rate = SAMPLE_RATES[self.tci_sample_rate_idx];
+        s.flex_host = if self.flex_host.trim().is_empty() {
+            "auto".to_string()
+        } else {
+            self.flex_host.trim().to_string()
+        };
+        s.flex_slice = self.flex_slice.trim().parse::<u32>().unwrap_or(0);
+        s.flex_dax_ch = self.flex_dax_ch.trim().parse::<u8>().unwrap_or(1).clamp(1, 8);
         s.rigctld = if self.rigctld.trim().is_empty() {
             "127.0.0.1:4532".to_string()
         } else {
@@ -225,6 +239,7 @@ impl QuickStartState {
                     }
                     true
                 }
+                RadioKind::Flex => true,
                 RadioKind::Hamlib => {
                     if !self.rigctld.trim().contains(':') {
                         self.error = Some("rigctld address should be host:port (e.g. 127.0.0.1:4532)".into());
@@ -327,7 +342,12 @@ impl QuickStartState {
     fn cycle_selector(&mut self, dir: isize) {
         match (self.step, self.field) {
             (WizardStep::Radio, 0) => {
-                let order = [RadioKind::Tci, RadioKind::Hamlib, RadioKind::Sim];
+                let order = [
+                    RadioKind::Tci,
+                    RadioKind::Flex,
+                    RadioKind::Hamlib,
+                    RadioKind::Sim,
+                ];
                 let idx = order.iter().position(|&r| r == self.radio).unwrap_or(0) as isize;
                 let next = (idx + dir).rem_euclid(order.len() as isize) as usize;
                 self.radio = order[next];
@@ -373,6 +393,7 @@ impl QuickStartState {
             }
             (WizardStep::Radio, 1) => match self.radio {
                 RadioKind::Tci => self.tci_url.push(c),
+                RadioKind::Flex => self.flex_host.push(c),
                 RadioKind::Hamlib => self.rigctld.push(c),
                 RadioKind::Sim => {}
             },
@@ -380,12 +401,19 @@ impl QuickStartState {
                 RadioKind::Tci if c.is_ascii_digit() && self.tci_trx.len() < 2 => {
                     self.tci_trx.push(c);
                 }
+                RadioKind::Flex if c.is_ascii_digit() && self.flex_slice.len() < 2 => {
+                    self.flex_slice.push(c);
+                }
                 RadioKind::Hamlib => self.audio_in.push(c),
                 _ => {}
             },
-            (WizardStep::Radio, 3) if self.radio == RadioKind::Hamlib => {
-                self.audio_out.push(c);
-            }
+            (WizardStep::Radio, 3) => match self.radio {
+                RadioKind::Flex if c.is_ascii_digit() && self.flex_dax_ch.len() < 2 => {
+                    self.flex_dax_ch.push(c);
+                }
+                RadioKind::Hamlib => self.audio_out.push(c),
+                _ => {}
+            },
             (WizardStep::PowerAndMode, 0) if c.is_ascii_digit() => {
                 let d = c.to_digit(10).unwrap() as u16;
                 let next = (self.power_pct as u16 * 10 + d).min(100) as u8;
@@ -412,6 +440,9 @@ impl QuickStartState {
                 RadioKind::Tci => {
                     self.tci_url.pop();
                 }
+                RadioKind::Flex => {
+                    self.flex_host.pop();
+                }
                 RadioKind::Hamlib => {
                     self.rigctld.pop();
                 }
@@ -421,14 +452,23 @@ impl QuickStartState {
                 RadioKind::Tci => {
                     self.tci_trx.pop();
                 }
+                RadioKind::Flex => {
+                    self.flex_slice.pop();
+                }
                 RadioKind::Hamlib => {
                     self.audio_in.pop();
                 }
                 RadioKind::Sim => {}
             },
-            (WizardStep::Radio, 3) if self.radio == RadioKind::Hamlib => {
-                self.audio_out.pop();
-            }
+            (WizardStep::Radio, 3) => match self.radio {
+                RadioKind::Flex => {
+                    self.flex_dax_ch.pop();
+                }
+                RadioKind::Hamlib => {
+                    self.audio_out.pop();
+                }
+                _ => {}
+            },
             (WizardStep::PowerAndMode, 0) => {
                 self.power_pct /= 10;
             }
@@ -550,6 +590,7 @@ pub fn render_quickstart(frame: &mut Frame, st: &QuickStartState) {
         WizardStep::Radio => {
             let radio_label = match st.radio {
                 RadioKind::Tci => "TCI (ExpertSDR / SunSDR / Thetis)",
+                RadioKind::Flex => "FlexRadio SmartSDR (TCP + VITA-49 DAX)",
                 RadioKind::Hamlib => "Hamlib (rigctld + Soundcard)",
                 RadioKind::Sim => "RF Simulator (No Hardware)",
             };
@@ -566,6 +607,11 @@ pub fn render_quickstart(frame: &mut Frame, st: &QuickStartState) {
                     body.push(field_line("TCI TRX Index", &st.tci_trx, st.field == 2, false));
                     let sr = format!("{} Hz", SAMPLE_RATES[st.tci_sample_rate_idx]);
                     body.push(field_line("Audio Sample Rate", &sr, st.field == 3, true));
+                }
+                RadioKind::Flex => {
+                    body.push(field_line("Flex Host / auto", &st.flex_host, st.field == 1, false));
+                    body.push(field_line("Slice Index (0=A)", &st.flex_slice, st.field == 2, false));
+                    body.push(field_line("DAX Channel (1-8)", &st.flex_dax_ch, st.field == 3, false));
                 }
                 RadioKind::Hamlib => {
                     body.push(field_line("rigctld Host:Port", &st.rigctld, st.field == 1, false));
@@ -618,6 +664,7 @@ pub fn render_quickstart(frame: &mut Frame, st: &QuickStartState) {
             )));
             let radio_desc = match s.radio {
                 RadioKind::Tci => format!("TCI  {} (trx {}, {} Hz)", s.tci_url, s.tci_trx, s.tci_sample_rate),
+                RadioKind::Flex => format!("FlexRadio  {}:{} (slice {}, DAX {})", s.flex_host, s.flex_port, s.flex_slice, s.flex_dax_ch),
                 RadioKind::Hamlib => format!("Hamlib  {}", s.rigctld),
                 RadioKind::Sim => "RF Simulator".to_string(),
             };

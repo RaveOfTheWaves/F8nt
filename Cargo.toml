@@ -1,5 +1,13 @@
 [workspace]
-members = [".", "crates/ft8-codec"]
+members = [
+    ".",
+    "crates/ft8-codec",
+    "crates/f8nt-radio",
+    "crates/f8nt-radio-tci",
+    "crates/f8nt-radio-flex",
+    "crates/f8nt-radio-hamlib",
+    "crates/f8nt-radio-sim",
+]
 resolver = "2"
 
 [package]
@@ -16,10 +24,13 @@ path = "src/main.rs"
 
 [dependencies]
 ft8-queue-engine = { path = "crates/ft8-codec" }
+f8nt-radio = { path = "crates/f8nt-radio" }
+f8nt-radio-tci = { path = "crates/f8nt-radio-tci" }
+f8nt-radio-flex = { path = "crates/f8nt-radio-flex" }
+f8nt-radio-hamlib = { path = "crates/f8nt-radio-hamlib" }
+f8nt-radio-sim = { path = "crates/f8nt-radio-sim" }
 ratatui = "0.29"
 crossterm = "0.28"
-tungstenite = "0.24"
-cpal = "0.15"
 rustfft = "6.2"
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }

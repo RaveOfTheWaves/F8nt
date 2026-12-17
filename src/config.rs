@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 pub enum RadioKind {
     /// Expert Electronics TCI (WebSocket CAT + RX/TX audio stream) — default / primary
     Tci,
+    /// FlexRadio SmartSDR (TCP/IP control + VITA-49 DAX RX/TX audio & meters)
+    Flex,
     /// Hamlib rigctld (TCP CAT/PTT) + local soundcard (cpal)
     Hamlib,
     /// Built-in FT8/FT4 RF simulator (synthesizes live CQs & answers your calls)
@@ -65,6 +67,26 @@ pub struct Config {
     /// TCI audio sample rate to negotiate (12000, 24000, or 48000)
     #[arg(long, default_value_t = 48_000)]
     pub tci_sample_rate: u32,
+
+    /// FlexRadio IP/hostname, or "auto" for UDP 4992 discovery (used when --radio flex)
+    #[arg(long, default_value = "auto")]
+    pub flex_host: String,
+
+    /// FlexRadio SmartSDR TCP port (used when --radio flex)
+    #[arg(long, default_value_t = 4992)]
+    pub flex_port: u16,
+
+    /// FlexRadio target slice index (0 = Slice A; used when --radio flex)
+    #[arg(long, default_value_t = 0)]
+    pub flex_slice: u32,
+
+    /// FlexRadio DAX audio channel (1..=8; used when --radio flex)
+    #[arg(long, default_value_t = 1)]
+    pub flex_dax_ch: u8,
+
+    /// Optional FlexRadio MultiFLEX GUI client UUID for `client bind`
+    #[arg(long)]
+    pub flex_client_id: Option<String>,
 
     /// Hamlib rigctld host:port (used when --radio hamlib)
     #[arg(long, default_value = "127.0.0.1:4532")]

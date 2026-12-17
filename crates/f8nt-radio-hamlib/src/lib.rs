@@ -5,10 +5,13 @@ use std::net::TcpStream;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{bounded, unbounded, Receiver, Sender, TryRecvError};
+use crossbeam_channel::{Receiver, Sender, TryRecvError};
 
-use crate::radio::audio::SoundcardAudio;
-use crate::radio::{RadioCommand, RadioEvent, RadioHandle, RadioState};
+use f8nt_radio::{RadioCommand, RadioDriver, RadioEvent, RadioHandle, RadioState};
+
+pub mod audio;
+
+pub use audio::{list_audio_devices, SoundcardAudio};
 
 /// Simple synchronous Hamlib `rigctld` TCP client.
 pub struct RigctldClient {
@@ -152,24 +155,69 @@ impl RigctldClient {
     }
 }
 
+/// Protocol id of the Hamlib driver.
+pub const ID: &str = "hamlib";
+
+/// Connection settings for the Hamlib `rigctld` + soundcard backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HamlibConfig {
+    /// `rigctld` `host:port`.
+    pub rigctld_addr: String,
+    /// Audio input device name substring (`None` = system default).
+    pub audio_in: Option<String>,
+    /// Audio output device name substring (`None` = system default).
+    pub audio_out: Option<String>,
+    /// Dial frequency to tune on connect.
+    pub initial_freq_hz: u64,
+}
+
+impl Default for HamlibConfig {
+    fn default() -> Self {
+        Self {
+            rigctld_addr: "127.0.0.1:4532".to_string(),
+            audio_in: None,
+            audio_out: None,
+            initial_freq_hz: 14_074_000,
+        }
+    }
+}
+
+/// [`RadioDriver`] for Hamlib `rigctld` CAT/PTT plus a local soundcard.
+#[derive(Debug, Clone, Default)]
+pub struct HamlibDriver {
+    pub config: HamlibConfig,
+}
+
+impl HamlibDriver {
+    pub fn new(config: HamlibConfig) -> Self {
+        Self { config }
+    }
+}
+
+impl RadioDriver for HamlibDriver {
+    fn id(&self) -> &'static str {
+        ID
+    }
+    fn display_name(&self) -> &'static str {
+        "Hamlib rigctld + soundcard"
+    }
+    fn spawn(&self) -> RadioHandle {
+        spawn(self.config.clone())
+    }
+}
+
 /// Spawn the Hamlib `rigctld` + soundcard radio worker thread.
-pub fn spawn(
-    addr: String,
-    audio_in: Option<String>,
-    audio_out: Option<String>,
-    initial_freq_hz: u64,
-) -> RadioHandle {
-    let (cmd_tx, cmd_rx) = unbounded::<RadioCommand>();
-    let (evt_tx, evt_rx) = bounded::<RadioEvent>(256);
-
-    let worker = thread::Builder::new()
-        .name("radio-hamlib".to_string())
-        .spawn(move || {
-            run_hamlib_loop(addr, audio_in, audio_out, initial_freq_hz, cmd_rx, evt_tx);
-        })
-        .expect("spawn radio-hamlib thread");
-
-    RadioHandle::new(cmd_tx, evt_rx, worker)
+pub fn spawn(config: HamlibConfig) -> RadioHandle {
+    RadioHandle::spawn_worker("radio-hamlib", move |cmd_rx, evt_tx| {
+        run_hamlib_loop(
+            config.rigctld_addr,
+            config.audio_in,
+            config.audio_out,
+            config.initial_freq_hz,
+            cmd_rx,
+            evt_tx,
+        );
+    })
 }
 
 fn run_hamlib_loop(

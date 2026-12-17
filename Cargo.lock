@@ -521,15 +521,60 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
- "cpal",
  "crossbeam-channel",
  "crossterm",
+ "f8nt-radio",
+ "f8nt-radio-flex",
+ "f8nt-radio-hamlib",
+ "f8nt-radio-sim",
+ "f8nt-radio-tci",
  "ft8-queue-engine",
  "ratatui",
  "rustfft",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "f8nt-radio"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+]
+
+[[package]]
+name = "f8nt-radio-flex"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "f8nt-radio",
+]
+
+[[package]]
+name = "f8nt-radio-hamlib"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "crossbeam-channel",
+ "f8nt-radio",
+]
+
+[[package]]
+name = "f8nt-radio-sim"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "f8nt-radio",
+ "ft8-queue-engine",
+]
+
+[[package]]
+name = "f8nt-radio-tci"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "f8nt-radio",
  "tungstenite",
 ]
 

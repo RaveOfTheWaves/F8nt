@@ -8,7 +8,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, SampleFormat, Stream};
 use crossbeam_channel::Sender;
 
-use crate::radio::{resample_linear, RadioEvent};
+use f8nt_radio::{resample_linear, RadioEvent};
 
 /// Return human-readable list of available audio input and output devices.
 pub fn list_audio_devices() -> String {

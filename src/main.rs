@@ -26,7 +26,7 @@ fn main() -> anyhow::Result<()> {
     let (mut cfg, overrides) = Config::parse_with_overrides();
 
     if cfg.list_audio {
-        println!("{}", f8nt::radio::audio::list_audio_devices());
+        println!("{}", f8nt::radio::list_audio_devices());
         return Ok(());
     }
 

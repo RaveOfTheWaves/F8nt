@@ -1,0 +1,11 @@
+[package]
+name = "f8nt-radio-tci"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Expert Electronics TCI (WebSocket CAT + RX/TX audio) radio driver for F8nt"
+
+[dependencies]
+f8nt-radio = { path = "../f8nt-radio" }
+crossbeam-channel = "0.5"
+tungstenite = "0.24"

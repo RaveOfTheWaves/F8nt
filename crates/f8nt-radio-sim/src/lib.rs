@@ -7,10 +7,10 @@
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crossbeam_channel::{bounded, unbounded, Receiver, Sender, TryRecvError};
+use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use ft8_queue_engine::{encode_message, Mode, Session, NATIVE_SAMPLE_RATE};
 
-use crate::radio::{RadioCommand, RadioEvent, RadioHandle, RadioState};
+use f8nt_radio::{RadioCommand, RadioDriver, RadioEvent, RadioHandle, RadioState};
 
 const SIM_STATIONS: &[(&str, &str, f32, &str)] = &[
     ("K1ABC", "FN42", 1120.0, ""),
@@ -19,18 +19,59 @@ const SIM_STATIONS: &[(&str, &str, f32, &str)] = &[
     ("DL2DEF", "JO31", 860.0, ""),
 ];
 
-pub fn spawn(my_call: String, mode: Mode, initial_freq_hz: u64) -> RadioHandle {
-    let (cmd_tx, cmd_rx) = unbounded::<RadioCommand>();
-    let (evt_tx, evt_rx) = bounded::<RadioEvent>(256);
+/// Protocol id of the simulator driver.
+pub const ID: &str = "sim";
 
-    let worker = thread::Builder::new()
-        .name("radio-sim".to_string())
-        .spawn(move || {
-            run_sim_loop(my_call, mode, initial_freq_hz, cmd_rx, evt_tx);
-        })
-        .expect("spawn radio-sim thread");
+/// Settings for the RF simulator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimConfig {
+    /// Operator callsign the simulated stations answer.
+    pub my_call: String,
+    /// FT8 or FT4 timing/waveforms.
+    pub mode: Mode,
+    /// Initial dial frequency.
+    pub initial_freq_hz: u64,
+}
 
-    RadioHandle::new(cmd_tx, evt_rx, worker)
+impl Default for SimConfig {
+    fn default() -> Self {
+        Self {
+            my_call: "N0CALL".to_string(),
+            mode: Mode::Ft8,
+            initial_freq_hz: 14_074_000,
+        }
+    }
+}
+
+/// [`RadioDriver`] for the built-in FT8/FT4 RF simulator.
+#[derive(Debug, Clone, Default)]
+pub struct SimDriver {
+    pub config: SimConfig,
+}
+
+impl SimDriver {
+    pub fn new(config: SimConfig) -> Self {
+        Self { config }
+    }
+}
+
+impl RadioDriver for SimDriver {
+    fn id(&self) -> &'static str {
+        ID
+    }
+    fn display_name(&self) -> &'static str {
+        "FT8/FT4 RF simulator"
+    }
+    fn spawn(&self) -> RadioHandle {
+        spawn(self.config.clone())
+    }
+}
+
+/// Spawn the simulator worker thread.
+pub fn spawn(config: SimConfig) -> RadioHandle {
+    RadioHandle::spawn_worker("radio-sim", move |cmd_rx, evt_tx| {
+        run_sim_loop(config.my_call, config.mode, config.initial_freq_hz, cmd_rx, evt_tx);
+    })
 }
 
 fn utc_now_secs() -> f64 {
