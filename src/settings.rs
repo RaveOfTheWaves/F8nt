@@ -1,0 +1,274 @@
+//! Persistent user configuration (`~/.config/f8nt/config.json`) with CLI override merging.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::{CliOverrides, Config, DigitalModeArg, RadioKind};
+
+pub const CONFIG_VERSION: u32 = 1;
+
+/// Saved user preferences written to `~/.config/f8nt/config.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct UserSettings {
+    pub version: u32,
+    pub call: String,
+    pub grid: String,
+    pub radio: RadioKind,
+    pub tci_url: String,
+    pub tci_trx: u32,
+    pub tci_sample_rate: u32,
+    pub rigctld: String,
+    pub audio_in: Option<String>,
+    pub audio_out: Option<String>,
+    pub mode: DigitalModeArg,
+    pub band: Option<String>,
+    pub tx_freq: f32,
+    pub rx_freq: f32,
+    pub tx_gain: f32,
+    pub power: Option<u8>,
+    pub depth: u8,
+    pub state_file: PathBuf,
+    pub adif: PathBuf,
+    pub bands: Option<String>,
+    pub modes: Option<String>,
+    pub call_b4: bool,
+    pub tx_turns: u32,
+    pub silence_timeout: u64,
+    pub cq_ttl: u64,
+    pub arm: bool,
+}
+
+impl Default for UserSettings {
+    fn default() -> Self {
+        let base_dir = default_config_dir();
+        Self {
+            version: CONFIG_VERSION,
+            call: "N0CALL".to_string(),
+            grid: "EM00".to_string(),
+            radio: RadioKind::Tci,
+            tci_url: "ws://127.0.0.1:50001".to_string(),
+            tci_trx: 0,
+            tci_sample_rate: 48_000,
+            rigctld: "127.0.0.1:4532".to_string(),
+            audio_in: None,
+            audio_out: None,
+            mode: DigitalModeArg::Ft8,
+            band: Some("20M".to_string()),
+            tx_freq: 1500.0,
+            rx_freq: 1500.0,
+            tx_gain: 0.5,
+            power: Some(25),
+            depth: 2,
+            state_file: base_dir.join("f8nt-queue-state.json"),
+            adif: base_dir.join("f8nt.adi"),
+            bands: None,
+            modes: None,
+            call_b4: false,
+            tx_turns: 3,
+            silence_timeout: 90,
+            cq_ttl: 600,
+            arm: false,
+        }
+    }
+}
+
+/// Default config directory (`$XDG_CONFIG_HOME/f8nt` or `$HOME/.config/f8nt`).
+pub fn default_config_dir() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join("f8nt");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home).join(".config").join("f8nt");
+        }
+    }
+    PathBuf::from(".")
+}
+
+/// Resolve the active config file path (explicit `--config` or default XDG path).
+pub fn resolve_config_path(override_path: Option<&Path>) -> PathBuf {
+    match override_path {
+        Some(p) => p.to_path_buf(),
+        None => default_config_dir().join("config.json"),
+    }
+}
+
+impl UserSettings {
+    pub fn load(path: &Path) -> std::io::Result<Self> {
+        let raw = fs::read_to_string(path)?;
+        serde_json::from_str(&raw)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        fs::write(path, format!("{json}\n"))
+    }
+
+    /// Snapshot current runtime `Config` into a persistable `UserSettings`.
+    pub fn from_config(cfg: &Config) -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            call: cfg.normalized_call(),
+            grid: cfg.normalized_grid(),
+            radio: cfg.radio,
+            tci_url: cfg.tci_url.clone(),
+            tci_trx: cfg.tci_trx,
+            tci_sample_rate: cfg.tci_sample_rate,
+            rigctld: cfg.rigctld.clone(),
+            audio_in: cfg.audio_in.clone(),
+            audio_out: cfg.audio_out.clone(),
+            mode: cfg.mode,
+            band: cfg.band.clone(),
+            tx_freq: cfg.tx_freq,
+            rx_freq: cfg.rx_freq,
+            tx_gain: cfg.tx_gain,
+            power: cfg.power,
+            depth: cfg.depth,
+            state_file: cfg.state_file.clone(),
+            adif: cfg.adif.clone(),
+            bands: cfg.bands.clone(),
+            modes: cfg.modes.clone(),
+            call_b4: cfg.call_b4,
+            tx_turns: cfg.tx_turns,
+            silence_timeout: cfg.silence_timeout,
+            cq_ttl: cfg.cq_ttl,
+            arm: cfg.arm,
+        }
+    }
+
+    /// Merge saved settings into `cfg` for any field NOT explicitly overridden on the CLI.
+    pub fn apply_to_config(&self, cfg: &mut Config, cli: &CliOverrides) {
+        if !cli.has("call") {
+            cfg.call = self.call.clone();
+        }
+        if !cli.has("grid") {
+            cfg.grid = self.grid.clone();
+        }
+        if !cli.has("radio") {
+            cfg.radio = self.radio;
+        }
+        if !cli.has("tci_url") {
+            cfg.tci_url = self.tci_url.clone();
+        }
+        if !cli.has("tci_trx") {
+            cfg.tci_trx = self.tci_trx;
+        }
+        if !cli.has("tci_sample_rate") {
+            cfg.tci_sample_rate = self.tci_sample_rate;
+        }
+        if !cli.has("rigctld") {
+            cfg.rigctld = self.rigctld.clone();
+        }
+        if !cli.has("audio_in") {
+            cfg.audio_in = self.audio_in.clone();
+        }
+        if !cli.has("audio_out") {
+            cfg.audio_out = self.audio_out.clone();
+        }
+        if !cli.has("mode") {
+            cfg.mode = self.mode;
+        }
+        if !cli.has("band") && !cli.has("freq") {
+            cfg.band = self.band.clone();
+        }
+        if !cli.has("tx_freq") {
+            cfg.tx_freq = self.tx_freq;
+        }
+        if !cli.has("rx_freq") {
+            cfg.rx_freq = self.rx_freq;
+        }
+        if !cli.has("tx_gain") {
+            cfg.tx_gain = self.tx_gain;
+        }
+        if !cli.has("power") {
+            cfg.power = self.power;
+        }
+        if !cli.has("depth") {
+            cfg.depth = self.depth;
+        }
+        if !cli.has("state_file") {
+            cfg.state_file = self.state_file.clone();
+        }
+        if !cli.has("adif") {
+            cfg.adif = self.adif.clone();
+        }
+        if !cli.has("bands") {
+            cfg.bands = self.bands.clone();
+        }
+        if !cli.has("modes") {
+            cfg.modes = self.modes.clone();
+        }
+        if !cli.has("call_b4") {
+            cfg.call_b4 = self.call_b4;
+        }
+        if !cli.has("tx_turns") {
+            cfg.tx_turns = self.tx_turns;
+        }
+        if !cli.has("silence_timeout") {
+            cfg.silence_timeout = self.silence_timeout;
+        }
+        if !cli.has("cq_ttl") {
+            cfg.cq_ttl = self.cq_ttl;
+        }
+        if !cli.has("arm") {
+            cfg.arm = self.arm;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn save_load_and_cli_override_precedence() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("nested").join("config.json");
+
+        let mut saved = UserSettings::default();
+        saved.call = "K1ABC".into();
+        saved.grid = "FN42".into();
+        saved.radio = RadioKind::Tci;
+        saved.tci_url = "ws://192.168.1.50:50001".into();
+        saved.power = Some(35);
+        saved.band = Some("40M".into());
+        saved.arm = true;
+        saved.save(&path).unwrap();
+
+        let loaded = UserSettings::load(&path).unwrap();
+        assert_eq!(loaded.call, "K1ABC");
+        assert_eq!(loaded.power, Some(35));
+        assert_eq!(loaded.tci_url, "ws://192.168.1.50:50001");
+
+        // No CLI flags -> config file wins completely
+        let (mut cfg1, ov1) = Config::parse_from_with_overrides(["f8nt"]);
+        loaded.apply_to_config(&mut cfg1, &ov1);
+        assert_eq!(cfg1.call, "K1ABC");
+        assert_eq!(cfg1.grid, "FN42");
+        assert_eq!(cfg1.power, Some(35));
+        assert_eq!(cfg1.band.as_deref(), Some("40M"));
+        assert!(cfg1.arm);
+
+        // Explicit CLI --power 60 and --call W1AW override saved values, others preserved
+        let (mut cfg2, ov2) =
+            Config::parse_from_with_overrides(["f8nt", "--call", "W1AW", "--power", "60"]);
+        loaded.apply_to_config(&mut cfg2, &ov2);
+        assert_eq!(cfg2.call, "W1AW");
+        assert_eq!(cfg2.power, Some(60));
+        assert_eq!(cfg2.grid, "FN42");
+        assert_eq!(cfg2.tci_url, "ws://192.168.1.50:50001");
+    }
+}

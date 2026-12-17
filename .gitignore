@@ -1,0 +1,8 @@
+/target/
+crates/ft8-codec/target/
+*.adi
+*.adif
+*-queue-state.json
+.DS_Store
+*.swp
+*.tmp

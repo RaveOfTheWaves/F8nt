@@ -1,0 +1,35 @@
+[workspace]
+members = [".", "crates/ft8-codec"]
+resolver = "2"
+
+[package]
+name = "f8nt"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "F8nt — Standalone TUI FT8/FT4 transceiver for faint signals, with call queue, TCI-first radio control, and Hamlib support"
+readme = "README.md"
+
+[[bin]]
+name = "f8nt"
+path = "src/main.rs"
+
+[dependencies]
+ft8-queue-engine = { path = "crates/ft8-codec" }
+ratatui = "0.29"
+crossterm = "0.28"
+tungstenite = "0.24"
+cpal = "0.15"
+rustfft = "6.2"
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = "0.4"
+crossbeam-channel = "0.5"
+anyhow = "1.0"
+
+[dev-dependencies]
+tempfile = "3.14"
+
+[profile.release]
+opt-level = 3
