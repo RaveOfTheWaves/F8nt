@@ -141,6 +141,9 @@ pub struct UiSnapshot {
     pub silence_timeout_s: u64,
     pub queue_entries: Vec<(QueueKey, QueueEntry)>,
     /// Seconds since program launch.
+    pub max_tx_watts: f32,
+    pub max_swr: f32,
+    pub tx_lockout: Option<String>,
     pub session_secs: u64,
     pub logged_banner: Option<LoggedBanner>,
     pub session_qsos: u32,

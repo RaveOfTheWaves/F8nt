@@ -314,6 +314,23 @@ fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         }
     }
 
+    if snap.max_tx_watts > 0.0 || snap.max_swr > 0.0 {
+        pills.push(Span::styled(
+            format!("  LIM:{:.0}W/{:.1}", snap.max_tx_watts, snap.max_swr),
+            Style::default().fg(Color::DarkGray),
+        ));
+    }
+    if snap.tx_lockout.is_some() {
+        pills.push(Span::raw(" "));
+        pills.push(Span::styled(
+            " TX LOCKOUT (T to clear) ",
+            Style::default()
+                .fg(Color::White)
+                .bg(Color::Red)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+
     if let Some(ref err) = snap.radio.last_error {
         pills.push(Span::raw("  "));
         pills.push(Span::styled(
@@ -886,6 +903,8 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                 format!("t:Unheard {}", fmt_expire(snap.queue_expire_s)),
                 Style::default().fg(Color::Gray),
             ),
+            Span::raw("  "),
+            Span::styled("x:Remove selected", Style::default().fg(Color::Red)),
         ]);
         frame.render_widget(Paragraph::new(rules), rules_area);
     }
@@ -1027,7 +1046,8 @@ fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             format!("[/]:Keep {}", fmt_retention(snap.cq_ttl_s)),
             Style::default().fg(Color::Gray),
         ),
-        Span::styled("  (UTC day)", Style::default().fg(Color::DarkGray)),
+        Span::raw("  "),
+        Span::styled("a:Queue +/-", Style::default().fg(Color::Yellow)),
     ]);
     frame.render_widget(Paragraph::new(footer), footer_area);
 
@@ -1324,8 +1344,8 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  C / S             Call CQ (Tx6)     |  Skip active queued target"),
         Line::from("  a / d (or Del)    Add call modal    |  Drop QSO (or del queue item)"),
         Line::from("  0-6 / :sort       Queue pane: sort Manual/Called/Loud/Soft/Near/Far"),
-        Line::from("  X x2 / m / t      Queue pane: clear all | remove after N calls | if unheard"),
-        Line::from("  h / [ ]           Recent CQs: hide logged today (UTC) | retention -/+"),
+        Line::from("  x / X x2 / m / t  Queue: remove | clear all | max calls | unheard"),
+        Line::from("  h / [ ] / a       Recent CQs: hide logged | retention | queue +/-"),
         Line::from("  [ or K / ] or J   Move selected queue entry up / down"),
         Line::from("  M / E / f / n     FT8/FT4 | Even/Odd | Hold TX freq | Cycle TX turns"),
         Line::from("  < / > / r         Adjust TX offset (-50/+50 Hz) | Jump to clear TX freq"),
@@ -1430,6 +1450,9 @@ mod tests {
                 },
             )],
             logged_banner: None,
+            max_tx_watts: 35.0,
+            max_swr: 2.0,
+            tx_lockout: None,
             session_secs: 3725,
             session_qsos: 4,
             log_total: 128,

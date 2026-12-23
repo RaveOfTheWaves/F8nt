@@ -175,6 +175,14 @@ pub struct Config {
     #[arg(long, default_value_t = 0)]
     pub queue_expire: u64,
 
+    /// Safety: stop transmitting if measured output exceeds this many watts (0 = off)
+    #[arg(long, default_value_t = 35.0)]
+    pub max_tx_watts: f32,
+
+    /// Safety: stop transmitting if SWR exceeds this value (0 = off)
+    #[arg(long, default_value_t = 2.0)]
+    pub max_swr: f32,
+
     /// Hide stations already logged today (UTC) from the Recent CQs pane
     #[arg(long)]
     pub hide_logged: bool,

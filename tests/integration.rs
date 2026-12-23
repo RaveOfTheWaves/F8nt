@@ -347,3 +347,38 @@ fn drop_qso_returns_to_armed_or_cq() {
     assert_eq!(app2.qso.dx_call, "K2DEF");
     app2.shutdown();
 }
+
+#[test]
+fn a_on_recent_cq_unadds_and_x_removes_queue_entry() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use f8nt::view::{ModalState, Pane};
+
+    let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+    let dir = TempDir::new().unwrap();
+    let mut app = make_app(&dir, &[]);
+    app.process_batch(batch(&[("CQ K1ABC FN42", -8, 1200.0)], true));
+    app.focused = Pane::RecentCqs;
+
+    // Not queued yet: 'a' opens the add modal prefilled with the CQ's call.
+    app.handle_key(key('a'));
+    assert!(matches!(app.modal, ModalState::AddCall { ref call, .. } if call == "K1ABC"));
+    app.modal = ModalState::None;
+    app.apply_command("add K1ABC");
+    assert_eq!(app.queue.flat_entries().len(), 1);
+
+    // Already queued: 'a' un-adds it.
+    app.handle_key(key('a'));
+    assert!(app.queue.flat_entries().is_empty());
+    assert!(matches!(app.modal, ModalState::None));
+
+    // 'x' in the Queue pane removes the highlighted line, even mid-QSO.
+    app.apply_command("add K1ABC");
+    app.apply_command("add W2XYZ");
+    app.focused = Pane::Queue;
+    app.queue_sel = 1;
+    app.handle_key(key('x'));
+    let left: Vec<String> = app.queue.flat_entries().into_iter().map(|(_, e)| e.call).collect();
+    assert_eq!(left.len(), 1);
+    assert_eq!(app.queue_sel, 0);
+    app.shutdown();
+}

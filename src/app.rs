@@ -27,6 +27,8 @@ pub const MAX_DECODES: usize = 300;
 pub const MAX_LOG: usize = 200;
 const FREQ_STEP_HZ: f32 = 50.0;
 const TX_START_WINDOW_S: f64 = 1.5;
+/// Ignore power/SWR readings this long after key-down (radio ramp-up transient).
+const TX_SAFETY_GRACE: std::time::Duration = std::time::Duration::from_millis(400);
 
 pub struct App {
     pub cfg: Config,
@@ -54,6 +56,10 @@ pub struct App {
 
     pub should_quit: bool,
     pub tx_in_progress: bool,
+    /// Set when a safety limit (watts / SWR) tripped; blocks all TX until cleared.
+    tx_lockout: Option<String>,
+    /// When the current transmission began (for the key-down grace period).
+    tx_active_since: Option<Instant>,
     /// Last logged QSO + when, for the banner/flash.
     logged: Option<(Instant, LoggedBanner)>,
     /// Program launch time (for the session run-time readout).
@@ -138,6 +144,8 @@ impl App {
             status_msg: None,
             should_quit: false,
             tx_in_progress: false,
+            tx_lockout: None,
+            tx_active_since: None,
             logged: None,
             started: Instant::now(),
             session_qsos: 0,
@@ -229,6 +237,7 @@ impl App {
 
     pub fn tick(&mut self) {
         self.drain_radio_events();
+        self.check_tx_safety();
 
         let clock = SlotClock::now(self.mode);
         if let Some(job) = self.dsp.poll_slot_rollover(clock, self.radio_state.dial_freq_hz) {
@@ -358,6 +367,48 @@ impl App {
         self.try_queue_pick();
     }
 
+    /// Abort and lock out TX if measured power/SWR exceed the configured limits.
+    fn check_tx_safety(&mut self) {
+        if !self.tx_in_progress {
+            self.tx_active_since = None;
+            return;
+        }
+        let since = *self.tx_active_since.get_or_insert_with(Instant::now);
+        // Ignore the key-down transient while the radio ramps up.
+        if since.elapsed() < TX_SAFETY_GRACE {
+            return;
+        }
+        let (max_w, max_swr) = (self.cfg.max_tx_watts, self.cfg.max_swr);
+        let mut reason = None;
+        if max_w > 0.0 {
+            if let Some(w) = self.radio_state.tx_power_w.filter(|w| *w > max_w) {
+                reason = Some(format!("power {w:.1}W exceeds limit {max_w:.1}W"));
+            }
+        }
+        if reason.is_none() && max_swr > 0.0 {
+            if let Some(s) = self.radio_state.tx_swr.filter(|s| *s > max_swr) {
+                reason = Some(format!("SWR {s:.2}:1 exceeds limit {max_swr:.2}:1"));
+            }
+        }
+        if let Some(r) = reason {
+            self.trip_tx_safety(r);
+        }
+    }
+
+    fn trip_tx_safety(&mut self, reason: String) {
+        self.halt_tx_now();
+        self.qso.tx_enabled = false;
+        self.queue.armed = false;
+        self.queue.clear_active();
+        self.pending_73.clear();
+        self.return_to_cq = false;
+        self.tx_is_courtesy_73 = false;
+        self.tx_active_since = None;
+        self.log(format!("SAFETY: TX stopped — {reason}"));
+        self.status_msg = Some(format!("TX LOCKOUT: {reason} (press T or :safety reset to re-enable)"));
+        self.tx_lockout = Some(reason);
+    }
+
     fn halt_tx_now(&mut self) {
         self.qso.halt_tx();
         self.radio.send(RadioCommand::AbortTx);
@@ -365,6 +416,9 @@ impl App {
     }
 
     fn try_queue_pick(&mut self) {
+        if self.tx_lockout.is_some() {
+            return;
+        }
         let busy = self.is_busy();
         let picked = self.queue.try_pick_next(
             self.cur_band(),
@@ -630,7 +684,8 @@ impl App {
     }
 
     fn maybe_start_courtesy_73(&mut self, clock: SlotClock) -> bool {
-        if self.tx_in_progress
+        if self.tx_lockout.is_some()
+            || self.tx_in_progress
             || clock.elapsed_s >= TX_START_WINDOW_S
             || self.last_tx_slot_index == Some(clock.slot_index)
         {
@@ -661,6 +716,9 @@ impl App {
     }
 
     fn maybe_start_tx(&mut self, clock: SlotClock) {
+        if self.tx_lockout.is_some() {
+            return;
+        }
         if self.maybe_start_courtesy_73(clock) {
             return;
         }
@@ -895,6 +953,24 @@ impl App {
             }
             '[' | 'K' => self.move_selected_entry(-1),
             ']' | 'J' => self.move_selected_entry(1),
+            'x' if self.focused == Pane::Queue => self.remove_selected(),
+            'a' if self.focused == Pane::RecentCqs => {
+                // Toggle: a CQ already in the queue is un-added; otherwise open the add modal.
+                let call = self
+                    .queue
+                    .sorted_recent_cqs(Instant::now())
+                    .get(self.cq_sel)
+                    .map(|c| c.call.clone());
+                match call {
+                    Some(c) if self.is_queued(&c) => {
+                        let r = self.queue.remove(&c, None);
+                        self.state_dirty = true;
+                        self.log(format!("QUEUE: {r}"));
+                        self.status_msg = Some(r);
+                    }
+                    _ => self.open_add_modal(),
+                }
+            }
             'a' => self.open_add_modal(),
             'A' => {
                 self.queue.armed = !self.queue.armed;
@@ -903,6 +979,9 @@ impl App {
                 self.status_msg = Some(format!("queue {s}"));
             }
             'T' | ' ' => {
+                if let Some(r) = self.tx_lockout.take() {
+                    self.log(format!("SAFETY: lockout cleared (was: {r})"));
+                }
                 if self.qso.tx_enabled {
                     self.halt_tx_now();
                 } else {
@@ -1045,6 +1124,15 @@ impl App {
     }
 
     fn adjust_radio_power(&mut self, delta: i16) {
+        if delta > 0 && self.cfg.max_tx_watts > 0.0 {
+            if let Some(w) = self.radio_state.tx_power_w.filter(|w| *w >= self.cfg.max_tx_watts) {
+                self.status_msg = Some(format!(
+                    "Not raising drive: last output {w:.1}W is at the {:.1}W limit",
+                    self.cfg.max_tx_watts
+                ));
+                return;
+            }
+        }
         let cur = self.radio_state.tx_drive_pct.unwrap_or(25) as i16;
         let next = (cur + delta).clamp(0, 100) as u8;
         self.set_radio_power(next);
@@ -1133,7 +1221,11 @@ impl App {
         if let Some((k, call)) = self.selected_queue_call() {
             let r = self.queue.remove(&call, Some(k));
             self.state_dirty = true;
+            self.log(format!("QUEUE: {r}"));
             self.status_msg = Some(r);
+            // Keep the highlight on the next line instead of jumping.
+            let len = self.queue.flat_entries().len();
+            self.queue_sel = self.queue_sel.min(len.saturating_sub(1));
         }
     }
 
@@ -1456,6 +1548,43 @@ impl App {
                 }
                 None => "usage: queue-expire <SEC> (0 = never)".into(),
             },
+            "max-watts" | "max-power" => match args.first().and_then(|s| s.parse::<f32>().ok()) {
+                Some(w) if w >= 0.0 => {
+                    self.cfg.max_tx_watts = w;
+                    if w == 0.0 {
+                        "max TX watts: OFF (no limit!) — :save to persist".into()
+                    } else {
+                        format!("max TX watts {w:.1}W — :save to persist")
+                    }
+                }
+                _ => format!("usage: {cmd} <WATTS> (0 = off; now {:.1})", self.cfg.max_tx_watts),
+            },
+            "max-swr" => match args.first().and_then(|s| s.parse::<f32>().ok()) {
+                Some(x) if x == 0.0 || x >= 1.0 => {
+                    self.cfg.max_swr = x;
+                    if x == 0.0 {
+                        "max SWR: OFF (no limit!) — :save to persist".into()
+                    } else {
+                        format!("max SWR {x:.2}:1 — :save to persist")
+                    }
+                }
+                _ => format!("usage: {cmd} <SWR> (0 = off; now {:.2})", self.cfg.max_swr),
+            },
+            "safety" => match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+                Some("reset" | "clear") => match self.tx_lockout.take() {
+                    Some(r) => {
+                        self.log(format!("SAFETY: lockout cleared (was: {r})"));
+                        "TX lockout cleared".into()
+                    }
+                    None => "no TX lockout active".into(),
+                },
+                _ => format!(
+                    "safety: max {:.1}W, max SWR {:.2}:1, lockout: {}",
+                    self.cfg.max_tx_watts,
+                    self.cfg.max_swr,
+                    self.tx_lockout.as_deref().unwrap_or("none")
+                ),
+            },
             "hide-logged" | "hide-worked" => {
                 match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
                     Some("on" | "1" | "true") => self.queue.hide_logged = true,
@@ -1607,6 +1736,9 @@ impl App {
                 let age_ms = t.elapsed().as_millis() as u64;
                 (age_ms < LOGGED_BANNER_MS).then(|| LoggedBanner { age_ms, ..b.clone() })
             }),
+            max_tx_watts: self.cfg.max_tx_watts,
+            max_swr: self.cfg.max_swr,
+            tx_lockout: self.tx_lockout.clone(),
             session_secs: self.started.elapsed().as_secs(),
             session_qsos: self.session_qsos,
             log_total: self.log_total,
@@ -1667,5 +1799,83 @@ impl App {
             }
         }
         self.radio.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+    use clap::Parser;
+    use std::time::Duration;
+    use tempfile::TempDir;
+
+    fn app(dir: &TempDir, extra: &[&str]) -> App {
+        let state = dir.path().join("state.json");
+        let adif = dir.path().join("log.adi");
+        let mut args = vec![
+            "f8nt", "--radio", "sim", "--call", "N0CALL", "--grid", "FN31",
+            "--state-file", state.to_str().unwrap(), "--adif", adif.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        App::new(Config::parse_from(args))
+    }
+
+    fn keyed(app: &mut App, watts: f32, swr: f32) {
+        app.tx_in_progress = true;
+        app.qso.tx_enabled = true;
+        app.radio_state.tx_power_w = Some(watts);
+        app.radio_state.tx_swr = Some(swr);
+        app.tx_active_since = Some(Instant::now() - Duration::from_secs(2));
+    }
+
+    #[test]
+    fn defaults_are_35w_and_2_0_swr() {
+        let dir = TempDir::new().unwrap();
+        let a = app(&dir, &[]);
+        assert_eq!(a.cfg.max_tx_watts, 35.0);
+        assert_eq!(a.cfg.max_swr, 2.0);
+    }
+
+    #[test]
+    fn over_power_stops_tx_and_locks_out_until_cleared() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &["--arm"]);
+        keyed(&mut a, 50.0, 1.2);
+        a.check_tx_safety();
+        assert!(a.tx_lockout.as_deref().unwrap().contains("power"));
+        assert!(!a.tx_in_progress && !a.qso.tx_enabled && !a.queue.armed);
+        // Locked out: nothing may start transmitting.
+        a.qso.tx_enabled = true;
+        let clock = SlotClock::now(a.mode);
+        a.maybe_start_tx(clock);
+        assert!(!a.tx_in_progress);
+        a.apply_command("safety reset");
+        assert!(a.tx_lockout.is_none());
+    }
+
+    #[test]
+    fn high_swr_trips_and_within_limits_does_not() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        keyed(&mut a, 30.0, 2.0); // at the limits: allowed
+        a.check_tx_safety();
+        assert!(a.tx_lockout.is_none());
+        keyed(&mut a, 30.0, 2.6);
+        a.check_tx_safety();
+        assert!(a.tx_lockout.as_deref().unwrap().contains("SWR"));
+    }
+
+    #[test]
+    fn key_down_grace_and_disabled_limits() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        keyed(&mut a, 90.0, 5.0);
+        a.tx_active_since = Some(Instant::now()); // just keyed: transient ignored
+        a.check_tx_safety();
+        assert!(a.tx_lockout.is_none());
+        let mut b = app(&dir, &["--max-tx-watts", "0", "--max-swr", "0"]);
+        keyed(&mut b, 90.0, 5.0);
+        b.check_tx_safety();
+        assert!(b.tx_lockout.is_none());
     }
 }
