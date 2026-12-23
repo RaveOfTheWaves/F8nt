@@ -560,23 +560,26 @@ impl QsoSequencer {
         let now = Utc::now();
         let start = self.qso_started_utc.unwrap_or(now);
         let total_hz = dial_freq_hz + self.tx_freq_hz.round() as u64;
+        let rst_sent = format_snr(self.rst_sent);
+        let rst_rcvd = self
+            .rst_rcvd
+            .map(format_snr)
+            .unwrap_or_else(|| "-10".to_string());
+        let comment = format!("Sent: {rst_sent} Rcvd: {rst_rcvd} | F8NT");
         Some(AdifRecord {
             call: self.dx_call.clone(),
             grid: self.dx_grid.clone(),
             mode: mode_name(mode).to_string(),
             band: freq_to_band(dial_freq_hz).to_string(),
             freq_mhz: format!("{:.6}", total_hz as f64 / 1_000_000.0),
-            rst_sent: format_snr(self.rst_sent),
-            rst_rcvd: self
-                .rst_rcvd
-                .map(format_snr)
-                .unwrap_or_else(|| "-10".to_string()),
+            rst_sent,
+            rst_rcvd,
             qso_date: start.format("%Y%m%d").to_string(),
             time_on: start.format("%H%M%S").to_string(),
             time_off: now.format("%H%M%S").to_string(),
             station_callsign: self.my_call.clone(),
             my_gridsquare: self.my_grid.clone(),
-            comment: "F8nt".to_string(),
+            comment,
         })
     }
 }
@@ -663,6 +666,7 @@ mod tests {
         assert_eq!(adif.call, "K1ABC");
         assert_eq!(adif.band, "20M");
         assert_eq!(adif.rst_rcvd, "-11");
+        assert!(adif.comment.starts_with("Sent: ") && adif.comment.contains(" Rcvd: -11") && adif.comment.ends_with("| F8NT"), "{}", adif.comment);
         assert_eq!(seq.current_tx_message(), "K1ABC W1AW 73");
     }
 
