@@ -5,6 +5,7 @@ pub mod app;
 pub mod band;
 pub mod config;
 pub mod dsp;
+pub mod pskreporter;
 pub mod qrz;
 pub mod qso;
 pub mod queue;

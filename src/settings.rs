@@ -49,6 +49,8 @@ pub struct UserSettings {
     pub adif: PathBuf,
     #[serde(default)]
     pub qrz_api_key: Option<String>,
+    #[serde(default)]
+    pub psk_reporter: bool,
     pub bands: Option<String>,
     pub modes: Option<String>,
     pub call_b4: bool,
@@ -92,6 +94,7 @@ impl Default for UserSettings {
             state_file: base_dir.join("f8nt-queue-state.json"),
             adif: base_dir.join("f8nt.adi"),
             qrz_api_key: None,
+            psk_reporter: false,
             bands: None,
             modes: None,
             call_b4: false,
@@ -176,6 +179,7 @@ impl UserSettings {
             state_file: cfg.state_file.clone(),
             adif: cfg.adif.clone(),
             qrz_api_key: cfg.qrz_api_key.clone(),
+            psk_reporter: cfg.psk_reporter,
             bands: cfg.bands.clone(),
             modes: cfg.modes.clone(),
             call_b4: cfg.call_b4,
@@ -269,6 +273,9 @@ impl UserSettings {
         }
         if !cli.has("qrz_api_key") {
             cfg.qrz_api_key = self.qrz_api_key.clone();
+        }
+        if !cli.has("psk_reporter") {
+            cfg.psk_reporter = self.psk_reporter;
         }
         if !cli.has("bands") {
             cfg.bands = self.bands.clone();

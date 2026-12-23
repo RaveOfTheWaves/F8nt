@@ -17,6 +17,7 @@ use ratatui::Frame;
 use crate::band::{freq_to_band, mode_name};
 use crate::dsp::{WATERFALL_MAX_HZ, WATERFALL_MIN_HZ};
 use crate::qso::{format_snr, TxSlot};
+use crate::queue::QueueSort;
 use crate::view::{DecodeKind, ModalState, Pane, UiSnapshot};
 
 /// Render the full FT8/FT4 transceiver TUI for the given [`UiSnapshot`].
@@ -812,19 +813,40 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     title.push(' ');
 
     let block = pane_block(title, focused);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height < 2 {
+        return;
+    }
+    let list_area = Rect { height: inner.height - 1, ..inner };
+    let footer_area = Rect { y: inner.y + inner.height - 1, height: 1, ..inner };
+
+    // Bottom index row: sort options (active one highlighted) + clear.
+    let mut footer: Vec<Span> = Vec::new();
+    for (i, s) in QueueSort::ALL.iter().enumerate() {
+        let style = if *s == snap.queue_sort {
+            Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        footer.push(Span::styled(format!("{i}:{}", s.label()), style));
+        footer.push(Span::raw(" "));
+    }
+    footer.push(Span::styled("X:Clear", Style::default().fg(Color::Red)));
+    frame.render_widget(Paragraph::new(Line::from(footer)), footer_area);
 
     if snap.queue_entries.is_empty() {
         let empty = Paragraph::new(" (queue empty — press 'a' to add call or :add CALL)")
-            .style(Style::default().fg(Color::DarkGray))
-            .block(block);
-        frame.render_widget(empty, area);
+            .style(Style::default().fg(Color::DarkGray));
+        frame.render_widget(empty, list_area);
         return;
     }
 
     let items: Vec<ListItem> = snap
         .queue_entries
         .iter()
-        .map(|(key, entry)| {
+        .enumerate()
+        .map(|(idx, (key, entry))| {
             let is_active = snap.active_queue_call.as_deref() == Some(entry.call.as_str());
             let note_part = if entry.note.is_empty() {
                 String::new()
@@ -851,11 +873,33 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                     format!(" [{}]", entry.attempts),
                     Style::default().fg(Color::DarkGray),
                 ),
+                Span::styled(
+                    format!(
+                        " {}",
+                        entry
+                            .last_snr
+                            .map(|s| format!("{s:+}dB"))
+                            .unwrap_or_else(|| "--dB".into())
+                    ),
+                    Style::default().fg(Color::White),
+                ),
+                Span::styled(
+                    format!(
+                        " {}",
+                        snap.queue_dist_km
+                            .get(idx)
+                            .copied()
+                            .flatten()
+                            .map(|d| format!("{d:.0}km"))
+                            .unwrap_or_else(|| "--km".into())
+                    ),
+                    Style::default().fg(Color::Cyan),
+                ),
             ]))
         })
         .collect();
 
-    let list = List::new(items).block(block).highlight_style(
+    let list = List::new(items).highlight_style(
         Style::default()
             .bg(if focused {
                 Color::DarkGray
@@ -866,7 +910,7 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     );
     let mut state = ListState::default();
     state.select(Some(snap.queue_sel.min(snap.queue_entries.len() - 1)));
-    frame.render_stateful_widget(list, area, &mut state);
+    frame.render_stateful_widget(list, list_area, &mut state);
 }
 
 fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
@@ -1100,7 +1144,7 @@ fn render_add_call_modal(
 }
 
 fn render_help_modal(frame: &mut Frame, area: Rect) {
-    let popup = centered_rect(76, 22, area);
+    let popup = centered_rect(76, 24, area);
     frame.render_widget(Clear, popup);
 
     let block = Block::default()
@@ -1129,6 +1173,8 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  T or Space / H    Toggle TX Enable  |  Halt TX + Disarm (Esc: Halt)"),
         Line::from("  C / S             Call CQ (Tx6)     |  Skip active queued target"),
         Line::from("  a / d (or Del)    Add call modal    |  Drop QSO (or del queue item)"),
+        Line::from("  0-6 / :sort       Queue pane: sort Manual/Called/Loud/Soft/Near/Far"),
+        Line::from("  X (twice)         Queue pane: clear the whole call queue"),
         Line::from("  [ or K / ] or J   Move selected queue entry up / down"),
         Line::from("  M / E / f / n     FT8/FT4 | Even/Odd | Hold TX freq | Cycle TX turns"),
         Line::from("  < / > / r         Adjust TX offset (-50/+50 Hz) | Jump to clear TX freq"),
@@ -1227,8 +1273,12 @@ mod tests {
                     call: "K1ABC".to_string(),
                     note: "rare".to_string(),
                     attempts: 1,
+                    last_snr: Some(-8),
+                    grid: Some("FN31".to_string()),
                 },
             )],
+            queue_sort: crate::queue::QueueSort::Manual,
+            queue_dist_km: vec![Some(1234.0)],
             levers: vec![("DX".to_string(), 50), ("POTA".to_string(), 30)],
             recent_cqs: vec![RecentCq {
                 call: "JA1XYZ".to_string(),

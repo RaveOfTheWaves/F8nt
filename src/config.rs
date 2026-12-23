@@ -163,6 +163,10 @@ pub struct Config {
     #[arg(long, alias = "qrz-key")]
     pub qrz_api_key: Option<String>,
 
+    /// Report heard stations to PSK Reporter (needs your callsign + grid)
+    #[arg(long)]
+    pub psk_reporter: bool,
+
     /// Optional comma-separated bands to watch for auto-reply (e.g. 20m,40m)
     #[arg(long)]
     pub bands: Option<String>,

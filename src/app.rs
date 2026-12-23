@@ -14,9 +14,10 @@ use crate::dsp::{
     encode_tx_audio, recommend_clear_tx_freq, DecodeBatch, DecoderWorker, RxDsp, SignalActivity,
     SlotClock,
 };
+use crate::pskreporter::{unix_now, PskReporter, Spot};
 use crate::qrz::{mask_api_key, QrzWorker};
 use crate::qso::{parse_ft8_message, DirectedPayload, ParsedMessage, QsoSequencer, QsoStage, TxSlot};
-use crate::queue::{CallQueue, QueueAction, QueueKey, RecentCq};
+use crate::queue::{CallQueue, QueueAction, QueueKey, QueueSort, RecentCq};
 use crate::radio::{spawn_radio, RadioCommand, RadioEvent, RadioHandle, RadioState};
 use crate::settings::{resolve_config_path, UserSettings};
 use crate::view::{DecodeKind, DecodeRow, ModalState, Pane, UiSnapshot};
@@ -34,6 +35,7 @@ pub struct App {
     pub dsp: RxDsp,
     pub decoder: DecoderWorker,
     pub qrz: QrzWorker,
+    pub psk: PskReporter,
     pub qso: QsoSequencer,
     pub queue: CallQueue,
     pub tx_gain: f32,
@@ -51,6 +53,8 @@ pub struct App {
 
     pub should_quit: bool,
     pub tx_in_progress: bool,
+    /// True after the first `X` press; a second consecutive `X` clears the queue.
+    clear_armed: bool,
     pub last_tx_slot_index: Option<u64>,
     /// Courtesy 73s owed to already-logged stations that keep repeating RRR/RR73
     /// while we are busy with someone else: (call, tx_even).
@@ -78,6 +82,7 @@ impl App {
             cfg.call_b4,
             cfg.arm,
         );
+        queue.my_grid = cfg.normalized_grid();
         queue.set_watch_bands(cfg.bands.as_deref());
         queue.set_watch_modes(cfg.modes.as_deref());
 
@@ -96,6 +101,8 @@ impl App {
         let radio = spawn_radio(&cfg);
         let decoder = DecoderWorker::spawn(my_call.clone(), cfg.depth, mode);
         let qrz = QrzWorker::spawn();
+        let psk = PskReporter::spawn();
+        psk.set_station(cfg.normalized_call(), cfg.normalized_grid());
 
         let mut app = Self {
             dsp: RxDsp::new(mode),
@@ -104,6 +111,7 @@ impl App {
             radio_state,
             decoder,
             qrz,
+            psk,
             qso,
             queue,
             tx_gain,
@@ -118,6 +126,7 @@ impl App {
             status_msg: None,
             should_quit: false,
             tx_in_progress: false,
+            clear_armed: false,
             last_tx_slot_index: None,
             pending_73: Vec::new(),
             tx_is_courtesy_73: false,
@@ -157,6 +166,9 @@ impl App {
         }
         if let Some(pct) = app.cfg.power {
             app.set_radio_power(pct);
+        }
+        if app.cfg.psk_reporter {
+            app.log("PSK Reporter spotting enabled".into());
         }
         if let Some(ref key) = app.cfg.qrz_api_key {
             if !key.trim().is_empty() {
@@ -210,6 +222,14 @@ impl App {
 
         while let Ok(batch) = self.decoder.result_rx.try_recv() {
             self.process_batch(batch);
+        }
+
+        while let Ok(res) = self.psk.result_rx.try_recv() {
+            if res.ok {
+                self.log(format!("PSK Reporter: {}", res.detail));
+            } else {
+                self.log(format!("PSK Reporter failed: {}", res.detail));
+            }
         }
 
         while let Ok(res) = self.qrz.result_rx.try_recv() {
@@ -347,6 +367,22 @@ impl App {
 
         for d in &batch.decodes {
             let parsed = parse_ft8_message(&d.message);
+            match &parsed {
+                ParsedMessage::Cq { call: c, grid: g, .. } if *c != my => {
+                    self.queue.observe(c, d.snr_db, g.as_deref());
+                }
+                ParsedMessage::Directed { from, payload, .. } if *from != my => {
+                    let g = match payload {
+                        DirectedPayload::Grid(g) => Some(g.as_str()),
+                        _ => None,
+                    };
+                    self.queue.observe(from, d.snr_db, g);
+                }
+                _ => {}
+            }
+            if self.cfg.psk_reporter {
+                self.report_spot(&parsed, &my, d.snr_db, d.freq_hz, &batch);
+            }
             let mut kind = DecodeKind::Normal;
             let mut call = None;
             let mut grid = None;
@@ -408,6 +444,39 @@ impl App {
         let added = self.decodes.len().saturating_sub(prev_len);
         self.trim_decodes(at_newest, added);
         self.try_queue_pick();
+    }
+
+    /// Queue the transmitting station of a decoded message for PSK Reporter.
+    fn report_spot(
+        &self,
+        parsed: &ParsedMessage,
+        my: &str,
+        snr: i32,
+        freq: f32,
+        batch: &DecodeBatch,
+    ) {
+        let (call, grid) = match parsed {
+            ParsedMessage::Cq { call, grid, .. } => (call, grid.clone()),
+            ParsedMessage::Directed { from, payload, .. } => (
+                from,
+                match payload {
+                    DirectedPayload::Grid(g) => Some(g.clone()),
+                    _ => None,
+                },
+            ),
+            ParsedMessage::FreeText(_) => return,
+        };
+        if call == my || call.contains('<') || call.is_empty() {
+            return;
+        }
+        self.psk.submit(Spot {
+            call: call.clone(),
+            grid,
+            freq_hz: batch.dial_freq_hz + freq.max(0.0) as u64,
+            snr_db: snr,
+            mode: mode_name(batch.mode).to_string(),
+            heard_unix: unix_now(),
+        });
     }
 
     fn handle_directed_to_me(
@@ -639,6 +708,9 @@ impl App {
         if key.kind == KeyEventKind::Release {
             return;
         }
+        if !matches!(key.code, KeyCode::Char('X')) {
+            self.clear_armed = false;
+        }
         match self.modal.clone() {
             ModalState::Help => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Char('?')) {
@@ -746,6 +818,12 @@ impl App {
             'j' => self.move_selection(1),
             'k' => self.move_selection(-1),
             'd' => self.on_drop_or_delete(),
+            '0'..='6' if self.focused == Pane::Queue => {
+                if let Some(s) = QueueSort::from_digit(c) {
+                    self.set_queue_sort(s);
+                }
+            }
+            'X' if self.focused == Pane::Queue => self.clear_queue_confirm(),
             '[' | 'K' => self.move_selected_entry(-1),
             ']' | 'J' => self.move_selected_entry(1),
             'a' => self.open_add_modal(),
@@ -823,6 +901,30 @@ impl App {
             ':' => self.modal = ModalState::Command { input: String::new() },
             '?' => self.modal = ModalState::Help,
             _ => {}
+        }
+    }
+
+    fn set_queue_sort(&mut self, sort: QueueSort) {
+        self.queue.sort = sort;
+        self.queue_sel = 0;
+        self.clear_armed = false;
+        let msg = format!("Queue sort: {}", sort.label());
+        self.log(msg.clone());
+        self.status_msg = Some(msg);
+    }
+
+    /// First press arms, second consecutive press clears the whole queue.
+    fn clear_queue_confirm(&mut self) {
+        if self.clear_armed {
+            self.clear_armed = false;
+            self.state_dirty = true;
+            self.queue_sel = 0;
+            let msg = self.queue.clear(None);
+            self.log(format!("Queue: {msg}"));
+            self.status_msg = Some(format!("Queue {msg}"));
+        } else {
+            self.clear_armed = true;
+            self.status_msg = Some("Press X again to clear the entire call queue (any other key cancels)".into());
         }
     }
 
@@ -970,6 +1072,10 @@ impl App {
         if self.focused != Pane::Queue {
             return;
         }
+        if self.queue.sort != QueueSort::Manual {
+            self.status_msg = Some("Manual reorder needs sort 0:Manual (press 0 in the Queue pane)".into());
+            return;
+        }
         if let Some((k, call)) = self.selected_queue_call() {
             let r = self.queue.move_entry(&call, delta, Some(k));
             self.state_dirty = true;
@@ -1114,6 +1220,16 @@ impl App {
                     self.queue.move_entry(c, if cmd == "up" { -1 } else { 1 }, None)
                 }
                 None => format!("usage: {cmd} CALL"),
+            },
+            "sort" => match args.first() {
+                None => format!("Queue sort: {} (usage: :sort manual|called-low|called-high|loud|soft|near|far)", self.queue.sort.label()),
+                Some(n) => match QueueSort::from_name(n) {
+                    Some(s) => {
+                        self.set_queue_sort(s);
+                        format!("Queue sort: {}", s.label())
+                    }
+                    None => format!("unknown sort '{n}'"),
+                },
             },
             "clear" => {
                 self.state_dirty = true;
@@ -1323,6 +1439,20 @@ impl App {
                     format!("QRZ API key set ({masked}) — run :save to persist")
                 }
             },
+            "psk" | "pskreporter" | "psk-reporter" => {
+                match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+                    Some("on" | "1" | "true") => self.cfg.psk_reporter = true,
+                    Some("off" | "0" | "false") => self.cfg.psk_reporter = false,
+                    None => {}
+                    Some(_) => return format!("usage: {cmd} [on|off]"),
+                }
+                if self.cfg.psk_reporter {
+                    self.psk.set_station(self.cfg.normalized_call(), self.cfg.normalized_grid());
+                    "PSK Reporter ON — heard stations sent every ~2 min (:save to persist)".into()
+                } else {
+                    "PSK Reporter OFF".into()
+                }
+            }
             "save" => match self.save_user_settings() {
                 Ok(p) => format!("saved settings to {}", p.display()),
                 Err(e) => format!("save failed: {e}"),
@@ -1381,6 +1511,13 @@ impl App {
             focused: self.focused,
             decode_sel: self.decode_sel,
             queue_sel: self.queue_sel,
+            queue_sort: self.queue.sort,
+            queue_dist_km: self
+                .queue
+                .flat_entries()
+                .iter()
+                .map(|(_, e)| self.queue.entry_distance_km(e))
+                .collect(),
             cq_sel: self.cq_sel,
             tx_sel: self.tx_sel,
             modal: self.modal.clone(),

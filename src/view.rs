@@ -4,7 +4,7 @@ use ft8_queue_engine::Mode;
 
 use crate::dsp::SlotClock;
 use crate::qso::{QsoStage, TxSlot};
-use crate::queue::{QueueEntry, QueueKey, RecentCq};
+use crate::queue::{QueueEntry, QueueKey, QueueSort, RecentCq};
 use crate::radio::RadioState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +112,9 @@ pub struct UiSnapshot {
     pub tx_turn_limit: u32,
     pub silence_timeout_s: u64,
     pub queue_entries: Vec<(QueueKey, QueueEntry)>,
+    pub queue_sort: QueueSort,
+    /// Distance in km per queue entry (same order as `queue_entries`).
+    pub queue_dist_km: Vec<Option<f64>>,
     pub levers: Vec<(String, i32)>,
     pub recent_cqs: Vec<RecentCq>,
 

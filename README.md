@@ -149,6 +149,7 @@ cargo run --release -- \
 | `--state-file <PATH>` | `f8nt-queue-state.json` | Queue state JSON persistence path |
 | `--adif <PATH>` | `f8nt.adi` | ADIF log file path (loaded for B4 + appended on QSO log) |
 | `--qrz-api-key <KEY>` (alias `--qrz-key`) | *(none)* | QRZ.com Logbook API key for automatic QSO upload on completion |
+| `--psk-reporter` | off | Report heard stations to PSK Reporter (UDP/IPFIX, batched every ~2 min; needs `--call` and `--grid`) |
 | `--bands <CSV>` | *(all)* | Optional comma-separated bands to watch (e.g. `20m,40m`) |
 | `--modes <CSV>` | *(all)* | Optional comma-separated modes to watch (e.g. `FT8,FT4`) |
 | `--call-b4` | `false` | Allow calling stations already worked today on the same band |
@@ -223,6 +224,8 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:silence-timeout <SEC>` | Set silence watchdog timeout in seconds (`0` = off) |
 | `:cq-ttl <SEC>` | Set Recent CQ expiration TTL in seconds (`0` = never) |
 | `:qrz-key [KEY\|clear]` (aliases `:qrz-api-key`, `:qrz`) | Set, view (masked), or clear QRZ Logbook API key for auto-upload on QSO completion |
+| `:psk [on\|off]` (alias `:pskreporter`) | Toggle PSK Reporter spotting of heard stations (`:save` to persist) |
+| `:sort [manual\|called-low\|called-high\|loud\|soft\|near\|far]` | Sort the Call Queue pane (keys `0`–`6` when the Queue pane is focused); distance uses your `--grid` |
 | `:save` | Save current preferences (call, power, band, mode, watchdogs) to config file |
 | `:quit` (alias `exit`) | Exit `f8nt` |
 

@@ -58,6 +58,105 @@ pub struct QueueEntry {
     pub note: String,
     #[serde(default)]
     pub attempts: u32,
+    /// Last SNR (dB) we heard from this station.
+    #[serde(default)]
+    pub last_snr: Option<i32>,
+    /// Last known Maidenhead grid for this station.
+    #[serde(default)]
+    pub grid: Option<String>,
+}
+
+/// Display/selection order of the Call Queue pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QueueSort {
+    /// Insertion order within each band/mode list.
+    #[default]
+    Manual,
+    CalledLow,
+    CalledHigh,
+    Loudest,
+    Softest,
+    Near,
+    Far,
+}
+
+impl QueueSort {
+    pub const ALL: [QueueSort; 7] = [
+        QueueSort::Manual,
+        QueueSort::CalledLow,
+        QueueSort::CalledHigh,
+        QueueSort::Loudest,
+        QueueSort::Softest,
+        QueueSort::Near,
+        QueueSort::Far,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            QueueSort::Manual => "Manual",
+            QueueSort::CalledLow => "Called\u{2191}",
+            QueueSort::CalledHigh => "Called\u{2193}",
+            QueueSort::Loudest => "Loud",
+            QueueSort::Softest => "Soft",
+            QueueSort::Near => "Near",
+            QueueSort::Far => "Far",
+        }
+    }
+
+    /// Digit key (`0`..`6`) that selects this sort in the Queue pane.
+    pub fn from_digit(c: char) -> Option<Self> {
+        c.to_digit(10).and_then(|d| Self::ALL.get(d as usize).copied())
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "manual" | "none" | "0" => Some(QueueSort::Manual),
+            "called-low" | "calls-low" | "low" | "1" => Some(QueueSort::CalledLow),
+            "called-high" | "calls-high" | "high" | "2" => Some(QueueSort::CalledHigh),
+            "loud" | "loudest" | "3" => Some(QueueSort::Loudest),
+            "soft" | "softest" | "4" => Some(QueueSort::Softest),
+            "near" | "nearest" | "5" => Some(QueueSort::Near),
+            "far" | "farthest" | "6" => Some(QueueSort::Far),
+            _ => None,
+        }
+    }
+}
+
+/// Center of a 4- or 6-character Maidenhead grid as (lat, lon) degrees.
+pub fn grid_to_latlon(grid: &str) -> Option<(f64, f64)> {
+    let g: Vec<u8> = grid.trim().to_ascii_uppercase().bytes().collect();
+    if g.len() < 4 || g.len() % 2 != 0 {
+        return None;
+    }
+    let (f0, f1, s0, s1) = (g[0], g[1], g[2], g[3]);
+    if !(b'A'..=b'R').contains(&f0)
+        || !(b'A'..=b'R').contains(&f1)
+        || !s0.is_ascii_digit()
+        || !s1.is_ascii_digit()
+    {
+        return None;
+    }
+    let mut lon = (f0 - b'A') as f64 * 20.0 - 180.0 + (s0 - b'0') as f64 * 2.0;
+    let mut lat = (f1 - b'A') as f64 * 10.0 - 90.0 + (s1 - b'0') as f64;
+    if g.len() >= 6 && (b'A'..=b'X').contains(&g[4]) && (b'A'..=b'X').contains(&g[5]) {
+        lon += (g[4] - b'A') as f64 * (2.0 / 24.0) + 1.0 / 24.0;
+        lat += (g[5] - b'A') as f64 * (1.0 / 24.0) + 1.0 / 48.0;
+    } else {
+        lon += 1.0;
+        lat += 0.5;
+    }
+    Some((lat, lon))
+}
+
+/// Great-circle distance in km between two Maidenhead grids.
+pub fn grid_distance_km(a: &str, b: &str) -> Option<f64> {
+    let (la1, lo1) = grid_to_latlon(a)?;
+    let (la2, lo2) = grid_to_latlon(b)?;
+    let (p1, p2) = (la1.to_radians(), la2.to_radians());
+    let dphi = p2 - p1;
+    let dl = (lo2 - lo1).to_radians();
+    let h = (dphi / 2.0).sin().powi(2) + p1.cos() * p2.cos() * (dl / 2.0).sin().powi(2);
+    Some(2.0 * 6371.0 * h.sqrt().asin())
 }
 
 #[derive(Debug, Clone)]
@@ -106,6 +205,10 @@ pub struct CallQueue {
     pub watch_bands: HashSet<String>,
     pub watch_modes: HashSet<String>,
     pub call_b4: bool,
+    /// Sort order for the Call Queue pane (display/selection only).
+    pub sort: QueueSort,
+    /// Our own grid, used for distance sorting.
+    pub my_grid: String,
 
     pub armed: bool,
     pub tx_turn_limit: u32,
@@ -134,6 +237,8 @@ impl CallQueue {
         armed: bool,
     ) -> Self {
         Self {
+            sort: QueueSort::Manual,
+            my_grid: String::new(),
             queues: BTreeMap::new(),
             levers: BTreeMap::new(),
             recent_cqs: HashMap::new(),
@@ -228,10 +333,18 @@ impl CallQueue {
             }
             return format!("{c} already in {}", key.label());
         }
+        let (last_snr, grid) = self
+            .recent_cqs
+            .get(&c)
+            .map(|cq| (Some(cq.snr), cq.grid.clone()))
+            .unwrap_or((None, None));
+        let list = self.queues.entry(key.clone()).or_default();
         list.push(QueueEntry {
             call: c.clone(),
             note: note.to_string(),
             attempts: 0,
+            last_snr,
+            grid,
         });
         if note.is_empty() {
             format!("queued {c} on {}", key.label())
@@ -345,7 +458,51 @@ impl CallQueue {
                 out.push((k.clone(), e.clone()));
             }
         }
+        let dist = |e: &QueueEntry| -> Option<f64> {
+            e.grid
+                .as_deref()
+                .and_then(|g| grid_distance_km(&self.my_grid, g))
+        };
+        // Stable sorts; stations with unknown signal/distance always go last.
+        match self.sort {
+            QueueSort::Manual => {}
+            QueueSort::CalledLow => out.sort_by_key(|(_, e)| e.attempts),
+            QueueSort::CalledHigh => out.sort_by_key(|(_, e)| std::cmp::Reverse(e.attempts)),
+            QueueSort::Loudest => out.sort_by_key(|(_, e)| std::cmp::Reverse(e.last_snr.unwrap_or(i32::MIN))),
+            QueueSort::Softest => out.sort_by_key(|(_, e)| e.last_snr.unwrap_or(i32::MAX)),
+            QueueSort::Near => out.sort_by(|(_, a), (_, b)| {
+                dist(a).unwrap_or(f64::MAX).total_cmp(&dist(b).unwrap_or(f64::MAX))
+            }),
+            QueueSort::Far => out.sort_by(|(_, a), (_, b)| {
+                let (da, db) = (dist(a), dist(b));
+                match (da, db) {
+                    (Some(x), Some(y)) => y.total_cmp(&x),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                }
+            }),
+        }
         out
+    }
+
+    /// Distance (km) from our grid to this entry, if both grids are known.
+    pub fn entry_distance_km(&self, e: &QueueEntry) -> Option<f64> {
+        e.grid
+            .as_deref()
+            .and_then(|g| grid_distance_km(&self.my_grid, g))
+    }
+
+    /// Record the latest signal/grid heard from `call` on any queued entries.
+    pub fn observe(&mut self, call: &str, snr: i32, grid: Option<&str>) {
+        for list in self.queues.values_mut() {
+            for e in list.iter_mut().filter(|e| e.call.eq_ignore_ascii_case(call)) {
+                e.last_snr = Some(snr);
+                if let Some(g) = grid {
+                    e.grid = Some(g.to_string());
+                }
+            }
+        }
     }
 
     /// Sorted recent CQs (newest first, pruned by TTL).
@@ -639,6 +796,46 @@ impl CallQueue {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn grid_distance_is_sane() {
+        let d = grid_distance_km("FN31", "IO91").unwrap();
+        assert!((5300.0..5700.0).contains(&d), "d={d}");
+        assert!(grid_distance_km("FN31", "FN31").unwrap() < 1.0);
+        assert!(grid_distance_km("bad", "FN31").is_none());
+    }
+
+    #[test]
+    fn queue_sorts_by_attempts_signal_and_distance() {
+        let mut q = CallQueue::new(3, 90, 600, false, true);
+        q.my_grid = "FN31".into();
+        let k = QueueKey::new("20m", "ft8");
+        for c in ["AA1AA", "BB2BB", "CC3CC", "DD4DD"] {
+            q.add(c, "", k.clone());
+        }
+        q.observe("AA1AA", -20, Some("IO91")); // far, soft
+        q.observe("BB2BB", -5, Some("FN32")); // near, loud
+        q.observe("CC3CC", -12, Some("DM79")); // mid
+        q.queues.get_mut(&k).unwrap()[0].attempts = 3;
+        q.queues.get_mut(&k).unwrap()[1].attempts = 1;
+        let order = |q: &CallQueue| -> Vec<String> {
+            q.flat_entries().into_iter().map(|(_, e)| e.call).collect()
+        };
+        q.sort = QueueSort::CalledLow;
+        assert_eq!(order(&q)[3], "AA1AA");
+        q.sort = QueueSort::CalledHigh;
+        assert_eq!(order(&q)[0], "AA1AA");
+        q.sort = QueueSort::Loudest;
+        assert_eq!(order(&q), ["BB2BB", "CC3CC", "AA1AA", "DD4DD"]);
+        q.sort = QueueSort::Softest;
+        assert_eq!(order(&q), ["AA1AA", "CC3CC", "BB2BB", "DD4DD"]);
+        q.sort = QueueSort::Near;
+        assert_eq!(order(&q)[0], "BB2BB");
+        assert_eq!(order(&q)[3], "DD4DD");
+        q.sort = QueueSort::Far;
+        assert_eq!(order(&q)[3], "DD4DD");
+        assert_ne!(order(&q)[0], "BB2BB");
+    }
 
     #[test]
     fn queue_priority_levers_and_persistence() {
