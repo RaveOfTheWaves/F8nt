@@ -112,6 +112,10 @@ pub struct UiSnapshot {
     pub tx_turn_limit: u32,
     pub silence_timeout_s: u64,
     pub queue_entries: Vec<(QueueKey, QueueEntry)>,
+    /// Seconds since program launch.
+    pub session_secs: u64,
+    pub session_qsos: u32,
+    pub log_total: u32,
     pub queue_sort: QueueSort,
     pub queue_max_calls: u32,
     pub queue_expire_s: u64,

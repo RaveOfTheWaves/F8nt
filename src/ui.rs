@@ -1101,7 +1101,36 @@ fn render_event_log(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn render_footer(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
+fn format_runtime(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, (secs / 60) % 60, secs % 60);
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
+fn render_footer(frame: &mut Frame, full: Rect, snap: &UiSnapshot) {
+    // Bottom-right session stats: run time since launch, session QSOs, total log QSOs.
+    let stats = if full.width >= 120 {
+        format!(
+            " Up {} | Session QSOs {} | Log {} ",
+            format_runtime(snap.session_secs),
+            snap.session_qsos,
+            snap.log_total
+        )
+    } else {
+        // Compact form so the key hints still fit on narrow terminals.
+        format!(
+            " {} S:{} L:{} ",
+            format_runtime(snap.session_secs),
+            snap.session_qsos,
+            snap.log_total
+        )
+    };
+    let stats_w = (stats.chars().count() as u16).min(full.width / 2);
+    let area = Rect { width: full.width - stats_w, ..full };
+    let stats_area = Rect { x: full.x + full.width - stats_w, width: stats_w, ..full };
+    frame.render_widget(
+        Paragraph::new(stats).style(Style::default().fg(Color::Black).bg(Color::Cyan)),
+        stats_area,
+    );
     match &snap.modal {
         ModalState::Command { input } => {
             let line = Line::from(vec![
@@ -1367,6 +1396,9 @@ mod tests {
                     last_heard_unix: None,
                 },
             )],
+            session_secs: 3725,
+            session_qsos: 4,
+            log_total: 128,
             queue_sort: crate::queue::QueueSort::Manual,
             queue_max_calls: 3,
             queue_expire_s: 1800,
@@ -1489,6 +1521,18 @@ mod tests {
         assert!(message_involves("W5DUI K4HXM 73", "K4HXM"));
         assert!(message_involves("<KE2GIZ> W1AW/4SC RR73", "ke2giz"));
         assert!(!message_involves("CQ K4HXMX EM12", "K4HXM"));
+    }
+
+    #[test]
+    fn footer_shows_runtime_and_qso_counts() {
+        let backend = TestBackend::new(120, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let snap = sample_snapshot(ModalState::None);
+        terminal.draw(|f| render(f, &snap)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Up 01:02:05"), "missing run time");
+        assert!(text.contains("Session QSOs 4"), "missing session count");
+        assert!(text.contains("Log 128"), "missing log total");
     }
 
     #[test]

@@ -54,6 +54,12 @@ pub struct App {
 
     pub should_quit: bool,
     pub tx_in_progress: bool,
+    /// Program launch time (for the session run-time readout).
+    started: Instant,
+    /// QSOs logged since launch.
+    session_qsos: u32,
+    /// QSOs in the ADIF log (loaded at start + logged this session).
+    log_total: u32,
     /// True after the first `X` press; a second consecutive `X` clears the queue.
     clear_armed: bool,
     pub last_tx_slot_index: Option<u64>,
@@ -130,6 +136,9 @@ impl App {
             status_msg: None,
             should_quit: false,
             tx_in_progress: false,
+            started: Instant::now(),
+            session_qsos: 0,
+            log_total: 0,
             clear_armed: false,
             last_tx_slot_index: None,
             pending_73: Vec::new(),
@@ -154,6 +163,7 @@ impl App {
         match load_adif_worked(&app.cfg.adif) {
             Ok(list) => {
                 let n = list.len();
+                app.log_total = n as u32;
                 for (call, band, _mode, day) in list {
                     if !day.is_empty() {
                         app.queue.worked_days.insert((call, band, day));
@@ -520,7 +530,10 @@ impl App {
         }
         if let Some(rec) = rec {
             match append_adif_record(&self.cfg.adif, &rec) {
-                Ok(()) => {}
+                Ok(()) => {
+                    self.session_qsos += 1;
+                    self.log_total += 1;
+                }
                 Err(e) => self.log(format!("ADIF write failed: {e}")),
             }
             self.queue.mark_worked(&rec.call, &rec.band, None);
@@ -1564,6 +1577,9 @@ impl App {
             focused: self.focused,
             decode_sel: self.decode_sel,
             queue_sel: self.queue_sel,
+            session_secs: self.started.elapsed().as_secs(),
+            session_qsos: self.session_qsos,
+            log_total: self.log_total,
             queue_sort: self.queue.sort,
             queue_max_calls: self.queue.max_calls,
             queue_expire_s: self.queue.expire_s,
