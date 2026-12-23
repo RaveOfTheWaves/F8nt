@@ -29,6 +29,8 @@ pub struct UserSettings {
     pub flex_slice: u32,
     pub flex_dax_ch: u8,
     pub flex_client_id: Option<String>,
+    #[serde(default)]
+    pub flex_gui: bool,
     pub rigctld: String,
     pub audio_in: Option<String>,
     pub audio_out: Option<String>,
@@ -70,6 +72,7 @@ impl Default for UserSettings {
             flex_slice: 0,
             flex_dax_ch: 1,
             flex_client_id: None,
+            flex_gui: false,
             rigctld: "127.0.0.1:4532".to_string(),
             audio_in: None,
             audio_out: None,
@@ -151,6 +154,7 @@ impl UserSettings {
             flex_slice: cfg.flex_slice,
             flex_dax_ch: cfg.flex_dax_ch,
             flex_client_id: cfg.flex_client_id.clone(),
+            flex_gui: cfg.flex_gui,
             rigctld: cfg.rigctld.clone(),
             audio_in: cfg.audio_in.clone(),
             audio_out: cfg.audio_out.clone(),
@@ -209,6 +213,9 @@ impl UserSettings {
         }
         if !cli.has("flex_client_id") {
             cfg.flex_client_id = self.flex_client_id.clone();
+        }
+        if !cli.has("flex_gui") {
+            cfg.flex_gui = self.flex_gui;
         }
         if !cli.has("rigctld") {
             cfg.rigctld = self.rigctld.clone();

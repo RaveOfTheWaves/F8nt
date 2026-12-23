@@ -35,6 +35,7 @@ pub fn driver_for(cfg: &Config) -> Box<dyn RadioDriver> {
             slice: cfg.flex_slice,
             dax_channel: cfg.flex_dax_ch.clamp(1, 8),
             client_id: cfg.flex_client_id.clone(),
+            headless_gui: cfg.flex_gui,
             initial_freq_hz,
         })),
         RadioKind::Hamlib => Box::new(hamlib::HamlibDriver::new(hamlib::HamlibConfig {

@@ -91,6 +91,10 @@ pub struct Config {
     #[arg(long)]
     pub flex_client_id: Option<String>,
 
+    /// Always register as a headless FlexRadio GUI client (`client gui`; auto-enabled when no slices exist)
+    #[arg(long)]
+    pub flex_gui: bool,
+
     /// Hamlib rigctld host:port (used when --radio hamlib)
     #[arg(long, default_value = "127.0.0.1:4532")]
     pub rigctld: String,

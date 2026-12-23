@@ -42,6 +42,9 @@ pub struct FlexConfig {
     pub dax_channel: u8,
     /// Optional MultiFLEX GUI client UUID for `client bind client_id=<uuid>`.
     pub client_id: Option<String>,
+    /// Always register as a headless SmartSDR GUI client (`client gui`) to own/create a slice.
+    /// When `false` (default), F8nt still auto-promotes to headless GUI mode if `slice list` is empty.
+    pub headless_gui: bool,
     /// Initial dial frequency in Hz.
     pub initial_freq_hz: u64,
 }
@@ -55,6 +58,7 @@ impl Default for FlexConfig {
             slice: 0,
             dax_channel: 1,
             client_id: None,
+            headless_gui: false,
             initial_freq_hz: 14_074_000,
         }
     }
@@ -227,10 +231,49 @@ fn run_flex_loop(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PendingCmd {
     MeterList,
+    InitialSliceList,
+    BoundSliceList,
+    GuiSliceList,
+    CreateSlice,
     CreateDaxRxV3,
     CreateDaxRxV2,
     CreateDaxTxV3,
     CreateDaxTxV2,
+}
+
+fn generate_gui_uuid() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id() as u128;
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed) as u128;
+
+    // Mix timestamp, PID, and monotonic counter into 128 bits, then stamp RFC 4122 v4 bits.
+    let mut hi = ((nanos >> 64) as u64) ^ ((pid as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let mut lo = (nanos as u64) ^ ((seq as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+    hi = hi.wrapping_mul(0x94D0_49BB_1331_11EB) ^ (hi >> 31);
+    lo = lo.wrapping_mul(0xD6E8_FEB8_6659_FD93) ^ (lo >> 32);
+
+    let b = ((hi as u128) << 64) | (lo as u128);
+    let p1 = ((b >> 96) & 0xFFFF_FFFF) as u32;
+    let p2 = ((b >> 80) & 0xFFFF) as u16;
+    let p3 = ((((b >> 64) & 0x0FFF) as u16) | 0x4000) as u16; // version 4
+    let p4 = ((((b >> 48) & 0x3FFF) as u16) | 0x8000) as u16; // variant 10xx
+    let p5 = (b & 0xFFFF_FFFF_FFFF) as u64;
+    format!("{p1:08x}-{p2:04x}-{p3:04x}-{p4:04x}-{p5:012x}")
+}
+
+fn slice_letter(idx: u32) -> char {
+    if idx < 26 {
+        (b'A' + idx as u8) as char
+    } else {
+        '?'
+    }
 }
 
 fn send_cmd(
@@ -243,6 +286,88 @@ fn send_cmd(
     write!(writer, "C{s}|{cmd}\n")?;
     writer.flush()?;
     Ok(s)
+}
+
+fn start_headless_gui(
+    writer: &mut TcpStream,
+    seq: &mut u32,
+    pending: &mut HashMap<u32, PendingCmd>,
+    evt_tx: &Sender<RadioEvent>,
+) -> bool {
+    let uuid = generate_gui_uuid();
+    let _ = evt_tx.send(RadioEvent::Log(format!(
+        "Flex: registering headless GUI client ({uuid})"
+    )));
+    if send_cmd(writer, seq, &format!("client gui {uuid}")).is_err() {
+        return false;
+    }
+    if send_cmd(writer, seq, "client station F8nt").is_err() {
+        return false;
+    }
+    match send_cmd(writer, seq, "slice list") {
+        Ok(s) => {
+            pending.insert(s, PendingCmd::GuiSliceList);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn configure_slice_and_streams(
+    writer: &mut TcpStream,
+    seq: &mut u32,
+    pending: &mut HashMap<u32, PendingCmd>,
+    active_slice: u32,
+    dax_channel: u8,
+    initial_freq_hz: u64,
+    tune_to_initial: bool,
+    streams_started: &mut bool,
+    state: &mut RadioState,
+    evt_tx: &Sender<RadioEvent>,
+) -> bool {
+    if tune_to_initial {
+        let mhz = (initial_freq_hz as f64) / 1_000_000.0;
+        if send_cmd(writer, seq, &format!("slice tune {active_slice} {mhz:.6}")).is_err() {
+            return false;
+        }
+        state.dial_freq_hz = initial_freq_hz;
+    }
+    if send_cmd(
+        writer,
+        seq,
+        &format!("slice set {active_slice} mode=DIGU dax={dax_channel} tx=1"),
+    )
+    .is_err()
+    {
+        return false;
+    }
+    state.rf_mode = "DIGU".to_string();
+    let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
+    if send_cmd(writer, seq, "transmit set dax=1").is_err() {
+        return false;
+    }
+    if let Ok(s) = send_cmd(writer, seq, "meter list") {
+        pending.insert(s, PendingCmd::MeterList);
+    }
+    if !*streams_started {
+        *streams_started = true;
+        if let Ok(s) = send_cmd(
+            writer,
+            seq,
+            &format!("stream create type=dax_rx dax_channel={dax_channel}"),
+        ) {
+            pending.insert(s, PendingCmd::CreateDaxRxV3);
+        }
+        if let Ok(s) = send_cmd(writer, seq, "stream create type=dax_tx") {
+            pending.insert(s, PendingCmd::CreateDaxTxV3);
+        }
+    }
+    let _ = evt_tx.send(RadioEvent::Log(format!(
+        "Flex: configured Slice {} (#{active_slice}) DIGU DAX ch {dax_channel}",
+        slice_letter(active_slice)
+    )));
+    true
 }
 
 fn run_connected_session(
@@ -288,38 +413,46 @@ fn run_connected_session(
     let mut dax_rx_stream_id: Option<u32> = None;
     let mut dax_tx_stream_id: Option<u32> = None;
 
-    // Initial registration, subscriptions, and DAX stream creation
+    let mut active_slice: u32 = cfg.slice;
+    let mut our_handle: Option<u32> = None;
+    let mut created_slice: Option<u32> = None;
+    let mut streams_started = false;
+    let mut seen_gui_clients: Vec<(u32, String, String)> = Vec::new();
+    let mut slice_owners: HashMap<u32, u32> = HashMap::new();
+
+    // Base registration & subscriptions
     let init_cmds = [
         "client program F8nt".to_string(),
         format!("client udpport {local_udp_port}"),
+        "sub client all".to_string(),
         "sub slice all".to_string(),
         "sub tx all".to_string(),
         "sub meter all".to_string(),
-        format!("slice set {} mode=DIGU dax={} tx=1", cfg.slice, cfg.dax_channel),
-        "transmit set dax=1".to_string(),
     ];
     for c in &init_cmds {
         if send_cmd(&mut writer, &mut seq, c).is_err() {
             return false;
         }
     }
-    if let Some(ref cid) = cfg.client_id {
-        if !cid.trim().is_empty() {
-            let _ = send_cmd(&mut writer, &mut seq, &format!("client bind client_id={cid}"));
-        }
-    }
     if let Ok(s) = send_cmd(&mut writer, &mut seq, "meter list") {
         pending.insert(s, PendingCmd::MeterList);
     }
-    if let Ok(s) = send_cmd(
-        &mut writer,
-        &mut seq,
-        &format!("stream create type=dax_rx dax_channel={}", cfg.dax_channel),
-    ) {
-        pending.insert(s, PendingCmd::CreateDaxRxV3);
-    }
-    if let Ok(s) = send_cmd(&mut writer, &mut seq, "stream create type=dax_tx") {
-        pending.insert(s, PendingCmd::CreateDaxTxV3);
+
+    if cfg.headless_gui {
+        if !start_headless_gui(&mut writer, &mut seq, &mut pending, evt_tx) {
+            return false;
+        }
+    } else if let Some(ref cid) = cfg.client_id {
+        if !cid.trim().is_empty() {
+            let _ = send_cmd(&mut writer, &mut seq, &format!("client bind client_id={cid}"));
+            if let Ok(s) = send_cmd(&mut writer, &mut seq, "slice list") {
+                pending.insert(s, PendingCmd::BoundSliceList);
+            }
+        } else if let Ok(s) = send_cmd(&mut writer, &mut seq, "slice list") {
+            pending.insert(s, PendingCmd::InitialSliceList);
+        }
+    } else if let Ok(s) = send_cmd(&mut writer, &mut seq, "slice list") {
+        pending.insert(s, PendingCmd::InitialSliceList);
     }
 
     // TX DAX audio pacing state (drift-free 128 / 24000 s per packet)
@@ -345,6 +478,9 @@ fn run_connected_session(
                     if let Some(id) = dax_tx_stream_id {
                         let _ = send_cmd(&mut writer, &mut seq, &format!("stream remove 0x{id:08X}"));
                     }
+                    if let Some(idx) = created_slice {
+                        let _ = send_cmd(&mut writer, &mut seq, &format!("slice remove {idx}"));
+                    }
                     return true;
                 }
                 Ok(RadioCommand::SetFreq(hz)) => {
@@ -352,7 +488,7 @@ fn run_connected_session(
                     if send_cmd(
                         &mut writer,
                         &mut seq,
-                        &format!("slice tune {} {:.6}", cfg.slice, mhz),
+                        &format!("slice tune {active_slice} {mhz:.6}"),
                     )
                     .is_err()
                     {
@@ -366,7 +502,7 @@ fn run_connected_session(
                     if send_cmd(
                         &mut writer,
                         &mut seq,
-                        &format!("slice set {} mode={mode_up}", cfg.slice),
+                        &format!("slice set {active_slice} mode={mode_up}"),
                     )
                     .is_err()
                     {
@@ -525,19 +661,25 @@ fn run_connected_session(
         }
 
         // 5. Drain available TCP SmartSDR lines (non-blocking via 15ms timeout on first read)
+        // NOTE: Do NOT clear `line_buf` before `read_line`: if a previous call hit
+        // `WouldBlock`/`TimedOut` mid-line, `BufReader::read_line` leaves the partial
+        // bytes in `line_buf` so the next call completes the line intact.
         for _ in 0..64 {
-            line_buf.clear();
             match reader.read_line(&mut line_buf) {
                 Ok(0) => return false, // EOF
                 Ok(_) => {
-                if let Some(parsed) = parse_line(&line_buf) {
+                    let parsed = parse_line(&line_buf);
+                    line_buf.clear();
+                    if let Some(parsed) = parsed {
                     let mut changed = false;
                     match parsed {
                         SmartSdrLine::Version(v) => {
                             state.device_info = format!("SmartSDR v{v}");
                             changed = true;
                         }
-                        SmartSdrLine::Handle(_) => {}
+                        SmartSdrLine::Handle(h) => {
+                            our_handle = Some(h);
+                        }
                         SmartSdrLine::Response {
                             seq: rseq,
                             err_code,
@@ -549,11 +691,184 @@ fn run_connected_session(
                                         parse_meter_list(&message, &mut meters);
                                         resolve_meter_ids(
                                             &meters,
-                                            cfg.slice,
+                                            active_slice,
                                             &mut fwd_meter_id,
                                             &mut swr_meter_id,
                                             &mut s_meter_id,
                                         );
+                                    }
+                                    PendingCmd::InitialSliceList => {
+                                        let slices: Vec<u32> = if err_code == 0 {
+                                            message
+                                                .split_whitespace()
+                                                .filter_map(|s| s.parse::<u32>().ok())
+                                                .collect()
+                                        } else {
+                                            Vec::new()
+                                        };
+                                        if slices.is_empty() {
+                                            let _ = evt_tx.send(RadioEvent::Log(
+                                                "Flex: no active slices — enabling headless GUI mode"
+                                                    .into(),
+                                            ));
+                                            if !start_headless_gui(
+                                                &mut writer,
+                                                &mut seq,
+                                                &mut pending,
+                                                evt_tx,
+                                            ) {
+                                                return false;
+                                            }
+                                        } else {
+                                            if seen_gui_clients.len() == 1 {
+                                                let (_, ref cid, ref station) = seen_gui_clients[0];
+                                                let _ = send_cmd(
+                                                    &mut writer,
+                                                    &mut seq,
+                                                    &format!("client bind client_id={cid}"),
+                                                );
+                                                let _ = evt_tx.send(RadioEvent::Log(format!(
+                                                    "Flex: bound to GUI station {station}"
+                                                )));
+                                            }
+                                            active_slice = if slices.contains(&cfg.slice) {
+                                                cfg.slice
+                                            } else {
+                                                slices[0]
+                                            };
+                                            if !configure_slice_and_streams(
+                                                &mut writer,
+                                                &mut seq,
+                                                &mut pending,
+                                                active_slice,
+                                                cfg.dax_channel,
+                                                cfg.initial_freq_hz,
+                                                false,
+                                                &mut streams_started,
+                                                state,
+                                                evt_tx,
+                                            ) {
+                                                return false;
+                                            }
+                                        }
+                                    }
+                                    PendingCmd::BoundSliceList => {
+                                        let slices: Vec<u32> = if err_code == 0 {
+                                            message
+                                                .split_whitespace()
+                                                .filter_map(|s| s.parse::<u32>().ok())
+                                                .collect()
+                                        } else {
+                                            Vec::new()
+                                        };
+                                        active_slice = if slices.contains(&cfg.slice) {
+                                            cfg.slice
+                                        } else if !slices.is_empty() {
+                                            slices[0]
+                                        } else {
+                                            cfg.slice
+                                        };
+                                        if !configure_slice_and_streams(
+                                            &mut writer,
+                                            &mut seq,
+                                            &mut pending,
+                                            active_slice,
+                                            cfg.dax_channel,
+                                            cfg.initial_freq_hz,
+                                            false,
+                                            &mut streams_started,
+                                            state,
+                                            evt_tx,
+                                        ) {
+                                            return false;
+                                        }
+                                    }
+                                    PendingCmd::GuiSliceList => {
+                                        let slices: Vec<u32> = if err_code == 0 {
+                                            message
+                                                .split_whitespace()
+                                                .filter_map(|s| s.parse::<u32>().ok())
+                                                .collect()
+                                        } else {
+                                            Vec::new()
+                                        };
+                                        let owned_slice = slices
+                                            .iter()
+                                            .copied()
+                                            .find(|s| {
+                                                our_handle.is_some()
+                                                    && slice_owners.get(s).copied() == our_handle
+                                            })
+                                            .or_else(|| {
+                                                if seen_gui_clients.is_empty() {
+                                                    if slices.contains(&cfg.slice) {
+                                                        Some(cfg.slice)
+                                                    } else {
+                                                        slices.first().copied()
+                                                    }
+                                                } else {
+                                                    None
+                                                }
+                                            });
+                                        if let Some(idx) = owned_slice {
+                                            active_slice = idx;
+                                            if !configure_slice_and_streams(
+                                                &mut writer,
+                                                &mut seq,
+                                                &mut pending,
+                                                active_slice,
+                                                cfg.dax_channel,
+                                                cfg.initial_freq_hz,
+                                                true,
+                                                &mut streams_started,
+                                                state,
+                                                evt_tx,
+                                            ) {
+                                                return false;
+                                            }
+                                        } else {
+                                            let mhz = (cfg.initial_freq_hz as f64) / 1_000_000.0;
+                                            let _ = evt_tx.send(RadioEvent::Log(format!(
+                                                "Flex: creating headless slice at {mhz:.6} MHz (DIGU)"
+                                            )));
+                                            if let Ok(s) = send_cmd(
+                                                &mut writer,
+                                                &mut seq,
+                                                &format!("slice create freq={mhz:.6} mode=DIGU"),
+                                            ) {
+                                                pending.insert(s, PendingCmd::CreateSlice);
+                                            }
+                                        }
+                                    }
+                                    PendingCmd::CreateSlice => {
+                                        if err_code == 0 {
+                                            if let Ok(idx) = message.trim().parse::<u32>() {
+                                                active_slice = idx;
+                                                created_slice = Some(idx);
+                                                let _ = evt_tx.send(RadioEvent::Log(format!(
+                                                    "Flex: created headless Slice {} (#{idx})",
+                                                    slice_letter(idx)
+                                                )));
+                                                if !configure_slice_and_streams(
+                                                    &mut writer,
+                                                    &mut seq,
+                                                    &mut pending,
+                                                    active_slice,
+                                                    cfg.dax_channel,
+                                                    cfg.initial_freq_hz,
+                                                    true,
+                                                    &mut streams_started,
+                                                    state,
+                                                    evt_tx,
+                                                ) {
+                                                    return false;
+                                                }
+                                            }
+                                        } else {
+                                            let _ = evt_tx.send(RadioEvent::Log(format!(
+                                                "Flex: slice create failed (0x{err_code:X}): {message}"
+                                            )));
+                                        }
                                     }
                                     PendingCmd::CreateDaxRxV3 => {
                                         if err_code == 0 {
@@ -612,16 +927,61 @@ fn run_connected_session(
                             }
                         }
                         SmartSdrLine::Status { object, rest, .. } => match object.as_str() {
+                            "client" => {
+                                let mut parts = rest.split_whitespace();
+                                let handle = parts
+                                    .next()
+                                    .and_then(|s| {
+                                        u32::from_str_radix(s.trim_start_matches("0x"), 16).ok()
+                                    });
+                                let action = parts.next().unwrap_or("");
+                                if let Some(h) = handle {
+                                    if Some(h) != our_handle {
+                                        if action == "connected" {
+                                            let mut cid = String::new();
+                                            let mut station = String::new();
+                                            for (k, v) in parse_kv_pairs(&rest) {
+                                                match k {
+                                                    "client_id" => cid = v.to_string(),
+                                                    "station" => station = v.to_string(),
+                                                    _ => {}
+                                                }
+                                            }
+                                            if !cid.is_empty()
+                                                && !seen_gui_clients.iter().any(|(eh, _, _)| *eh == h)
+                                            {
+                                                seen_gui_clients.push((h, cid, station));
+                                            }
+                                        } else if action == "disconnected" {
+                                            seen_gui_clients.retain(|(eh, _, _)| *eh != h);
+                                        }
+                                    }
+                                }
+                            }
                             "slice" => {
                                 let mut parts = rest.splitn(2, ' ');
                                 let idx = parts
                                     .next()
                                     .and_then(|s| s.parse::<u32>().ok());
                                 let kv_str = parts.next().unwrap_or("");
-                                if idx == Some(cfg.slice) {
+                                if let Some(s_idx) = idx {
+                                    for (k, v) in parse_kv_pairs(kv_str) {
+                                        if k == "client_handle" {
+                                            if let Ok(ch) = u32::from_str_radix(
+                                                v.trim_start_matches("0x"),
+                                                16,
+                                            ) {
+                                                slice_owners.insert(s_idx, ch);
+                                            }
+                                        } else if k == "in_use" && v == "0" {
+                                            slice_owners.remove(&s_idx);
+                                        }
+                                    }
+                                }
+                                if idx == Some(active_slice) {
                                     for (k, v) in parse_kv_pairs(kv_str) {
                                         match k {
-                                            "RF_frequency" => {
+                                            "RF_frequency" | "frequency" => {
                                                 if let Ok(mhz) = v.parse::<f64>() {
                                                     let hz = (mhz * 1_000_000.0).round() as u64;
                                                     if state.dial_freq_hz != hz {
@@ -680,7 +1040,7 @@ fn run_connected_session(
                                 parse_meter_list(&rest, &mut meters);
                                 resolve_meter_ids(
                                     &meters,
-                                    cfg.slice,
+                                    active_slice,
                                     &mut fwd_meter_id,
                                     &mut swr_meter_id,
                                     &mut s_meter_id,
@@ -768,6 +1128,8 @@ mod tests {
                 if let Some(p) = cmd.strip_prefix("client udpport ") {
                     client_udp_port = p.trim().parse::<u16>().ok();
                     writeln!(writer, "R{seq_s}|0|").unwrap();
+                } else if cmd == "slice list" {
+                    writeln!(writer, "R{seq_s}|0|0").unwrap();
                 } else if cmd == "meter list" {
                     writeln!(
                         writer,
@@ -831,6 +1193,7 @@ mod tests {
             slice: 0,
             dax_channel: 1,
             client_id: None,
+            headless_gui: false,
             initial_freq_hz: 14_074_000,
         });
         assert_eq!(drv.id(), "flex");
@@ -876,6 +1239,108 @@ mod tests {
             }
         }
         assert!(saw_tx_meters, "expected live VITA-49 TX power + SWR meters");
+
+        server.join().unwrap();
+        handle.shutdown();
+    }
+
+    #[test]
+    fn mock_flex_headless_gui_auto_promotes_and_creates_slice() {
+        let tcp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp_port = tcp_listener.local_addr().unwrap().port();
+        let radio_udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let radio_udp_port = radio_udp.local_addr().unwrap().port();
+
+        let server = thread::spawn(move || {
+            let (stream, _) = tcp_listener.accept().unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let reader = BufReader::new(stream);
+
+            writeln!(writer, "V1.4.0.0").unwrap();
+            writeln!(writer, "H7C84C486").unwrap();
+            writer.flush().unwrap();
+
+            let mut client_udp_port: Option<u16> = None;
+            let mut got_client_gui = false;
+            let mut got_slice_create = false;
+            let mut got_slice_set = false;
+            let mut got_dax_rx = false;
+
+            for line in reader.lines().map_while(Result::ok) {
+                let Some((seq_s, cmd)) = line.strip_prefix('C').and_then(|s| s.split_once('|'))
+                else {
+                    continue;
+                };
+                if let Some(p) = cmd.strip_prefix("client udpport ") {
+                    client_udp_port = p.trim().parse::<u16>().ok();
+                    writeln!(writer, "R{seq_s}|0|").unwrap();
+                } else if cmd.starts_with("client gui ") {
+                    got_client_gui = true;
+                    writeln!(writer, "R{seq_s}|0|").unwrap();
+                } else if cmd == "slice list" {
+                    // Simulate no slices until explicit `slice create`
+                    writeln!(writer, "R{seq_s}|0|").unwrap();
+                } else if cmd.starts_with("slice create freq=14.074000 mode=DIGU") {
+                    got_slice_create = true;
+                    writeln!(writer, "S7C84C486|slice 1 in_use=1 RF_frequency=14.074000 client_handle=0x7C84C486 mode=DIGU").unwrap();
+                    writeln!(writer, "R{seq_s}|0|1").unwrap();
+                } else if cmd == "slice set 1 mode=DIGU dax=1 tx=1" {
+                    got_slice_set = true;
+                    writeln!(writer, "R{seq_s}|0|").unwrap();
+                } else if cmd.starts_with("stream create type=dax_rx") {
+                    got_dax_rx = true;
+                    writeln!(writer, "R{seq_s}|0|04000008").unwrap();
+                    if let Some(cp) = client_udp_port {
+                        let rx_pkt = encode_dax_tx_packet(0x0400_0008, 1, &[0.15; 128]);
+                        let _ = radio_udp.send_to(&rx_pkt, format!("127.0.0.1:{cp}"));
+                    }
+                } else if cmd == "stream create type=dax_tx" {
+                    writeln!(writer, "R{seq_s}|0|84000000").unwrap();
+                } else {
+                    writeln!(writer, "R{seq_s}|0|").unwrap();
+                }
+                let _ = writer.flush();
+
+                if got_client_gui && got_slice_create && got_slice_set && got_dax_rx {
+                    thread::sleep(Duration::from_millis(80));
+                    break;
+                }
+            }
+            assert!(got_client_gui, "expected auto client gui");
+            assert!(got_slice_create, "expected slice create");
+            assert!(got_slice_set, "expected slice set on created slice 1");
+            assert!(got_dax_rx, "expected DAX RX stream creation");
+        });
+
+        let drv = FlexDriver::new(FlexConfig {
+            host: "127.0.0.1".into(),
+            port: tcp_port,
+            udp_tx_port: radio_udp_port,
+            slice: 0,
+            dax_channel: 1,
+            client_id: None,
+            headless_gui: false,
+            initial_freq_hz: 14_074_000,
+        });
+        let handle = drv.spawn();
+
+        let mut saw_rx_audio = false;
+        let mut logs = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !saw_rx_audio {
+            if let Ok(evt) = handle.evt_rx.recv_timeout(Duration::from_millis(50)) {
+                match evt {
+                    RadioEvent::RxAudio { samples, sample_rate }
+                        if samples.len() == 128 && sample_rate == 24_000 =>
+                    {
+                        saw_rx_audio = true;
+                    }
+                    RadioEvent::Log(l) => logs.push(l),
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_rx_audio, "expected DAX RX audio from headless GUI slice; logs={logs:?}");
 
         server.join().unwrap();
         handle.shutdown();
