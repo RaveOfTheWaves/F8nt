@@ -113,6 +113,8 @@ pub struct UiSnapshot {
     pub silence_timeout_s: u64,
     pub queue_entries: Vec<(QueueKey, QueueEntry)>,
     pub queue_sort: QueueSort,
+    pub hide_logged: bool,
+    pub cq_ttl_s: u64,
     /// Distance in km per queue entry (same order as `queue_entries`).
     pub queue_dist_km: Vec<Option<f64>>,
     pub levers: Vec<(String, i32)>,

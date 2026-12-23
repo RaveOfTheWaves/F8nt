@@ -222,10 +222,11 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:power [0..100]` (aliases `:drive`, `:pwr`) | Set radio RF power / drive % (or show current drive, TX watts, and SWR) |
 | `:tx-turns <N>` (aliases `:max-attempts`, `:attempts`) | Set max TX attempts per QSO step before moving on (`0` = off) |
 | `:silence-timeout <SEC>` | Set silence watchdog timeout in seconds (`0` = off) |
-| `:cq-ttl <SEC>` | Set Recent CQ expiration TTL in seconds (`0` = never) |
+| `:cq-ttl <SEC>` | Set Recent CQ retention in seconds (`0` = never); keys `[` / `]` in the Recent CQs pane step 1m…1h/unlimited |
 | `:qrz-key [KEY\|clear]` (aliases `:qrz-api-key`, `:qrz`) | Set, view (masked), or clear QRZ Logbook API key for auto-upload on QSO completion |
 | `:psk [on\|off]` (alias `:pskreporter`) | Toggle PSK Reporter spotting of heard stations (`:save` to persist) |
 | `:sort [manual\|called-low\|called-high\|loud\|soft\|near\|far]` | Sort the Call Queue pane (keys `0`–`6` when the Queue pane is focused); distance uses your `--grid` |
+| `:hide-logged [on\|off]` | Hide stations already logged today (UTC day, per band) from Recent CQs; key `h` in that pane; `--hide-logged` / saved by `:save` |
 | `:save` | Save current preferences (call, power, band, mode, watchdogs) to config file |
 | `:quit` (alias `exit`) | Exit `f8nt` |
 

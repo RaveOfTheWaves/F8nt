@@ -932,15 +932,55 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     frame.render_stateful_widget(list, list_area, &mut state);
 }
 
+/// Human text for a retention duration in seconds (0 = unlimited).
+pub fn fmt_retention(secs: u64) -> String {
+    match secs {
+        0 => "unlimited".into(),
+        s if s % 3600 == 0 => format!("{}h", s / 3600),
+        s if s % 60 == 0 => format!("{}m", s / 60),
+        s => format!("{s}s"),
+    }
+}
+
 fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     let focused = snap.focused == Pane::RecentCqs;
     let block = pane_block(format!(" Recent CQs ({}) ", snap.recent_cqs.len()), focused);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height < 2 {
+        return;
+    }
+    let list_area = Rect { height: inner.height - 1, ..inner };
+    let footer_area = Rect { y: inner.y + inner.height - 1, height: 1, ..inner };
+
+    // Bottom bar: hide-logged toggle + retention duration.
+    let on = snap.hide_logged;
+    let footer = Line::from(vec![
+        Span::styled(
+            format!("h:Hide logged [{}]", if on { "ON" } else { "off" }),
+            if on {
+                Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Gray)
+            },
+        ),
+        Span::raw("  "),
+        Span::styled(
+            format!("[/]:Keep {}", fmt_retention(snap.cq_ttl_s)),
+            Style::default().fg(Color::Gray),
+        ),
+        Span::styled("  (UTC day)", Style::default().fg(Color::DarkGray)),
+    ]);
+    frame.render_widget(Paragraph::new(footer), footer_area);
 
     if snap.recent_cqs.is_empty() {
-        let empty = Paragraph::new(" (no CQs heard yet)")
-            .style(Style::default().fg(Color::DarkGray))
-            .block(block);
-        frame.render_widget(empty, area);
+        let msg = if snap.hide_logged {
+            " (no CQs to show — logged stations hidden)"
+        } else {
+            " (no CQs heard yet)"
+        };
+        let empty = Paragraph::new(msg).style(Style::default().fg(Color::DarkGray));
+        frame.render_widget(empty, list_area);
         return;
     }
 
@@ -961,6 +1001,10 @@ fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                 Span::styled(
                     format!("{:<10}", cq.call),
                     base_style.add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!(" {:<4}", cq.directive.as_deref().unwrap_or("")),
+                    Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(format!(" {:<4}", grid), Style::default().fg(Color::Gray)),
                 Span::styled(
@@ -997,7 +1041,7 @@ fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         })
         .collect();
 
-    let list = List::new(items).block(block).highlight_style(
+    let list = List::new(items).highlight_style(
         Style::default()
             .bg(if focused {
                 Color::DarkGray
@@ -1008,7 +1052,7 @@ fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     );
     let mut state = ListState::default();
     state.select(Some(snap.cq_sel.min(snap.recent_cqs.len() - 1)));
-    frame.render_stateful_widget(list, area, &mut state);
+    frame.render_stateful_widget(list, list_area, &mut state);
 }
 
 fn render_event_log(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
@@ -1163,7 +1207,7 @@ fn render_add_call_modal(
 }
 
 fn render_help_modal(frame: &mut Frame, area: Rect) {
-    let popup = centered_rect(76, 24, area);
+    let popup = centered_rect(76, 25, area);
     frame.render_widget(Clear, popup);
 
     let block = Block::default()
@@ -1194,6 +1238,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  a / d (or Del)    Add call modal    |  Drop QSO (or del queue item)"),
         Line::from("  0-6 / :sort       Queue pane: sort Manual/Called/Loud/Soft/Near/Far"),
         Line::from("  X (twice)         Queue pane: clear the whole call queue"),
+        Line::from("  h / [ ]           Recent CQs: hide logged today (UTC) | retention -/+"),
         Line::from("  [ or K / ] or J   Move selected queue entry up / down"),
         Line::from("  M / E / f / n     FT8/FT4 | Even/Odd | Hold TX freq | Cycle TX turns"),
         Line::from("  < / > / r         Adjust TX offset (-50/+50 Hz) | Jump to clear TX freq"),
@@ -1297,6 +1342,8 @@ mod tests {
                 },
             )],
             queue_sort: crate::queue::QueueSort::Manual,
+            hide_logged: false,
+            cq_ttl_s: 600,
             queue_dist_km: vec![Some(1234.0)],
             levers: vec![("DX".to_string(), 50), ("POTA".to_string(), 30)],
             recent_cqs: vec![RecentCq {

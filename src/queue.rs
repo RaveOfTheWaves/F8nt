@@ -207,6 +207,8 @@ pub struct CallQueue {
     pub call_b4: bool,
     /// Sort order for the Call Queue pane (display/selection only).
     pub sort: QueueSort,
+    /// Hide stations already logged today (UTC day) from the Recent CQs pane.
+    pub hide_logged: bool,
     /// Our own grid, used for distance sorting.
     pub my_grid: String,
 
@@ -238,6 +240,7 @@ impl CallQueue {
     ) -> Self {
         Self {
             sort: QueueSort::Manual,
+            hide_logged: false,
             my_grid: String::new(),
             queues: BTreeMap::new(),
             levers: BTreeMap::new(),
@@ -287,6 +290,24 @@ impl CallQueue {
 
     pub fn today_utc() -> String {
         Utc::now().format("%Y-%m-%d").to_string()
+    }
+
+    /// Retention presets (seconds) for the Recent CQs list; 0 = keep forever.
+    pub const CQ_TTL_STEPS: [u64; 8] = [60, 120, 300, 600, 900, 1800, 3600, 0];
+
+    /// Step the CQ retention to the next longer (`dir > 0`) or shorter preset.
+    pub fn step_cq_ttl(&mut self, dir: i32) -> u64 {
+        let steps = Self::CQ_TTL_STEPS;
+        // Position of the current value in "duration" order (0 = unlimited is the longest).
+        let rank = |v: u64| if v == 0 { u64::MAX } else { v };
+        let cur = rank(self.cq_ttl_s);
+        let idx = if dir > 0 {
+            steps.iter().position(|s| rank(*s) > cur).unwrap_or(steps.len() - 1)
+        } else {
+            steps.iter().rposition(|s| rank(*s) < cur).unwrap_or(0)
+        };
+        self.cq_ttl_s = steps[idx];
+        self.cq_ttl_s
     }
 
     pub fn mark_worked(&mut self, call: &str, band: &str, day: Option<&str>) {
@@ -515,6 +536,12 @@ impl CallQueue {
                     || now.saturating_duration_since(cq.last_seen).as_secs() <= self.cq_ttl_s
             })
             .cloned()
+            .map(|mut cq| {
+                // Worked-before is per UTC day; recompute so it resets at 00:00 UTC.
+                cq.worked_today = self.was_worked_today(&cq.call, &cq.band);
+                cq
+            })
+            .filter(|cq| !(self.hide_logged && cq.worked_today))
             .collect();
         v.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
         v
@@ -610,7 +637,7 @@ impl CallQueue {
             return None;
         }
         // B4 check
-        if !self.call_b4 && cq.worked_today {
+        if !self.call_b4 && self.was_worked_today(&cq.call, &cq.band) {
             return None;
         }
         // Skip cooldown check
@@ -796,6 +823,38 @@ impl CallQueue {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn cq_retention_steps_and_hide_logged() {
+        let mut q = CallQueue::new(3, 90, 600, false, false);
+        assert_eq!(q.step_cq_ttl(1), 900);
+        assert_eq!(q.step_cq_ttl(-1), 600);
+        assert_eq!(q.step_cq_ttl(-1), 300);
+        q.cq_ttl_s = 3600;
+        assert_eq!(q.step_cq_ttl(1), 0);
+        assert_eq!(q.step_cq_ttl(1), 0);
+        assert_eq!(q.step_cq_ttl(-1), 3600);
+        q.cq_ttl_s = 60;
+        assert_eq!(q.step_cq_ttl(-1), 60);
+
+        let now = Instant::now();
+        for c in ["K1ABC", "W2XYZ"] {
+            q.on_decode_cq(c, Some("FN31".into()), Some("POTA".into()), format!("CQ POTA {c}"), -5, 0.0, 1000.0, "20M", "FT8", true, now);
+        }
+        q.mark_worked("K1ABC", "20M", None);
+        q.cq_ttl_s = 600;
+        assert_eq!(q.sorted_recent_cqs(now).len(), 2);
+        q.hide_logged = true;
+        let v = q.sorted_recent_cqs(now);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].call, "W2XYZ");
+        // A mark from a previous UTC day does not hide today's CQ.
+        let mut q2 = CallQueue::new(3, 90, 600, false, false);
+        q2.hide_logged = true;
+        q2.on_decode_cq("N9OLD", None, None, "CQ N9OLD".into(), -5, 0.0, 1000.0, "20M", "FT8", true, now);
+        q2.mark_worked("N9OLD", "20M", Some("2000-01-01"));
+        assert_eq!(q2.sorted_recent_cqs(now).len(), 1);
+    }
 
     #[test]
     fn grid_distance_is_sane() {

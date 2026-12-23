@@ -167,6 +167,10 @@ pub struct Config {
     #[arg(long)]
     pub psk_reporter: bool,
 
+    /// Hide stations already logged today (UTC) from the Recent CQs pane
+    #[arg(long)]
+    pub hide_logged: bool,
+
     /// Optional comma-separated bands to watch for auto-reply (e.g. 20m,40m)
     #[arg(long)]
     pub bands: Option<String>,

@@ -20,6 +20,7 @@ use crate::qso::{parse_ft8_message, DirectedPayload, ParsedMessage, QsoSequencer
 use crate::queue::{CallQueue, QueueAction, QueueKey, QueueSort, RecentCq};
 use crate::radio::{spawn_radio, RadioCommand, RadioEvent, RadioHandle, RadioState};
 use crate::settings::{resolve_config_path, UserSettings};
+use crate::ui::fmt_retention;
 use crate::view::{DecodeKind, DecodeRow, ModalState, Pane, UiSnapshot};
 
 pub const MAX_DECODES: usize = 300;
@@ -83,6 +84,7 @@ impl App {
             cfg.arm,
         );
         queue.my_grid = cfg.normalized_grid();
+        queue.hide_logged = cfg.hide_logged;
         queue.set_watch_bands(cfg.bands.as_deref());
         queue.set_watch_modes(cfg.modes.as_deref());
 
@@ -818,6 +820,19 @@ impl App {
             'j' => self.move_selection(1),
             'k' => self.move_selection(-1),
             'd' => self.on_drop_or_delete(),
+            'h' if self.focused == Pane::RecentCqs => {
+                self.queue.hide_logged = !self.queue.hide_logged;
+                self.cq_sel = 0;
+                let msg = format!(
+                    "Recent CQs: logged stations {}",
+                    if self.queue.hide_logged { "hidden" } else { "shown" }
+                );
+                self.status_msg = Some(msg);
+            }
+            '[' | ']' if self.focused == Pane::RecentCqs => {
+                let ttl = self.queue.step_cq_ttl(if c == ']' { 1 } else { -1 });
+                self.status_msg = Some(format!("Recent CQs retention: {}", fmt_retention(ttl)));
+            }
             '0'..='6' if self.focused == Pane::Queue => {
                 if let Some(s) = QueueSort::from_digit(c) {
                     self.set_queue_sort(s);
@@ -1373,6 +1388,15 @@ impl App {
                 }
                 None => "usage: silence-timeout <S>".into(),
             },
+            "hide-logged" | "hide-worked" => {
+                match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+                    Some("on" | "1" | "true") => self.queue.hide_logged = true,
+                    Some("off" | "0" | "false") => self.queue.hide_logged = false,
+                    None => self.queue.hide_logged = !self.queue.hide_logged,
+                    Some(_) => return format!("usage: {cmd} [on|off]"),
+                }
+                format!("hide logged CQs: {}", if self.queue.hide_logged { "ON" } else { "OFF" })
+            }
             "cq-ttl" => match args.first().and_then(|s| s.parse::<u64>().ok()) {
                 Some(n) => {
                     self.queue.cq_ttl_s = n;
@@ -1512,6 +1536,8 @@ impl App {
             decode_sel: self.decode_sel,
             queue_sel: self.queue_sel,
             queue_sort: self.queue.sort,
+            hide_logged: self.queue.hide_logged,
+            cq_ttl_s: self.queue.cq_ttl_s,
             queue_dist_km: self
                 .queue
                 .flat_entries()
@@ -1543,6 +1569,7 @@ impl App {
         s.tx_turns = self.queue.tx_turn_limit;
         s.silence_timeout = self.queue.silence_timeout_s;
         s.cq_ttl = self.queue.cq_ttl_s;
+        s.hide_logged = self.queue.hide_logged;
         s.arm = self.queue.armed;
 
         let path = resolve_config_path(self.cfg.config.as_deref());
