@@ -4,6 +4,12 @@
 
 > **Rules of Use:** Stay attended at the radio. The FT8 Call Queue defaults to **DISARMED** and requires explicit operator action to arm or enable TX. Press `H` (or `Esc`) at any time to immediately halt TX.
 
+<p align="center">
+  <img src="docs/images/f8nt-screenshot.png" alt="F8nt TUI: Band Activity, Active QSO &amp; TX Sequencer, FT8 Call Queue with sort/remove options, Recent CQs, event log, and live TX power/SWR telemetry" width="800">
+  <br>
+  <em>F8nt running on 20 m FT8 with a FlexRadio: live Band Activity, the call queue (sorted, with SNR and distance), Recent CQs with POTA/DX tags, and TX power/SWR safety limits in the top bar.</em>
+</p>
+
 ---
 
 ## Features
