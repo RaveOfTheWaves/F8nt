@@ -6,3 +6,10 @@ crates/ft8-codec/target/
 .DS_Store
 *.swp
 *.tmp
+
+# User settings may contain secrets (QRZ API key) — never commit
+config.json
+*.config.json
+f8nt-config*.json
+.env
+.env.*

@@ -154,7 +154,14 @@ impl UserSettings {
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-        fs::write(path, format!("{json}\n"))
+        fs::write(path, format!("{json}\n"))?;
+        // The file can hold a QRZ API key: keep it private to the user.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(())
     }
 
     /// Snapshot current runtime `Config` into a persistable `UserSettings`.

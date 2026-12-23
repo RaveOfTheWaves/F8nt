@@ -33,7 +33,7 @@ pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
 
     // Adapt vertical proportions gracefully between compact (80x24) and tall terminals.
     let waterfall_h = if area.height >= 28 { 6 } else { 5 };
-    let log_h = if area.height >= 26 { 4 } else { 3 };
+    let log_h = if area.height >= 24 { 7 } else { 3 }; // 5 event lines when there is room
 
     let root = Layout::default()
         .direction(Direction::Vertical)
