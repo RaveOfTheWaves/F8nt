@@ -332,6 +332,67 @@ impl QsoSequencer {
         self.rebuild_messages();
     }
 
+    /// Operator explicitly selected a directed message addressed to `my_call`
+    /// (e.g. `N0TRG KD8OBA RRR` after having moved on). Switches DX to `from`,
+    /// sets the matching next TX slot (`Tx2`..`Tx5`) and stage, and enables TX
+    /// on the opposite slot parity.
+    pub fn start_reply_to_directed(
+        &mut self,
+        from: &str,
+        payload: &DirectedPayload,
+        snr_db: i32,
+        rx_freq_hz: f32,
+        dx_was_even: bool,
+        already_logged: bool,
+    ) {
+        let from_up = from.to_ascii_uppercase();
+        let is_same_dx = self.dx_call.eq_ignore_ascii_case(&from_up);
+        if !is_same_dx {
+            self.dx_call = from_up;
+            self.dx_grid.clear();
+            self.rst_rcvd = None;
+            self.qso_started_utc = Some(Utc::now());
+            self.logged_current_dx = already_logged;
+        } else if already_logged {
+            self.logged_current_dx = true;
+        }
+        self.rst_sent = snr_db;
+        self.rx_freq_hz = rx_freq_hz.clamp(200.0, 2800.0);
+        if !self.hold_tx_freq {
+            self.tx_freq_hz = self.rx_freq_hz;
+        }
+        self.tx_even = !dx_was_even;
+        self.tx_enabled = true;
+
+        match payload {
+            DirectedPayload::Grid(g) => {
+                self.dx_grid = g.clone();
+                self.active_tx = TxSlot::Tx2;
+                self.stage = QsoStage::ReportSent;
+            }
+            DirectedPayload::Report(r) => {
+                self.rst_rcvd = Some(*r);
+                self.active_tx = TxSlot::Tx3;
+                self.stage = QsoStage::RReportSent;
+            }
+            DirectedPayload::RReport(r) => {
+                self.rst_rcvd = Some(*r);
+                self.active_tx = TxSlot::Tx4;
+                self.stage = QsoStage::Rr73Sent;
+            }
+            DirectedPayload::Rr73 | DirectedPayload::Rrr | DirectedPayload::SeventyThree => {
+                // Transmit final 73 once; on_tx_slot_completed() disables TX after Tx5.
+                self.active_tx = TxSlot::Tx5;
+                self.stage = QsoStage::Completed;
+            }
+            DirectedPayload::Other(_) => {
+                self.active_tx = TxSlot::Tx1;
+                self.stage = QsoStage::Calling;
+            }
+        }
+        self.rebuild_messages();
+    }
+
     /// Start calling CQ on the current TX parity.
     pub fn start_cq(&mut self, directive: Option<String>) {
         self.cq_directive = directive.map(|d| d.to_ascii_uppercase());
@@ -565,5 +626,36 @@ mod tests {
         assert_eq!(adif.band, "20M");
         assert_eq!(adif.rst_rcvd, "-11");
         assert_eq!(seq.current_tx_message(), "K1ABC W1AW 73");
+    }
+
+    #[test]
+    fn start_reply_to_directed_picks_matching_tx_slot() {
+        let mut seq = QsoSequencer::new("N0TRG".into(), "EM28".into(), 1500.0, 1500.0);
+
+        // Selecting "N0TRG KD8OBA RRR" jumps straight to Tx5 (73) and stops after one TX
+        seq.start_reply_to_directed("KD8OBA", &DirectedPayload::Rrr, -25, 200.0, false, true);
+        assert_eq!(seq.dx_call, "KD8OBA");
+        assert_eq!(seq.active_tx, TxSlot::Tx5);
+        assert_eq!(seq.stage, QsoStage::Completed);
+        assert!(seq.tx_enabled);
+        assert!(seq.tx_even);
+        assert_eq!(seq.current_tx_message(), "KD8OBA N0TRG 73");
+        seq.on_tx_slot_completed();
+        assert!(!seq.tx_enabled);
+
+        // Selecting R-12 jumps to Tx4 (RR73)
+        seq.start_reply_to_directed("KD8OBA", &DirectedPayload::RReport(-12), -20, 200.0, true, false);
+        assert_eq!(seq.active_tx, TxSlot::Tx4);
+        assert_eq!(seq.current_tx_message(), "KD8OBA N0TRG RR73");
+
+        // Selecting -15 jumps to Tx3 (R-report)
+        seq.start_reply_to_directed("KD8OBA", &DirectedPayload::Report(-15), -18, 200.0, false, false);
+        assert_eq!(seq.active_tx, TxSlot::Tx3);
+        assert_eq!(seq.current_tx_message(), "KD8OBA N0TRG R-18");
+
+        // Selecting GRID jumps to Tx2 (report)
+        seq.start_reply_to_directed("KD8OBA", &DirectedPayload::Grid("EN82".into()), -10, 200.0, true, false);
+        assert_eq!(seq.active_tx, TxSlot::Tx2);
+        assert_eq!(seq.current_tx_message(), "KD8OBA N0TRG -10");
     }
 }

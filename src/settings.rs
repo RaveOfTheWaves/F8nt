@@ -54,6 +54,8 @@ pub struct UserSettings {
     pub silence_timeout: u64,
     pub cq_ttl: u64,
     pub arm: bool,
+    #[serde(default)]
+    pub invert_band_activity: bool,
 }
 
 impl Default for UserSettings {
@@ -94,6 +96,7 @@ impl Default for UserSettings {
             silence_timeout: 90,
             cq_ttl: 600,
             arm: false,
+            invert_band_activity: false,
         }
     }
 }
@@ -176,6 +179,7 @@ impl UserSettings {
             silence_timeout: cfg.silence_timeout,
             cq_ttl: cfg.cq_ttl,
             arm: cfg.arm,
+            invert_band_activity: cfg.invert_band_activity,
         }
     }
 
@@ -279,6 +283,9 @@ impl UserSettings {
         }
         if !cli.has("arm") {
             cfg.arm = self.arm;
+        }
+        if !cli.has("invert_band_activity") {
+            cfg.invert_band_activity = self.invert_band_activity;
         }
     }
 }

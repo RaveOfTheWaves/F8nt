@@ -17,6 +17,111 @@ pub const WATERFALL_BINS: usize = 72;
 pub const WATERFALL_MIN_HZ: f32 = 200.0;
 pub const WATERFALL_MAX_HZ: f32 = 3000.0;
 pub const WATERFALL_ROWS: usize = 8;
+pub const REC_TX_MIN_HZ: f32 = 400.0;
+pub const REC_TX_MAX_HZ: f32 = 2600.0;
+pub const REC_TX_STEP_HZ: f32 = 10.0;
+
+/// Summary of a recently decoded signal used to find a clear TX audio offset.
+#[derive(Debug, Clone, Copy)]
+pub struct SignalActivity {
+    pub freq_hz: f32,
+    pub snr_db: i32,
+    pub same_tx_parity: bool,
+}
+
+/// Recommend a clear TX audio offset (in Hz, snapped to 10 Hz steps) within
+/// `400..=2600 Hz` that minimizes overlap with recently heard signals and
+/// live waterfall RF energy.
+///
+/// Returns `None` if neither decoded signals nor non-zero waterfall activity
+/// have been observed yet.
+pub fn recommend_clear_tx_freq(
+    mode: Mode,
+    signals: &[SignalActivity],
+    waterfall: &VecDeque<Vec<u8>>,
+) -> Option<f32> {
+    let mut bin_avg = [0.0f32; WATERFALL_BINS];
+    let mut wf_rows = 0usize;
+    let mut has_wf_energy = false;
+    for row in waterfall.iter() {
+        if row.len() == WATERFALL_BINS {
+            wf_rows += 1;
+            for (i, &v) in row.iter().enumerate() {
+                if v > 20 {
+                    has_wf_energy = true;
+                }
+                bin_avg[i] += v as f32 / 255.0;
+            }
+        }
+    }
+    if wf_rows > 0 {
+        for avg in &mut bin_avg {
+            *avg /= wf_rows as f32;
+        }
+    }
+
+    if signals.is_empty() && !has_wf_energy {
+        return None;
+    }
+
+    // FT8 ~50 Hz wide, FT4 ~90 Hz wide; include small guard margin.
+    let bw_hz: f32 = match mode {
+        Mode::Ft8 => 60.0,
+        Mode::Ft4 => 100.0,
+    };
+    let span = WATERFALL_MAX_HZ - WATERFALL_MIN_HZ;
+    let steps = ((REC_TX_MAX_HZ - REC_TX_MIN_HZ) / REC_TX_STEP_HZ).round() as usize;
+
+    let mut best_freq = 1500.0f32;
+    let mut best_score = f32::INFINITY;
+
+    for i in 0..=steps {
+        let f = REC_TX_MIN_HZ + i as f32 * REC_TX_STEP_HZ;
+        let mut score = 0.0f32;
+
+        // 1. Penalty for decoded signals (stronger penalty for same-TX-parity & louder stations).
+        for s in signals {
+            let dist = (f - s.freq_hz).abs();
+            let parity_w = if s.same_tx_parity { 2.0 } else { 0.8 };
+            let snr_w = ((s.snr_db as f32 + 24.0) / 24.0).clamp(0.4, 2.0);
+            if dist < bw_hz {
+                score += 100.0 * parity_w * snr_w * (1.5 - dist / bw_hz);
+            } else if dist < bw_hz * 3.0 {
+                let norm = 1.0 - (dist - bw_hz) / (bw_hz * 2.0);
+                score += 15.0 * parity_w * snr_w * norm * norm;
+            }
+            // Small inverse-distance term naturally centers the pick inside the widest clear gap.
+            score += (1.0 * parity_w) / (dist + 50.0);
+        }
+
+        // 2. Penalty for live waterfall RF energy (catches un-decoded signals / QRM).
+        if has_wf_energy {
+            let f_lo = (f - bw_hz * 0.5).clamp(WATERFALL_MIN_HZ, WATERFALL_MAX_HZ);
+            let f_hi = (f + bw_hz * 0.5).clamp(WATERFALL_MIN_HZ, WATERFALL_MAX_HZ);
+            let b0 = (((f_lo - WATERFALL_MIN_HZ) / span) * WATERFALL_BINS as f32).floor() as usize;
+            let b1 = (((f_hi - WATERFALL_MIN_HZ) / span) * WATERFALL_BINS as f32).ceil() as usize;
+            let b0 = b0.min(WATERFALL_BINS - 1);
+            let b1 = b1.clamp(b0 + 1, WATERFALL_BINS);
+            let mut sum = 0.0f32;
+            for v in &bin_avg[b0..b1] {
+                sum += *v;
+            }
+            let avg_e = sum / (b1 - b0) as f32;
+            score += 60.0 * avg_e;
+        }
+
+        // 3. Gentle preference toward mid-passband (1500 Hz) to avoid filter edges on ties.
+        let center_offset = (f - 1500.0) / 1000.0;
+        score += 0.002 * center_offset * center_offset;
+
+        if score < best_score {
+            best_score = score;
+            best_freq = f;
+        }
+    }
+
+    Some(best_freq)
+}
 
 /// UTC slot timing snapshot.
 #[derive(Debug, Clone, Copy)]
@@ -363,6 +468,55 @@ mod tests {
             batch.decodes.iter().any(|d| d.message == "CQ K1ABC FN42"),
             "expected CQ K1ABC FN42 in {:?}",
             batch.decodes
+        );
+    }
+
+    #[test]
+    fn recommend_clear_tx_freq_picks_quiet_gap() {
+        let empty_wf: VecDeque<Vec<u8>> = VecDeque::new();
+        assert_eq!(recommend_clear_tx_freq(Mode::Ft8, &[], &empty_wf), None);
+
+        // Crowd 400..1500 Hz and 2100..2600 Hz, leaving a wide open gap around 1800 Hz.
+        let mut sigs = Vec::new();
+        for f in (450..=1500).step_by(80) {
+            sigs.push(SignalActivity {
+                freq_hz: f as f32,
+                snr_db: -5,
+                same_tx_parity: true,
+            });
+        }
+        for f in (2100..=2550).step_by(80) {
+            sigs.push(SignalActivity {
+                freq_hz: f as f32,
+                snr_db: -5,
+                same_tx_parity: true,
+            });
+        }
+        let rec = recommend_clear_tx_freq(Mode::Ft8, &sigs, &empty_wf).unwrap();
+        assert!(
+            (1680.0..=1920.0).contains(&rec),
+            "expected recommended freq in clear gap (~1800 Hz), got {rec}"
+        );
+    }
+
+    #[test]
+    fn recommend_clear_tx_freq_avoids_waterfall_qrm() {
+        // No decodes, but strong waterfall energy everywhere except around 2200 Hz.
+        let mut row = vec![200u8; WATERFALL_BINS];
+        // Clear bins corresponding to ~2050..2350 Hz
+        let span = WATERFALL_MAX_HZ - WATERFALL_MIN_HZ;
+        for (i, cell) in row.iter_mut().enumerate() {
+            let f = WATERFALL_MIN_HZ + (i as f32 + 0.5) / WATERFALL_BINS as f32 * span;
+            if (2050.0..=2350.0).contains(&f) {
+                *cell = 5;
+            }
+        }
+        let mut wf = VecDeque::new();
+        wf.push_back(row);
+        let rec = recommend_clear_tx_freq(Mode::Ft8, &[], &wf).unwrap();
+        assert!(
+            (2050.0..=2350.0).contains(&rec),
+            "expected recommended freq in quiet waterfall notch (~2200 Hz), got {rec}"
         );
     }
 }

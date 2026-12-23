@@ -390,8 +390,12 @@ fn waterfall_cell(intensity: u8) -> (char, Color) {
 }
 
 fn render_waterfall(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
+    let rec_part = match snap.recommended_tx_freq_hz {
+        Some(f) => format!("  Clear:{f:.0}Hz (r)"),
+        None => String::new(),
+    };
     let title = format!(
-        " Waterfall ({:.0}-{:.0} Hz)  RX:{:.0}Hz  TX:{:.0}Hz ",
+        " Waterfall ({:.0}-{:.0} Hz)  RX:{:.0}Hz  TX:{:.0}Hz{rec_part} ",
         WATERFALL_MIN_HZ, WATERFALL_MAX_HZ, snap.rx_freq_hz, snap.tx_freq_hz
     );
     let block = Block::default()
@@ -428,6 +432,7 @@ fn render_waterfall(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
 
     let rx_col = freq_to_col(snap.rx_freq_hz, w);
     let tx_col = freq_to_col(snap.tx_freq_hz, w);
+    let rec_col = snap.recommended_tx_freq_hz.map(|f| freq_to_col(f, w));
 
     if inner.height >= 2 {
         // Dedicated axis line + dedicated marker strip so ticks and markers never collide
@@ -458,6 +463,13 @@ fn render_waterfall(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                     "▲",
                     Style::default()
                         .fg(Color::Red)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            } else if Some(x) == rec_col {
+                marker_spans.push(Span::styled(
+                    "◇",
+                    Style::default()
+                        .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
                 ));
             } else {
@@ -1066,7 +1078,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  a / d (or Del)    Add call modal    |  Remove selected queue entry"),
         Line::from("  [ or K / ] or J   Move selected queue entry up / down"),
         Line::from("  M / E / f         Toggle FT8/FT4    |  Even/Odd slot | Hold TX freq"),
-        Line::from("  < / >             Adjust TX audio offset (-50 / +50 Hz)"),
+        Line::from("  < / > / r         Adjust TX offset (-50/+50 Hz) | Jump to clear TX freq"),
         Line::from("  - / +             Adjust radio RF power / drive (-5% / +5%)"),
         Line::from("  : / ? / q         Command bar       |  Toggle help   | Quit"),
         Line::from(""),
@@ -1080,7 +1092,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  :del CALL | :up/:down CALL | :clear [B/M]"),
         Line::from("  :lever DIR [WEIGHT] | :unlever DIR      CQ directive priority"),
         Line::from("  :freq <Hz|kHz|MHz> | :band 20m | :mode ft8|ft4"),
-        Line::from("  :tx-freq HZ | :rx-freq HZ | :tx-gain 0.05..1.0 | :power 0..100 | :tx-turns N"),
+        Line::from("  :tx-freq HZ|auto | :rx-freq HZ | :tx-gain G | :power 0..100 | :clear-freq"),
         Line::from("  :silence-timeout S | :cq-ttl S | :arm | :disarm | :halt | :skip | :cq [DIR] | :save | :quit"),
     ];
 
@@ -1146,6 +1158,7 @@ mod tests {
             tx_even: false,
             tx_freq_hz: 1500.0,
             rx_freq_hz: 1200.0,
+            recommended_tx_freq_hz: Some(1820.0),
             hold_tx_freq: true,
             auto_seq: true,
             tx_gain: 0.5,

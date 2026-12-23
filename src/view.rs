@@ -99,6 +99,7 @@ pub struct UiSnapshot {
     pub tx_even: bool,
     pub tx_freq_hz: f32,
     pub rx_freq_hz: f32,
+    pub recommended_tx_freq_hz: Option<f32>,
     pub hold_tx_freq: bool,
     pub auto_seq: bool,
     pub tx_gain: f32,

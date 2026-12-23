@@ -131,6 +131,7 @@ cargo run --release -- \
 | `--flex-slice <N>` | `0` | FlexRadio target slice index (`0` = Slice A) |
 | `--flex-dax-ch <1..8>` | `1` | FlexRadio DAX audio channel (`1..=8`) |
 | `--flex-client-id <UUID>` | *(none)* | Optional MultiFLEX GUI client UUID for `client bind` |
+| `--flex-gui` | `false` | Always register as headless FlexRadio GUI client (`client gui`; auto-enabled if no slices exist) |
 | `--rigctld <HOST:PORT>` | `127.0.0.1:4532` | Hamlib `rigctld` TCP address (`--radio hamlib`) |
 | `--audio-in <SUBSTR>` | system default | Soundcard input device name substring (`--radio hamlib`/`audio`) |
 | `--audio-out <SUBSTR>` | system default | Soundcard output device name substring (`--radio hamlib`/`audio`) |
@@ -154,6 +155,7 @@ cargo run --release -- \
 | `--silence-timeout <SEC>` | `90` | Silence watchdog seconds before rotating active station (`0` = off) |
 | `--cq-ttl <SEC>` | `600` | Recent CQ TTL in seconds (`0` = never expire) |
 | `--arm` | `false` | Start with the FT8 call queue armed |
+| `--invert-band-activity` | `false` | Show oldest decodes at top of Band Activity (default is newest on top) |
 | `--config <PATH>` | `~/.config/f8nt/config.json` | Persistent JSON config file path |
 | `--setup` | `false` | Run the interactive Quick Start wizard and save preferences |
 | `--no-setup` | `false` | Skip automatic first-run Quick Start wizard |
@@ -182,6 +184,7 @@ Press `?` inside the TUI at any time to open the in-app help overlay.
 | `E` | Toggle TX slot parity (`EVEN` / `ODD`) |
 | `f` | Toggle **Hold TX Freq** |
 | `<` / `>` | Nudge TX audio offset (`-50 Hz` / `+50 Hz`) |
+| `r` / `R` | Jump TX audio offset to the recommended clearest frequency (`◇` on waterfall) |
 | `-` / `+` | Step radio RF power / drive down or up by `5%` |
 | `:` | Open bottom command bar |
 | `?` | Toggle help overlay (`Esc`, `?`, or `q` closes) |
@@ -208,7 +211,9 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:freq <Hz\|kHz\|MHz>` | QSY dial frequency (auto-detects MHz/kHz/Hz, e.g. `:freq 14.074` or `:freq 14074000`) |
 | `:band <BAND>` | QSY to a band preset (e.g. `:band 40m`) |
 | `:mode <ft8\|ft4>` | Switch digital mode (`ft8` or `ft4`) |
-| `:tx-freq <HZ>` / `:rx-freq <HZ>` | Set TX or RX audio offset in Hz (`200..2800`) |
+| `:tx-freq <HZ\|auto>` / `:rx-freq <HZ>` | Set TX or RX audio offset in Hz (`200..2800`), or `auto` for clear TX spot |
+| `:clear-freq` (aliases `:rec-freq`, `:auto-tx`) | Jump TX audio offset to the recommended clearest frequency |
+| `:invert-activity` (aliases `:flip-activity`, `:band-order`) | Flip Band Activity order (newest on top vs oldest on top) |
 | `:tx-gain <GAIN>` | Set TX audio gain (`0.05..1.0`) |
 | `:power [0..100]` (aliases `:drive`, `:pwr`) | Set radio RF power / drive % (or show current drive, TX watts, and SWR) |
 | `:tx-turns <N>` | Set TX-turn watchdog limit (`0` = off) |

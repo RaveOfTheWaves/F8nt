@@ -245,3 +245,63 @@ fn config_file_save_and_auto_retain_across_restart() {
     assert_eq!(loaded.band.as_deref(), Some("40M"));
     assert_eq!(loaded.tx_turns, 5);
 }
+
+#[test]
+fn band_activity_newest_on_top_and_invert_option() {
+    let dir = TempDir::new().unwrap();
+    let mut app = make_app(&dir, &[]);
+    app.process_batch(batch(&[("CQ K1OLD FN42", -10, 1000.0)], false));
+    app.process_batch(batch(&[("CQ K2NEW EM10", -5, 1800.0)], true));
+
+    // Default: newest decode on top (index 0)
+    let snap = app.snapshot();
+    assert_eq!(snap.decodes.len(), 2);
+    assert_eq!(snap.decodes[0].message, "CQ K2NEW EM10");
+    assert_eq!(snap.decodes[1].message, "CQ K1OLD FN42");
+    assert_eq!(snap.decode_sel, 0);
+
+    // Toggle invert via command -> oldest on top (index 0), newest at bottom (index 1)
+    assert!(app.apply_command("invert-activity").contains("oldest on top"));
+    let snap_inv = app.snapshot();
+    assert_eq!(snap_inv.decodes[0].message, "CQ K1OLD FN42");
+    assert_eq!(snap_inv.decodes[1].message, "CQ K2NEW EM10");
+    assert_eq!(snap_inv.decode_sel, 1);
+    app.shutdown();
+
+    // CLI flag --invert-band-activity starts inverted
+    let mut app2 = make_app(&dir, &["--invert-band-activity"]);
+    app2.process_batch(batch(&[("CQ K1OLD FN42", -10, 1000.0)], false));
+    app2.process_batch(batch(&[("CQ K2NEW EM10", -5, 1800.0)], true));
+    let snap2 = app2.snapshot();
+    assert_eq!(snap2.decodes[0].message, "CQ K1OLD FN42");
+    assert_eq!(snap2.decodes[1].message, "CQ K2NEW EM10");
+    assert_eq!(snap2.decode_sel, 1);
+    app2.shutdown();
+}
+
+#[test]
+fn selecting_directed_rrr_in_band_activity_sets_tx5() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use f8nt::qso::{QsoStage, TxSlot};
+
+    let dir = TempDir::new().unwrap();
+    let mut app = make_app(&dir, &[]);
+
+    // User moved on to calling another station
+    app.process_batch(batch(&[("CQ W1AW FN31", -5, 1500.0)], true));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.qso.dx_call, "W1AW");
+    assert_eq!(app.qso.active_tx, TxSlot::Tx1);
+
+    // Meanwhile KD8OBA keeps calling "N0CALL KD8OBA RRR"
+    app.process_batch(batch(&[("N0CALL KD8OBA RRR", -25, 200.0)], false));
+    // Newest decode is at top (decode_sel == 0); pressing Enter selects it and sets Tx5 (73)
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.qso.dx_call, "KD8OBA");
+    assert_eq!(app.qso.active_tx, TxSlot::Tx5);
+    assert_eq!(app.qso.stage, QsoStage::Completed);
+    assert!(app.qso.tx_enabled);
+    assert!(app.qso.tx_even);
+    assert_eq!(app.qso.current_tx_message(), "KD8OBA N0CALL 73");
+    app.shutdown();
+}

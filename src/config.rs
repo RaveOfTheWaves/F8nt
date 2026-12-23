@@ -187,6 +187,10 @@ pub struct Config {
     #[arg(long)]
     pub arm: bool,
 
+    /// Invert Band Activity order (oldest decodes on top, newest at bottom; default is newest on top)
+    #[arg(long)]
+    pub invert_band_activity: bool,
+
     /// Path to persistent JSON config file (default: ~/.config/f8nt/config.json)
     #[arg(long)]
     pub config: Option<PathBuf>,

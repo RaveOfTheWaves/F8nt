@@ -10,7 +10,10 @@ use ft8_queue_engine::Mode;
 use crate::adif::{append_adif_record, load_adif_worked};
 use crate::band::{band_dial_freq, canon_band, freq_to_band, mode_name, parse_digital_mode};
 use crate::config::{Config, DigitalModeArg};
-use crate::dsp::{encode_tx_audio, DecodeBatch, DecoderWorker, RxDsp, SlotClock};
+use crate::dsp::{
+    encode_tx_audio, recommend_clear_tx_freq, DecodeBatch, DecoderWorker, RxDsp, SignalActivity,
+    SlotClock,
+};
 use crate::qso::{parse_ft8_message, DirectedPayload, ParsedMessage, QsoSequencer, QsoStage, TxSlot};
 use crate::queue::{CallQueue, QueueAction, QueueKey, RecentCq};
 use crate::radio::{spawn_radio, RadioCommand, RadioEvent, RadioHandle, RadioState};
@@ -299,7 +302,8 @@ impl App {
         let mode_s = mode_name(batch.mode);
         let my = self.cfg.normalized_call();
         let now = Instant::now();
-        let at_tail = self.decodes.is_empty() || self.decode_sel + 1 >= self.decodes.len();
+        let prev_len = self.decodes.len();
+        let at_newest = self.is_at_newest_decode();
 
         for d in &batch.decodes {
             let parsed = parse_ft8_message(&d.message);
@@ -361,7 +365,8 @@ impl App {
                 grid,
             });
         }
-        self.trim_decodes(at_tail);
+        let added = self.decodes.len().saturating_sub(prev_len);
+        self.trim_decodes(at_newest, added);
         self.try_queue_pick();
     }
 
@@ -397,14 +402,53 @@ impl App {
         }
     }
 
-    fn trim_decodes(&mut self, follow_tail: bool) {
-        if self.decodes.len() > MAX_DECODES {
-            let n = self.decodes.len() - MAX_DECODES;
-            self.decodes.drain(..n);
-            self.decode_sel = self.decode_sel.saturating_sub(n);
+    fn is_at_newest_decode(&self) -> bool {
+        if self.decodes.is_empty() {
+            return true;
         }
-        if follow_tail && !self.decodes.is_empty() {
-            self.decode_sel = self.decodes.len() - 1;
+        if self.cfg.invert_band_activity {
+            self.decode_sel + 1 >= self.decodes.len()
+        } else {
+            self.decode_sel == 0
+        }
+    }
+
+    fn selected_decode(&self) -> Option<&DecodeRow> {
+        let len = self.decodes.len();
+        if len == 0 || self.decode_sel >= len {
+            return None;
+        }
+        let idx = if self.cfg.invert_band_activity {
+            self.decode_sel
+        } else {
+            len - 1 - self.decode_sel
+        };
+        self.decodes.get(idx)
+    }
+
+    fn trim_decodes(&mut self, follow_newest: bool, added: usize) {
+        let mut drained = 0usize;
+        if self.decodes.len() > MAX_DECODES {
+            drained = self.decodes.len() - MAX_DECODES;
+            self.decodes.drain(..drained);
+        }
+        if self.decodes.is_empty() {
+            self.decode_sel = 0;
+            return;
+        }
+        if self.cfg.invert_band_activity {
+            // Oldest at top (0), newest at bottom (len - 1)
+            self.decode_sel = self.decode_sel.saturating_sub(drained);
+            if follow_newest {
+                self.decode_sel = self.decodes.len() - 1;
+            }
+        } else {
+            // Newest at top (0), oldest at bottom (len - 1)
+            if follow_newest {
+                self.decode_sel = 0;
+            } else {
+                self.decode_sel = (self.decode_sel + added).min(self.decodes.len() - 1);
+            }
         }
     }
 
@@ -426,7 +470,7 @@ impl App {
                 });
                 self.last_tx_slot_index = Some(clock.slot_index);
                 self.tx_in_progress = true;
-                let at_tail = self.decodes.is_empty() || self.decode_sel + 1 >= self.decodes.len();
+                let at_newest = self.is_at_newest_decode();
                 self.decodes.push(DecodeRow {
                     utc_hhmmss: hhmmss(clock.slot_utc_sec),
                     snr_db: 0,
@@ -438,7 +482,7 @@ impl App {
                     call: (!self.qso.dx_call.is_empty()).then(|| self.qso.dx_call.clone()),
                     grid: None,
                 });
-                self.trim_decodes(at_tail);
+                self.trim_decodes(at_newest, 1);
                 self.log(format!("TX {} @ {:.0} Hz: {msg}", self.qso.active_tx.label(), self.qso.tx_freq_hz));
             }
             Err(e) => {
@@ -654,6 +698,10 @@ impl App {
             }
             '<' => self.adjust_tx_freq(-FREQ_STEP_HZ),
             '>' => self.adjust_tx_freq(FREQ_STEP_HZ),
+            'r' | 'R' => {
+                let msg = self.apply_recommended_tx_freq();
+                self.status_msg = Some(msg);
+            }
             '-' | '_' => self.adjust_radio_power(-5),
             '+' | '=' => self.adjust_radio_power(5),
             ':' => self.modal = ModalState::Command { input: String::new() },
@@ -670,6 +718,34 @@ impl App {
     fn adjust_tx_freq(&mut self, delta: f32) {
         self.qso.tx_freq_hz = (self.qso.tx_freq_hz + delta).clamp(200.0, 2800.0);
         self.status_msg = Some(format!("TX freq {:.0} Hz", self.qso.tx_freq_hz));
+    }
+
+    pub fn recommended_tx_freq_hz(&self) -> Option<f32> {
+        let signals: Vec<SignalActivity> = self
+            .decodes
+            .iter()
+            .rev()
+            .filter(|r| r.kind != DecodeKind::MyTx)
+            .take(60)
+            .map(|r| SignalActivity {
+                freq_hz: r.freq_hz,
+                snr_db: r.snr_db,
+                same_tx_parity: r.is_even == self.qso.tx_even,
+            })
+            .collect();
+        recommend_clear_tx_freq(self.mode, &signals, &self.dsp.waterfall)
+    }
+
+    pub fn apply_recommended_tx_freq(&mut self) -> String {
+        match self.recommended_tx_freq_hz() {
+            Some(f) => {
+                self.qso.tx_freq_hz = f;
+                let msg = format!("TX freq -> {f:.0} Hz (recommended clear spot)");
+                self.log(msg.clone());
+                msg
+            }
+            None => "no band activity yet to recommend a clear TX freq".into(),
+        }
     }
 
     fn set_radio_power(&mut self, pct: u8) {
@@ -741,7 +817,7 @@ impl App {
 
     fn open_add_modal(&mut self) {
         let call = match self.focused {
-            Pane::BandActivity => self.decodes.get(self.decode_sel).and_then(|r| r.call.clone()),
+            Pane::BandActivity => self.selected_decode().and_then(|r| r.call.clone()),
             Pane::RecentCqs => self
                 .queue
                 .sorted_recent_cqs(Instant::now())
@@ -763,9 +839,31 @@ impl App {
     fn on_enter(&mut self) {
         match self.focused {
             Pane::BandActivity => {
-                let Some(row) = self.decodes.get(self.decode_sel).cloned() else { return };
+                let Some(row) = self.selected_decode().cloned() else { return };
                 if row.kind == DecodeKind::MyTx {
                     return;
+                }
+                let my = self.cfg.normalized_call();
+                if let ParsedMessage::Directed { to, from, payload } = parse_ft8_message(&row.message) {
+                    if to == my && from != my {
+                        let already_logged = self.queue.was_worked_today(&from, self.cur_band());
+                        self.qso.start_reply_to_directed(
+                            &from,
+                            &payload,
+                            row.snr_db,
+                            row.freq_hz,
+                            row.is_even,
+                            already_logged,
+                        );
+                        let slot = self.qso.active_tx.label();
+                        let msg = format!(
+                            "replying to {from} ({slot}: {})",
+                            self.qso.current_tx_message()
+                        );
+                        self.log(msg.clone());
+                        self.status_msg = Some(msg);
+                        return;
+                    }
                 }
                 let Some(call) = row.call.clone() else {
                     self.status_msg = Some("no callsign in selected message".into());
@@ -938,17 +1036,41 @@ impl App {
                 }
                 None => "usage: mode <ft8|ft4>".into(),
             },
-            "tx-freq" | "rx-freq" => match args.first().and_then(|s| s.parse::<f32>().ok()) {
-                Some(f) if (200.0..=2800.0).contains(&f) => {
-                    if cmd == "tx-freq" {
-                        self.qso.tx_freq_hz = f;
-                    } else {
-                        self.qso.rx_freq_hz = f;
-                    }
-                    format!("{cmd} {f:.0} Hz")
+            "tx-freq" | "rx-freq" => match args.first() {
+                Some(&"auto" | &"clear" | &"rec") if cmd == "tx-freq" => {
+                    self.apply_recommended_tx_freq()
                 }
-                _ => format!("usage: {cmd} <200..2800>"),
+                Some(s) => match s.parse::<f32>().ok() {
+                    Some(f) if (200.0..=2800.0).contains(&f) => {
+                        if cmd == "tx-freq" {
+                            self.qso.tx_freq_hz = f;
+                        } else {
+                            self.qso.rx_freq_hz = f;
+                        }
+                        format!("{cmd} {f:.0} Hz")
+                    }
+                    _ => format!(
+                        "usage: {cmd} {}",
+                        if cmd == "tx-freq" { "<200..2800|auto>" } else { "<200..2800>" }
+                    ),
+                },
+                None => format!(
+                    "usage: {cmd} {}",
+                    if cmd == "tx-freq" { "<200..2800|auto>" } else { "<200..2800>" }
+                ),
             },
+            "clear-freq" | "rec-freq" | "auto-tx" => self.apply_recommended_tx_freq(),
+            "invert-activity" | "flip-activity" | "band-order" => {
+                self.cfg.invert_band_activity = !self.cfg.invert_band_activity;
+                if !self.decodes.is_empty() {
+                    self.decode_sel = (self.decodes.len() - 1).saturating_sub(self.decode_sel);
+                }
+                if self.cfg.invert_band_activity {
+                    "band activity: oldest on top (inverted)".into()
+                } else {
+                    "band activity: newest on top".into()
+                }
+            }
             "tx-turns" => match args.first().and_then(|s| s.parse::<u32>().ok()) {
                 Some(n) => {
                     self.queue.tx_turn_limit = n;
@@ -1043,6 +1165,7 @@ impl App {
             tx_even: q.tx_even,
             tx_freq_hz: q.tx_freq_hz,
             rx_freq_hz: q.rx_freq_hz,
+            recommended_tx_freq_hz: self.recommended_tx_freq_hz(),
             hold_tx_freq: q.hold_tx_freq,
             auto_seq: q.auto_seq,
             tx_gain: self.tx_gain,
@@ -1054,7 +1177,11 @@ impl App {
             queue_entries: self.queue.flat_entries(),
             levers: self.queue.levers.iter().map(|(k, v)| (k.clone(), *v)).collect(),
             recent_cqs: self.queue.sorted_recent_cqs(Instant::now()),
-            decodes: self.decodes.clone(),
+            decodes: if self.cfg.invert_band_activity {
+                self.decodes.clone()
+            } else {
+                self.decodes.iter().rev().cloned().collect()
+            },
             event_log: self.event_log.clone(),
             focused: self.focused,
             decode_sel: self.decode_sel,
