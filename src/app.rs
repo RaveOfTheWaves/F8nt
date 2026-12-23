@@ -14,6 +14,7 @@ use crate::dsp::{
     encode_tx_audio, recommend_clear_tx_freq, DecodeBatch, DecoderWorker, RxDsp, SignalActivity,
     SlotClock,
 };
+use crate::qrz::{mask_api_key, QrzWorker};
 use crate::qso::{parse_ft8_message, DirectedPayload, ParsedMessage, QsoSequencer, QsoStage, TxSlot};
 use crate::queue::{CallQueue, QueueAction, QueueKey, RecentCq};
 use crate::radio::{spawn_radio, RadioCommand, RadioEvent, RadioHandle, RadioState};
@@ -32,6 +33,7 @@ pub struct App {
     pub radio_state: RadioState,
     pub dsp: RxDsp,
     pub decoder: DecoderWorker,
+    pub qrz: QrzWorker,
     pub qso: QsoSequencer,
     pub queue: CallQueue,
     pub tx_gain: f32,
@@ -50,6 +52,11 @@ pub struct App {
     pub should_quit: bool,
     pub tx_in_progress: bool,
     pub last_tx_slot_index: Option<u64>,
+    /// Courtesy 73s owed to already-logged stations that keep repeating RRR/RR73
+    /// while we are busy with someone else: (call, tx_even).
+    pending_73: Vec<(String, bool)>,
+    /// True while the transmission in flight is a courtesy 73 (not the sequencer's message).
+    tx_is_courtesy_73: bool,
     pub state_dirty: bool,
     /// True when the operator started CQ mode (`C` / `:cq`), so dropping or
     /// timing out on an answering QSO returns straight back to calling CQ.
@@ -88,6 +95,7 @@ impl App {
         let tx_gain = cfg.tx_gain.clamp(0.05, 1.0);
         let radio = spawn_radio(&cfg);
         let decoder = DecoderWorker::spawn(my_call.clone(), cfg.depth, mode);
+        let qrz = QrzWorker::spawn();
 
         let mut app = Self {
             dsp: RxDsp::new(mode),
@@ -95,6 +103,7 @@ impl App {
             radio,
             radio_state,
             decoder,
+            qrz,
             qso,
             queue,
             tx_gain,
@@ -110,6 +119,8 @@ impl App {
             should_quit: false,
             tx_in_progress: false,
             last_tx_slot_index: None,
+            pending_73: Vec::new(),
+            tx_is_courtesy_73: false,
             state_dirty: false,
             return_to_cq: false,
             cfg,
@@ -146,6 +157,11 @@ impl App {
         }
         if let Some(pct) = app.cfg.power {
             app.set_radio_power(pct);
+        }
+        if let Some(ref key) = app.cfg.qrz_api_key {
+            if !key.trim().is_empty() {
+                app.log(format!("QRZ Logbook auto-upload enabled ({})", mask_api_key(key)));
+            }
         }
         app
     }
@@ -194,6 +210,14 @@ impl App {
 
         while let Ok(batch) = self.decoder.result_rx.try_recv() {
             self.process_batch(batch);
+        }
+
+        while let Ok(res) = self.qrz.result_rx.try_recv() {
+            if res.ok {
+                self.log(format!("QRZ: uploaded {} ({})", res.call, res.detail));
+            } else {
+                self.log(format!("QRZ upload failed for {}: {}", res.call, res.detail));
+            }
         }
 
         if let Some(QueueAction::HaltAndRotate { reason }) = self
@@ -257,6 +281,9 @@ impl App {
                 ""
             };
             self.log(format!("TX meter: {pwr}  {swr}{warn}"));
+        }
+        if std::mem::take(&mut self.tx_is_courtesy_73) {
+            return;
         }
         if let Some(reason) = self.qso.on_tx_slot_completed() {
             self.log(format!("QSO: {reason}"));
@@ -403,6 +430,15 @@ impl App {
         );
         if self.qso.dx_call == from {
             self.queue.on_directed_to_me(from, now);
+        } else if matches!(payload, DirectedPayload::Rrr | DirectedPayload::Rr73)
+            && self.queue.was_worked_today(from, self.cur_band())
+        {
+            // They never heard our 73 and we've moved on: owe them one more.
+            let even = !batch.is_even;
+            if !self.pending_73.iter().any(|(c, _)| c == from) && self.pending_73.len() < 4 {
+                self.log(format!("73 owed to {from} (repeated {})", if matches!(payload, DirectedPayload::Rrr) { "RRR" } else { "RR73" }));
+                self.pending_73.push((from.to_string(), even));
+            }
         }
         if let Some(rec) = rec {
             match append_adif_record(&self.cfg.adif, &rec) {
@@ -412,6 +448,17 @@ impl App {
             self.queue.mark_worked(&rec.call, &rec.band, None);
             self.state_dirty = true;
             self.log(format!("QSO! {} {} {} logged", rec.call, rec.band, rec.mode));
+            if let Some(key) = self
+                .cfg
+                .qrz_api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+            {
+                if !self.qrz.submit(key.to_string(), rec) {
+                    self.log("QRZ upload queue full — skipped".into());
+                }
+            }
         }
     }
 
@@ -465,7 +512,41 @@ impl App {
         }
     }
 
+    fn maybe_start_courtesy_73(&mut self, clock: SlotClock) -> bool {
+        if self.tx_in_progress
+            || clock.elapsed_s >= TX_START_WINDOW_S
+            || self.last_tx_slot_index == Some(clock.slot_index)
+        {
+            return false;
+        }
+        let Some(pos) = self.pending_73.iter().position(|(_, e)| *e == clock.is_even) else {
+            return false;
+        };
+        let (dx, _) = self.pending_73.remove(pos);
+        let msg = format!("{dx} {} 73", self.cfg.normalized_call());
+        match encode_tx_audio(&msg, self.qso.tx_freq_hz, self.mode, self.tx_gain) {
+            Ok(samples) => {
+                self.radio.send(RadioCommand::TransmitAudio {
+                    samples,
+                    sample_rate: ft8_queue_engine::NATIVE_SAMPLE_RATE,
+                });
+                self.last_tx_slot_index = Some(clock.slot_index);
+                self.tx_in_progress = true;
+                self.tx_is_courtesy_73 = true;
+                self.log(format!("TX 73 (courtesy) @ {:.0} Hz: {msg}", self.qso.tx_freq_hz));
+                true
+            }
+            Err(e) => {
+                self.log(format!("TX encode failed for '{msg}': {e}"));
+                false
+            }
+        }
+    }
+
     fn maybe_start_tx(&mut self, clock: SlotClock) {
+        if self.maybe_start_courtesy_73(clock) {
+            return;
+        }
         if !(self.qso.tx_enabled
             && !self.tx_in_progress
             && clock.is_even == self.qso.tx_even
@@ -716,6 +797,25 @@ impl App {
             '>' => self.adjust_tx_freq(FREQ_STEP_HZ),
             'r' | 'R' => {
                 let msg = self.apply_recommended_tx_freq();
+                self.status_msg = Some(msg);
+            }
+            'n' | 'N' => {
+                let next = match self.qso.max_step_attempts {
+                    0 => 1,
+                    1 => 2,
+                    2 => 3,
+                    3 => 4,
+                    4 => 5,
+                    _ => 0,
+                };
+                self.qso.max_step_attempts = next;
+                self.queue.tx_turn_limit = next;
+                let msg = if next == 0 {
+                    "TX turns/step: OFF (unlimited)".to_string()
+                } else {
+                    format!("TX turns/step: {next}")
+                };
+                self.log(msg.clone());
                 self.status_msg = Some(msg);
             }
             '-' | '_' => self.adjust_radio_power(-5),
@@ -1201,6 +1301,28 @@ impl App {
                     }
                 }
             },
+            "qrz-key" | "qrz-api-key" | "qrz" => match args.first() {
+                None => match self
+                    .cfg
+                    .qrz_api_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|k| !k.is_empty())
+                {
+                    Some(k) => format!("QRZ API key: {} (auto-upload ON)", mask_api_key(k)),
+                    None => "QRZ API key: not set (use :qrz-key <KEY>)".into(),
+                },
+                Some(&"clear" | &"off" | &"none") => {
+                    self.cfg.qrz_api_key = None;
+                    "QRZ API key cleared (auto-upload OFF)".into()
+                }
+                Some(raw) => {
+                    let key = raw.trim().to_string();
+                    let masked = mask_api_key(&key);
+                    self.cfg.qrz_api_key = Some(key);
+                    format!("QRZ API key set ({masked}) — run :save to persist")
+                }
+            },
             "save" => match self.save_user_settings() {
                 Ok(p) => format!("saved settings to {}", p.display()),
                 Err(e) => format!("save failed: {e}"),
@@ -1241,6 +1363,7 @@ impl App {
             hold_tx_freq: q.hold_tx_freq,
             auto_seq: q.auto_seq,
             tx_gain: self.tx_gain,
+            qso_step_attempts: q.step_attempts,
             armed: self.queue.armed,
             active_queue_call: self.queue.active_call.clone(),
             active_tx_turns: self.queue.active_tx_turns,

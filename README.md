@@ -148,6 +148,7 @@ cargo run --release -- \
 | `--depth <1\|2\|3>` | `2` | Decoder depth (`1` = fast, `2` = normal, `3` = deep) |
 | `--state-file <PATH>` | `f8nt-queue-state.json` | Queue state JSON persistence path |
 | `--adif <PATH>` | `f8nt.adi` | ADIF log file path (loaded for B4 + appended on QSO log) |
+| `--qrz-api-key <KEY>` (alias `--qrz-key`) | *(none)* | QRZ.com Logbook API key for automatic QSO upload on completion |
 | `--bands <CSV>` | *(all)* | Optional comma-separated bands to watch (e.g. `20m,40m`) |
 | `--modes <CSV>` | *(all)* | Optional comma-separated modes to watch (e.g. `FT8,FT4`) |
 | `--call-b4` | `false` | Allow calling stations already worked today on the same band |
@@ -183,6 +184,7 @@ Press `?` inside the TUI at any time to open the in-app help overlay.
 | `M` | Toggle digital mode (`FT8` / `FT4`) |
 | `E` | Toggle TX slot parity (`EVEN` / `ODD`) |
 | `f` | Toggle **Hold TX Freq** |
+| `n` / `N` | Cycle max TX turns per QSO step (`1..5`, `Off`) |
 | `<` / `>` | Nudge TX audio offset (`-50 Hz` / `+50 Hz`) |
 | `r` / `R` | Jump TX audio offset to the recommended clearest frequency (`◇` on waterfall) |
 | `-` / `+` | Step radio RF power / drive down or up by `5%` |
@@ -220,6 +222,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:tx-turns <N>` (aliases `:max-attempts`, `:attempts`) | Set max TX attempts per QSO step before moving on (`0` = off) |
 | `:silence-timeout <SEC>` | Set silence watchdog timeout in seconds (`0` = off) |
 | `:cq-ttl <SEC>` | Set Recent CQ expiration TTL in seconds (`0` = never) |
+| `:qrz-key [KEY\|clear]` (aliases `:qrz-api-key`, `:qrz`) | Set, view (masked), or clear QRZ Logbook API key for auto-upload on QSO completion |
 | `:save` | Save current preferences (call, power, band, mode, watchdogs) to config file |
 | `:quit` (alias `exit`) | Exit `f8nt` |
 

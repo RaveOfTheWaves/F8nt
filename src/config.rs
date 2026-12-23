@@ -159,6 +159,10 @@ pub struct Config {
     #[arg(long, default_value = "f8nt.adi")]
     pub adif: PathBuf,
 
+    /// QRZ.com Logbook API key for automatic QSO upload on completion
+    #[arg(long, alias = "qrz-key")]
+    pub qrz_api_key: Option<String>,
+
     /// Optional comma-separated bands to watch for auto-reply (e.g. 20m,40m)
     #[arg(long)]
     pub bands: Option<String>,

@@ -103,6 +103,7 @@ pub struct UiSnapshot {
     pub hold_tx_freq: bool,
     pub auto_seq: bool,
     pub tx_gain: f32,
+    pub qso_step_attempts: u32,
 
     // Queue state
     pub armed: bool,

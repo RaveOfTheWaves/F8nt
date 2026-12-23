@@ -47,6 +47,8 @@ pub struct UserSettings {
     pub depth: u8,
     pub state_file: PathBuf,
     pub adif: PathBuf,
+    #[serde(default)]
+    pub qrz_api_key: Option<String>,
     pub bands: Option<String>,
     pub modes: Option<String>,
     pub call_b4: bool,
@@ -89,6 +91,7 @@ impl Default for UserSettings {
             depth: 2,
             state_file: base_dir.join("f8nt-queue-state.json"),
             adif: base_dir.join("f8nt.adi"),
+            qrz_api_key: None,
             bands: None,
             modes: None,
             call_b4: false,
@@ -172,6 +175,7 @@ impl UserSettings {
             depth: cfg.depth,
             state_file: cfg.state_file.clone(),
             adif: cfg.adif.clone(),
+            qrz_api_key: cfg.qrz_api_key.clone(),
             bands: cfg.bands.clone(),
             modes: cfg.modes.clone(),
             call_b4: cfg.call_b4,
@@ -262,6 +266,9 @@ impl UserSettings {
         }
         if !cli.has("adif") {
             cfg.adif = self.adif.clone();
+        }
+        if !cli.has("qrz_api_key") {
+            cfg.qrz_api_key = self.qrz_api_key.clone();
         }
         if !cli.has("bands") {
             cfg.bands = self.bands.clone();

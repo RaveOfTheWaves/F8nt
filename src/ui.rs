@@ -533,10 +533,10 @@ fn render_main_area(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
 
     render_band_activity(frame, cols[0], snap);
 
-    let tx_h = if cols[1].height >= 21 {
-        Constraint::Length(9)
+    let tx_h = if cols[1].height >= 22 {
+        Constraint::Length(10)
     } else {
-        Constraint::Percentage(38)
+        Constraint::Percentage(40)
     };
     let right_stack = Layout::default()
         .direction(Direction::Vertical)
@@ -656,10 +656,22 @@ fn render_tx_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         return;
     }
 
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(inner);
+    let show_helper = inner.height >= 3;
+    let chunks = if show_helper {
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1),
+                Constraint::Min(1),
+                Constraint::Length(1),
+            ])
+            .split(inner)
+    } else {
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Min(1)])
+            .split(inner)
+    };
 
     let dx_call = if snap.dx_call.is_empty() {
         "---"
@@ -744,6 +756,35 @@ fn render_tx_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     let mut state = ListState::default();
     state.select(Some(snap.tx_sel.min(5)));
     frame.render_stateful_widget(list, chunks[1], &mut state);
+
+    if show_helper {
+        let turns_label = if snap.tx_turn_limit == 0 {
+            "Off".to_string()
+        } else if !snap.dx_call.is_empty() {
+            format!("{}/{}", snap.qso_step_attempts, snap.tx_turn_limit)
+        } else {
+            format!("{}", snap.tx_turn_limit)
+        };
+        let key_style = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD);
+        let helper = Line::from(vec![
+            Span::styled("d", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+            Span::raw(":Drop QSO  "),
+            Span::styled("n", key_style),
+            Span::raw(format!(":Turns({turns_label})  ")),
+            Span::styled("E", key_style),
+            Span::raw(":Slot  "),
+            Span::styled("f", key_style),
+            Span::raw(":Hold  "),
+            Span::styled("r", key_style),
+            Span::raw(":ClearTX"),
+        ]);
+        frame.render_widget(
+            Paragraph::new(helper).style(Style::default().fg(Color::Gray)),
+            chunks[2],
+        );
+    }
 }
 
 fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
@@ -869,6 +910,18 @@ fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                 ),
                 Span::styled(format!(" {:>5}", age_str), Style::default().fg(Color::Gray)),
             ];
+            if snap
+                .queue_entries
+                .iter()
+                .any(|(_, e)| e.call.eq_ignore_ascii_case(&cq.call))
+            {
+                spans.push(Span::styled(
+                    " [Q]",
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
             if cq.worked_today {
                 spans.push(Span::styled(
                     " [B4]",
@@ -1077,7 +1130,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  C / S             Call CQ (Tx6)     |  Skip active queued target"),
         Line::from("  a / d (or Del)    Add call modal    |  Drop QSO (or del queue item)"),
         Line::from("  [ or K / ] or J   Move selected queue entry up / down"),
-        Line::from("  M / E / f         Toggle FT8/FT4    |  Even/Odd slot | Hold TX freq"),
+        Line::from("  M / E / f / n     FT8/FT4 | Even/Odd | Hold TX freq | Cycle TX turns"),
         Line::from("  < / > / r         Adjust TX offset (-50/+50 Hz) | Jump to clear TX freq"),
         Line::from("  - / +             Adjust radio RF power / drive (-5% / +5%)"),
         Line::from("  : / ? / Q         Command bar       |  Toggle help   | Quit"),
@@ -1162,6 +1215,7 @@ mod tests {
             hold_tx_freq: true,
             auto_seq: true,
             tx_gain: 0.5,
+            qso_step_attempts: 1,
             armed: true,
             active_queue_call: Some("K1ABC".to_string()),
             active_tx_turns: 1,

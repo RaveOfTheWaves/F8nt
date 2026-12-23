@@ -38,7 +38,12 @@ impl AdifRecord {
         let mut s = String::new();
         s.push_str(&adif_field("CALL", &self.call));
         s.push_str(&adif_field("GRIDSQUARE", &self.grid));
-        s.push_str(&adif_field("MODE", &self.mode));
+        if self.mode.eq_ignore_ascii_case("FT4") {
+            s.push_str(&adif_field("MODE", "MFSK"));
+            s.push_str(&adif_field("SUBMODE", "FT4"));
+        } else {
+            s.push_str(&adif_field("MODE", &self.mode));
+        }
         s.push_str(&adif_field("BAND", &self.band.to_ascii_lowercase()));
         s.push_str(&adif_field("FREQ", &self.freq_mhz));
         s.push_str(&adif_field("RST_SENT", &self.rst_sent));
