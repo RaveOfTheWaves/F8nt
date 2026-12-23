@@ -7,6 +7,34 @@ use crate::qso::{QsoStage, TxSlot};
 use crate::queue::{QueueEntry, QueueKey, QueueSort, RecentCq};
 use crate::radio::RadioState;
 
+/// QRZ Logbook upload state for the "QSO logged" banner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QrzStatus {
+    /// No QRZ key configured.
+    Off,
+    Pending,
+    Ok,
+    Failed,
+}
+
+/// How long the "QSO logged" banner stays up.
+pub const LOGGED_BANNER_MS: u64 = 10_000;
+/// How long the whole-screen flash lasts after a QSO is logged.
+pub const LOGGED_FLASH_MS: u64 = 1_200;
+
+/// Most recent logged QSO, shown as a banner (and a brief screen flash).
+#[derive(Debug, Clone)]
+pub struct LoggedBanner {
+    pub call: String,
+    pub grid: String,
+    pub band: String,
+    pub mode: String,
+    pub rst_sent: String,
+    pub rst_rcvd: String,
+    pub age_ms: u64,
+    pub qrz: QrzStatus,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
     BandActivity,
@@ -114,6 +142,7 @@ pub struct UiSnapshot {
     pub queue_entries: Vec<(QueueKey, QueueEntry)>,
     /// Seconds since program launch.
     pub session_secs: u64,
+    pub logged_banner: Option<LoggedBanner>,
     pub session_qsos: u32,
     pub log_total: u32,
     pub queue_sort: QueueSort,

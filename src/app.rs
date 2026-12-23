@@ -21,7 +21,7 @@ use crate::queue::{CallQueue, QueueAction, QueueKey, QueueSort, RecentCq};
 use crate::radio::{spawn_radio, RadioCommand, RadioEvent, RadioHandle, RadioState};
 use crate::settings::{resolve_config_path, UserSettings};
 use crate::ui::{fmt_expire, fmt_max_calls, fmt_retention};
-use crate::view::{DecodeKind, DecodeRow, ModalState, Pane, UiSnapshot};
+use crate::view::{LoggedBanner, QrzStatus, LOGGED_BANNER_MS, DecodeKind, DecodeRow, ModalState, Pane, UiSnapshot};
 
 pub const MAX_DECODES: usize = 300;
 pub const MAX_LOG: usize = 200;
@@ -54,6 +54,8 @@ pub struct App {
 
     pub should_quit: bool,
     pub tx_in_progress: bool,
+    /// Last logged QSO + when, for the banner/flash.
+    logged: Option<(Instant, LoggedBanner)>,
     /// Program launch time (for the session run-time readout).
     started: Instant,
     /// QSOs logged since launch.
@@ -136,6 +138,7 @@ impl App {
             status_msg: None,
             should_quit: false,
             tx_in_progress: false,
+            logged: None,
             started: Instant::now(),
             session_qsos: 0,
             log_total: 0,
@@ -252,6 +255,11 @@ impl App {
         }
 
         while let Ok(res) = self.qrz.result_rx.try_recv() {
+            if let Some((_, b)) = self.logged.as_mut() {
+                if b.call.eq_ignore_ascii_case(&res.call) {
+                    b.qrz = if res.ok { QrzStatus::Ok } else { QrzStatus::Failed };
+                }
+            }
             if res.ok {
                 self.log(format!("QRZ: uploaded {} ({})", res.call, res.detail));
             } else {
@@ -533,6 +541,24 @@ impl App {
                 Ok(()) => {
                     self.session_qsos += 1;
                     self.log_total += 1;
+                    let has_key = self
+                        .cfg
+                        .qrz_api_key
+                        .as_deref()
+                        .is_some_and(|k| !k.trim().is_empty());
+                    self.logged = Some((
+                        Instant::now(),
+                        LoggedBanner {
+                            call: rec.call.clone(),
+                            grid: rec.grid.clone(),
+                            band: rec.band.clone(),
+                            mode: rec.mode.clone(),
+                            rst_sent: rec.rst_sent.clone(),
+                            rst_rcvd: rec.rst_rcvd.clone(),
+                            age_ms: 0,
+                            qrz: if has_key { QrzStatus::Pending } else { QrzStatus::Off },
+                        },
+                    ));
                 }
                 Err(e) => self.log(format!("ADIF write failed: {e}")),
             }
@@ -1577,6 +1603,10 @@ impl App {
             focused: self.focused,
             decode_sel: self.decode_sel,
             queue_sel: self.queue_sel,
+            logged_banner: self.logged.as_ref().and_then(|(t, b)| {
+                let age_ms = t.elapsed().as_millis() as u64;
+                (age_ms < LOGGED_BANNER_MS).then(|| LoggedBanner { age_ms, ..b.clone() })
+            }),
             session_secs: self.started.elapsed().as_secs(),
             session_qsos: self.session_qsos,
             log_total: self.log_total,

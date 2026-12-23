@@ -18,7 +18,7 @@ use crate::band::{freq_to_band, mode_name};
 use crate::dsp::{WATERFALL_MAX_HZ, WATERFALL_MIN_HZ};
 use crate::qso::{format_snr, TxSlot};
 use crate::queue::QueueSort;
-use crate::view::{DecodeKind, ModalState, Pane, UiSnapshot};
+use crate::view::{DecodeKind, ModalState, Pane, QrzStatus, UiSnapshot, LOGGED_FLASH_MS};
 
 /// Render the full FT8/FT4 transceiver TUI for the given [`UiSnapshot`].
 pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
@@ -62,6 +62,16 @@ pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
             field_idx,
         } => render_add_call_modal(frame, area, call, note, band, mode, *field_idx),
         ModalState::Help => render_help_modal(frame, area),
+    }
+
+    // Whole-screen green pulse (3 blinks) right after a QSO is logged.
+    if let Some(b) = &snap.logged_banner {
+        if b.age_ms < LOGGED_FLASH_MS && (b.age_ms / 200) % 2 == 0 {
+            frame.buffer_mut().set_style(
+                area,
+                Style::default().bg(Color::Green).fg(Color::Black),
+            );
+        }
     }
 }
 
@@ -738,7 +748,30 @@ fn render_tx_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             Style::default().fg(Color::Gray),
         ),
     ]);
-    frame.render_widget(Paragraph::new(header_line), chunks[0]);
+    if let Some(b) = &snap.logged_banner {
+        let qrz = match b.qrz {
+            QrzStatus::Off => "",
+            QrzStatus::Pending => " QRZ \u{2026}",
+            QrzStatus::Ok => " QRZ \u{2714}",
+            QrzStatus::Failed => " QRZ \u{2718}fail",
+        };
+        let grid = if b.grid.is_empty() { String::new() } else { format!(" [{}]", b.grid) };
+        let text = format!(
+            " \u{2714} QSO LOGGED {}{} {} {} {}/{}{} ",
+            b.call, grid, b.band, b.mode, b.rst_sent, b.rst_rcvd, qrz
+        );
+        frame.render_widget(
+            Paragraph::new(text).style(
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            chunks[0],
+        );
+    } else {
+        frame.render_widget(Paragraph::new(header_line), chunks[0]);
+    }
 
     let items: Vec<ListItem> = TxSlot::ALL
         .iter()
@@ -1396,6 +1429,7 @@ mod tests {
                     last_heard_unix: None,
                 },
             )],
+            logged_banner: None,
             session_secs: 3725,
             session_qsos: 4,
             log_total: 128,
@@ -1533,6 +1567,41 @@ mod tests {
         assert!(text.contains("Up 01:02:05"), "missing run time");
         assert!(text.contains("Session QSOs 4"), "missing session count");
         assert!(text.contains("Log 128"), "missing log total");
+    }
+
+    #[test]
+    fn logged_banner_and_flash_render() {
+        use crate::view::LoggedBanner;
+        let mk = |age_ms: u64, qrz: QrzStatus| {
+            let mut snap = sample_snapshot(ModalState::None);
+            snap.logged_banner = Some(LoggedBanner {
+                call: "K1ABC".into(),
+                grid: "FN31".into(),
+                band: "20M".into(),
+                mode: "FT8".into(),
+                rst_sent: "-12".into(),
+                rst_rcvd: "-08".into(),
+                age_ms,
+                qrz,
+            });
+            let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+            terminal.draw(|f| render(f, &snap)).unwrap();
+            let text = buffer_text(&terminal);
+            let bg = terminal.backend().buffer()[(0, 0)].bg;
+            (text, bg)
+        };
+        // During a flash pulse the whole screen is green, banner text visible.
+        let (text, bg) = mk(100, QrzStatus::Pending);
+        assert!(text.contains("QSO LOGGED") && text.contains("K1ABC") && text.contains("QRZ"), "{text}");
+        assert_eq!(bg, Color::Green);
+        // Between pulses the screen is normal but the banner remains.
+        let (text, bg) = mk(300, QrzStatus::Ok);
+        assert!(text.contains("QSO LOGGED"));
+        assert_ne!(bg, Color::Green);
+        // After the flash window only the banner is left.
+        let (text, bg) = mk(5000, QrzStatus::Failed);
+        assert!(text.contains("QSO LOGGED") && text.contains("fail"));
+        assert_ne!(bg, Color::Green);
     }
 
     #[test]
