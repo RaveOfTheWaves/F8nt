@@ -1,0 +1,51 @@
+# CLI reference
+
+Every flag below can also be saved in `~/.config/f8nt/config.json` (use `:save`, or re-run the [setup wizard](getting-started.md)). An explicit flag always overrides the saved value for that run.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--call <CALL>` | `N0CALL` | Your station callsign (e.g. `W1AW`) |
+| `--grid <GRID>` | `EM00` | Your 4-character Maidenhead grid square (e.g. `FN31`) |
+| `--radio <BACKEND>` | `tci` | Radio backend: `tci`, `flex`, `hamlib`, `audio` (alias `vox`), or `sim` |
+| `--tci-url <URL>` | `ws://127.0.0.1:50001` | TCI WebSocket URL (`--radio tci`) |
+| `--tci-trx <N>` | `0` | TCI transceiver index (`0` = RX1/TX1, `1` = RX2) |
+| `--tci-sample-rate <HZ>` | `48000` | TCI audio sample rate (`12000`, `24000`, or `48000`) |
+| `--flex-host <HOST\|auto>` | `auto` | FlexRadio IP/hostname, or `auto` for UDP 4992 discovery (`--radio flex`) |
+| `--flex-port <PORT>` | `4992` | FlexRadio SmartSDR TCP port (`--radio flex`) |
+| `--flex-slice <N>` | `0` | FlexRadio target slice index (`0` = Slice A) |
+| `--flex-dax-ch <1..8>` | `1` | FlexRadio DAX audio channel (`1..=8`) |
+| `--flex-client-id <UUID>` | *(none)* | Optional MultiFLEX GUI client UUID for `client bind` |
+| `--flex-gui` | `false` | Always register as headless FlexRadio GUI client (`client gui`; auto-enabled if no slices exist) |
+| `--rigctld <HOST:PORT>` | `127.0.0.1:4532` | Hamlib `rigctld` TCP address (`--radio hamlib`) |
+| `--audio-in <SUBSTR>` | system default | Soundcard input device name substring (`--radio hamlib`/`audio`) |
+| `--audio-out <SUBSTR>` | system default | Soundcard output device name substring (`--radio hamlib`/`audio`) |
+| `--vox` | `false` | Key TX via radio VOX instead of CAT PTT (`--radio hamlib`) |
+| `--vox-lead-ms <MS>` | `100` | VOX trigger lead-in before TX, `0` = none (`hamlib --vox`, `audio`) |
+| `--list-audio` | `false` | List available local soundcard input/output devices and exit |
+| `--mode <MODE>` | `ft8` | Initial digital mode: `ft8` or `ft4` |
+| `--freq <HZ>` | *(from band/mode)* | Initial dial frequency in Hz (e.g. `14074000`); overrides `--band` |
+| `--band <BAND>` | `20m` | Initial band preset (`160m`..`2m`) |
+| `--tx-freq <HZ>` | `1500.0` | Initial TX audio offset in Hz (`200..2800`) |
+| `--rx-freq <HZ>` | `1500.0` | Initial RX audio offset in Hz (`200..2800`) |
+| `--tx-gain <GAIN>` | `0.5` | TX audio output gain (`0.05..1.0`) |
+| `--power <PCT>` (alias `--drive`) | *(radio default)* | Initial radio RF power / drive level in percent (`0..100`) |
+| `--depth <1\|2\|3>` | `2` | Decoder depth (`1` = fast, `2` = normal, `3` = deep) |
+| `--state-file <PATH>` | `f8nt-queue-state.json` | Queue state JSON persistence path |
+| `--adif <PATH>` | `f8nt.adi` | ADIF log file path (loaded for B4 + appended on QSO log) |
+| `--max-tx-watts <W>` | `35` | Safety: abort TX and lock out if measured output exceeds W watts (`0` = off) |
+| `--max-swr <X>` | `2.0` | Safety: abort TX and lock out if SWR exceeds X (`0` = off) |
+| `--qrz-api-key <KEY>` (alias `--qrz-key`) | *(none)* | QRZ.com Logbook API key for automatic QSO upload on completion |
+| `--psk-reporter` | off | Report heard stations to PSK Reporter (UDP/IPFIX, batched every ~2 min; needs `--call` and `--grid`) |
+| `--bands <CSV>` | *(all)* | Optional comma-separated bands to watch (e.g. `20m,40m`) |
+| `--modes <CSV>` | *(all)* | Optional comma-separated modes to watch (e.g. `FT8,FT4`) |
+| `--call-b4` | `false` | Allow calling stations already worked today on the same band |
+| `--tx-turns <N>` (alias `--max-attempts`) | `3` | Max TX attempts per QSO step before halting/moving on (`0` = off) |
+| `--silence-timeout <SEC>` | `90` | Silence watchdog seconds before rotating active station (`0` = off) |
+| `--cq-ttl <SEC>` | `600` | Recent CQ TTL in seconds (`0` = never expire) |
+| `--arm` | `false` | Start with the FT8 call queue armed |
+| `--invert-band-activity` | `false` | Show oldest decodes at top of Band Activity (default is newest on top) |
+| `--config <PATH>` | `~/.config/f8nt/config.json` | Persistent JSON config file path |
+| `--setup` | `false` | Run the interactive Quick Start wizard and save preferences |
+| `--no-setup` | `false` | Skip automatic first-run Quick Start wizard |
+
+[← Manual index](README.md)

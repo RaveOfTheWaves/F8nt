@@ -1,0 +1,31 @@
+# TX safety and telemetry
+
+## Live meters
+
+With a radio that reports them (FlexRadio, Hamlib, the simulator), the top bar shows live output power and SWR while transmitting, and `DRV:<n>%` for drive. After each transmission the event log records `TX meter: 28.7W SWR 1.27:1`. Soundcard-only (VOX) setups have no meters.
+
+## Safety limits
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `--max-tx-watts <W>` / `:max-watts <W>` | `35` | Abort TX if measured output goes above W watts |
+| `--max-swr <X>` / `:max-swr <X>` | `2.0` | Abort TX if measured SWR goes above X |
+
+Set either to `0` to turn that limit off (not recommended). `:save` stores them in your config. The current limits show in the top bar as `LIM:35W/2.0`.
+
+When a limit is exceeded F8nt:
+
+1. aborts the transmission and drops PTT,
+2. disables TX, disarms the queue, and drops the active QSO,
+3. locks out all transmitting, including queue picks and courtesy 73s, and shows a red **TX LOCKOUT** in the top bar and a `SAFETY:` line in the event log.
+
+Press `T` or run `:safety reset` to clear the lockout. If the problem is still there, the next transmission trips it again.
+
+Notes:
+
+- The limits are strict: exactly 35.0 W or 2.00:1 is allowed.
+- Readings in the first 400 ms of a transmission are ignored so the key-down ramp does not cause false trips.
+- `+` will not raise drive while the last measured output is already at the watt limit.
+- Checks run on the UI tick (about 30 times a second). They are a backstop, not a replacement for your radio's own protection.
+
+[← Manual index](README.md)

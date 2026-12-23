@@ -1,0 +1,43 @@
+# Getting started
+
+## Build
+
+```bash
+cargo build --release      # binary at target/release/f8nt
+cargo test                 # unit and integration tests, including UI render tests
+```
+
+## First run and the config file
+
+Launch `f8nt` with no flags. If no config exists yet, an interactive 4-step **Quick Start** wizard asks for your callsign, grid square, radio backend (TCI / Flex / Hamlib / Direct soundcard VOX / Sim), RF power %, TX audio gain, default mode and band, and whether to auto-arm.
+
+After that, just run `f8nt` with no arguments. Your saved preferences load automatically, and runtime changes (power, band, mode, TX gain, watchdogs, sort order, limits) are kept on exit or immediately with `:save`. Any explicit CLI flag overrides the saved value for that run.
+
+```bash
+f8nt                # normal launch (wizard on the very first run)
+f8nt --setup        # re-run the wizard to change saved preferences
+f8nt --no-setup     # skip the first-run wizard
+```
+
+## Where files live
+
+| File | Default location |
+|------|------------------|
+| Settings (may contain your QRZ key) | `~/.config/f8nt/config.json` |
+| QSO log (ADIF) | `~/.config/f8nt/f8nt.adi` |
+| Queue state | `~/.config/f8nt/f8nt-queue-state.json` |
+
+Override with `--config`, `--adif` and `--state-file`. Settings changes made in the TUI are only written when you run `:save` (or on exit for the basic preferences).
+
+## Changing code vs. settings
+
+F8nt is a compiled program: code changes need a rebuild and restart. Settings typed in the command bar take effect immediately, and `:save` makes them survive a restart. Editing `config.json` by hand only takes effect at the next launch.
+
+## Operating basics
+
+1. Pick your radio ([radio setup](radio-setup.md)).
+2. Watch **Band Activity**, and `Enter` on a decode or Recent CQ to call it.
+3. Or build a [call queue](call-queue.md), arm it (`A`), and enable TX (`T`).
+4. `H` or `Esc` halts transmission immediately. Stay attended at the radio.
+
+[← Manual index](README.md)

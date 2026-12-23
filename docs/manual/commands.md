@@ -1,0 +1,42 @@
+# Command bar reference
+
+Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
+
+| Command | Description |
+|---------|-------------|
+| `:add <CALL> [--band B] [--mode M] [note]` | Add a callsign to a queue (defaults to `ANY/ANY` if omitted) |
+| `:del <CALL>` (aliases `rm`, `remove`) | Remove a callsign from the queue |
+| `:up <CALL>` / `:down <CALL>` | Move a queued callsign up or down in priority |
+| `:clear [BAND/MODE]` | Clear one `BAND/MODE` queue, or all queues if omitted |
+| `:lever <DIR> [WEIGHT]` | Set a CQ directive priority lever (default weight `100`, e.g. `:lever DX 50`) |
+| `:unlever <DIR>` | Remove a CQ priority lever |
+| `:arm` / `:disarm` | Arm or disarm automatic queue replies |
+| `:halt` | Immediately abort TX and clear active target |
+| `:drop` | Drop active QSO and return to ARMED queue or CQ mode |
+| `:skip` | Skip the active queued station and rotate |
+| `:cq [DIRECTIVE]` | Start calling CQ (optional directive, e.g. `:cq DX` or `:cq POTA`) |
+| `:freq <Hz\|kHz\|MHz>` | QSY dial frequency (auto-detects MHz/kHz/Hz, e.g. `:freq 14.074` or `:freq 14074000`) |
+| `:band <BAND>` | QSY to a band preset (e.g. `:band 40m`) |
+| `:mode <ft8\|ft4>` | Switch digital mode (`ft8` or `ft4`) |
+| `:tx-freq <HZ\|auto>` / `:rx-freq <HZ>` | Set TX or RX audio offset in Hz (`200..2800`), or `auto` for clear TX spot |
+| `:clear-freq` (aliases `:rec-freq`, `:auto-tx`) | Jump TX audio offset to the recommended clearest frequency |
+| `:invert-activity` (aliases `:flip-activity`, `:band-order`) | Flip Band Activity order (newest on top vs oldest on top) |
+| `:tx-gain <GAIN>` | Set TX audio gain (`0.05..1.0`) |
+| `:power [0..100]` (aliases `:drive`, `:pwr`) | Set radio RF power / drive % (or show current drive, TX watts, and SWR) |
+| `:tx-turns <N>` (aliases `:max-attempts`, `:attempts`) | Set max TX attempts per QSO step before moving on (`0` = off) |
+| `:silence-timeout <SEC>` | Set silence watchdog timeout in seconds (`0` = off) |
+| `:cq-ttl <SEC>` | Set Recent CQ retention in seconds (`0` = never); keys `[` / `]` in the Recent CQs pane step 1m…1h/unlimited |
+| `:qrz-key [KEY\|clear]` (aliases `:qrz-api-key`, `:qrz`) | Set, view (masked), or clear QRZ Logbook API key for auto-upload on QSO completion |
+| `:psk [on\|off]` (alias `:pskreporter`) | Toggle PSK Reporter spotting of heard stations (`:save` to persist) |
+| `:sort [manual\|called-low\|called-high\|loud\|soft\|near\|far]` | Sort the Call Queue pane (keys `0`–`6` when the Queue pane is focused); distance uses your `--grid` |
+| `:queue-max-calls <N>` | Remove a queued call after N calls without a QSO (0 = never); key `m` cycles Off/1/2/3/5/10 in the Queue pane; `--queue-max-calls` |
+| `:queue-expire <SEC>` | Remove a queued call not heard for SEC seconds (0 = never); key `t` cycles Off/5m/15m/30m/1h/2h/6h; `--queue-expire` |
+| `:max-watts <W>` / `:max-swr <X>` | Set the TX safety limits (`0` = off; `:save` to persist) |
+| `:safety [reset]` | Show limits/lockout; `reset` (or key `T`) clears a safety lockout |
+| `:hide-logged [on\|off]` | Hide stations already logged today (UTC day, per band) from Recent CQs; key `h` in that pane; `--hide-logged` / saved by `:save` |
+| `:save` | Save current preferences (call, power, band, mode, watchdogs) to config file |
+| `:quit` (alias `exit`) | Exit `f8nt` |
+
+Commands that change a setting only last for the session until you run `:save`.
+
+[← Manual index](README.md)

@@ -1,0 +1,15 @@
+# F8nt manual
+
+| Page | What's in it |
+|------|--------------|
+| [Getting started](getting-started.md) | Build, first-run wizard, config and log file locations |
+| [Radio setup](radio-setup.md) | TCI, FlexRadio, Hamlib, direct soundcard (VOX), and the simulator |
+| [Call queue](call-queue.md) | Queues, priority levers, sorting, auto-removal, Recent CQs, watchdogs |
+| [Keybindings](keybindings.md) | Every key, by pane |
+| [Command bar](commands.md) | Every `:` command |
+| [CLI reference](cli-reference.md) | Every command-line flag |
+| [TX safety and telemetry](safety.md) | Power and SWR limits, lockout, live meters |
+| [Logging and integrations](integrations.md) | ADIF log, QRZ Logbook upload, PSK Reporter |
+| [FlexRadio API notes](../FLEXRADIO-API.md) | SmartSDR protocol details |
+
+[← Back to the project README](../../README.md)

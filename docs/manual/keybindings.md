@@ -1,0 +1,50 @@
+# Keybindings
+
+Press `?` inside the TUI at any time to open the in-app help overlay. Keys depend on which pane has focus (`Tab` / `Shift-Tab` cycle **Band Activity → FT8 Call Queue → Recent CQs → Active QSO & TX**).
+
+## Global
+
+| Key | Action |
+|-----|--------|
+| `Tab` / `Shift-Tab` | Cycle focus between panes |
+| `Up`/`Down` or `k`/`j` | Move selection within the focused pane |
+| `Enter` | Call the selected decode / Recent CQ / queued station, or select the active TX slot (`Tx1`–`Tx6`) |
+| `a` | Open the **Add Call** modal (`Callsign`, `Note`, `Band`, `Mode`) prefilled from the selection |
+| `A` | Toggle the call queue **ARMED** / **DISARMED** |
+| `T` / `Space` | Toggle **TX Enable** (also clears a [safety lockout](safety.md)) |
+| `H` | **Halt TX** immediately and disarm the queue |
+| `Esc` | **Halt TX** immediately and clear the active target |
+| `C` | Start calling **CQ** (`Tx6`) |
+| `S` | **Skip** the active queued target (sets a cooldown and rotates) |
+| `d` | **Drop** the active QSO (back to the armed queue or CQ mode); when idle in the Queue pane, removes the selected entry |
+| `M` | Toggle digital mode (`FT8` / `FT4`) |
+| `E` | Toggle TX slot parity (`EVEN` / `ODD`) |
+| `f` | Toggle **Hold TX Freq** |
+| `n` / `N` | Cycle max TX turns per QSO step (`1..5`, `Off`) |
+| `<` / `>` | Nudge the TX audio offset (`-50 Hz` / `+50 Hz`) |
+| `r` / `R` | Jump the TX offset to the recommended clearest frequency (`◇` on the waterfall) |
+| `-` / `+` | Step radio RF power / drive down or up by `5%` |
+| `:` | Open the bottom [command bar](commands.md) |
+| `?` | Toggle the help overlay (`Esc`, `?`, or `q` closes) |
+| `Q` / `Ctrl-C` | Drop PTT, save queue state, and quit |
+
+## Call Queue pane
+
+| Key | Action |
+|-----|--------|
+| `0`–`6` | Sort: `0` Manual, `1` Called↑, `2` Called↓, `3` Loud, `4` Soft, `5` Near, `6` Far |
+| `x` / `Delete` | Remove the highlighted entry (works during an active QSO) |
+| `X` (twice) | Clear the whole queue (any other key cancels) |
+| `m` | Cycle "remove after N calls" (Off, 1, 2, 3, 5, 10) |
+| `t` | Cycle "remove if unheard for…" (Off, 5m, 15m, 30m, 1h, 2h, 6h) |
+| `[` / `K` and `]` / `J` | Move the entry up / down (only in `0:Manual` sort) |
+
+## Recent CQs pane
+
+| Key | Action |
+|-----|--------|
+| `a` | Toggle: add the highlighted CQ to the queue (opens the Add dialog), or remove it if it is already queued |
+| `h` | Hide / show stations already logged today (UTC day, per band) |
+| `[` / `]` | Shorter / longer retention (1m, 2m, 5m, 10m, 15m, 30m, 1h, unlimited) |
+
+[← Manual index](README.md)

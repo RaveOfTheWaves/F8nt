@@ -12,8 +12,11 @@ Living document for coding sessions in **F8nt** (*FT8 + faint signals*).
 ```
 .
 ├── Cargo.toml                  # Workspace root + `f8nt` binary crate
-├── README.md                   # User guide, CLI flags, keybindings, `:` commands
+├── README.md                   # Project overview, screenshot, quick start, docs index
 ├── docs/
+│   ├── manual/                 # User manual: getting started, radio setup, call queue,
+│   │                           #   keybindings, commands, CLI flags, safety, integrations
+│   ├── images/                 # README screenshots
 │   └── FLEXRADIO-API.md        # Complete FlexRadio SmartSDR TCP + VITA-49 spec
 ├── src/
 │   ├── main.rs                 # Entry point: config load, Quick Start wizard, TUI loop
