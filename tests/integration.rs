@@ -305,3 +305,45 @@ fn selecting_directed_rrr_in_band_activity_sets_tx5() {
     assert_eq!(app.qso.current_tx_message(), "KD8OBA N0CALL 73");
     app.shutdown();
 }
+
+#[test]
+fn drop_qso_returns_to_armed_or_cq() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use f8nt::qso::{QsoStage, TxSlot};
+
+    // Case 1: Calling CQ -> station answers -> press 'd' -> drops QSO & returns to CQ
+    let dir = TempDir::new().unwrap();
+    let mut app = make_app(&dir, &[]);
+    app.handle_key(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::NONE));
+    assert_eq!(app.qso.stage, QsoStage::CallingCq);
+    assert!(app.return_to_cq);
+
+    app.process_batch(batch(&[("N0CALL K1ABC FN42", -8, 1200.0)], true));
+    assert_eq!(app.qso.dx_call, "K1ABC");
+    assert_eq!(app.qso.stage, QsoStage::ReportSent);
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+    assert!(app.qso.dx_call.is_empty());
+    assert_eq!(app.qso.stage, QsoStage::CallingCq);
+    assert_eq!(app.qso.active_tx, TxSlot::Tx6);
+    assert!(app.qso.tx_enabled);
+    app.shutdown();
+
+    // Case 2: Armed queue -> active QSO -> press 'd' -> drops QSO, stays armed, picks next
+    let dir2 = TempDir::new().unwrap();
+    let mut app2 = make_app(&dir2, &["--arm"]);
+    app2.apply_command("add K1ABC");
+    app2.apply_command("add K2DEF");
+    app2.process_batch(
+        batch(
+            &[("CQ K1ABC FN42", -5, 1100.0), ("CQ K2DEF EM10", -6, 1600.0)],
+            false,
+        ),
+    );
+    assert_eq!(app2.qso.dx_call, "K1ABC");
+
+    app2.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+    assert!(app2.queue.armed);
+    assert_eq!(app2.qso.dx_call, "K2DEF");
+    app2.shutdown();
+}

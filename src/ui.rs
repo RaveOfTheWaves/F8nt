@@ -961,7 +961,7 @@ fn render_footer(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                 Span::raw(":Cmd "),
                 Span::styled("?", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
                 Span::raw(":Help "),
-                Span::styled("q", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+                Span::styled("Q", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
                 Span::raw(":Quit"),
             ]);
             frame.render_widget(
@@ -1075,12 +1075,12 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  A                 Toggle FT8 Call Queue Arm / Disarm"),
         Line::from("  T or Space / H    Toggle TX Enable  |  Halt TX + Disarm (Esc: Halt)"),
         Line::from("  C / S             Call CQ (Tx6)     |  Skip active queued target"),
-        Line::from("  a / d (or Del)    Add call modal    |  Remove selected queue entry"),
+        Line::from("  a / d (or Del)    Add call modal    |  Drop QSO (or del queue item)"),
         Line::from("  [ or K / ] or J   Move selected queue entry up / down"),
         Line::from("  M / E / f         Toggle FT8/FT4    |  Even/Odd slot | Hold TX freq"),
         Line::from("  < / > / r         Adjust TX offset (-50/+50 Hz) | Jump to clear TX freq"),
         Line::from("  - / +             Adjust radio RF power / drive (-5% / +5%)"),
-        Line::from("  : / ? / q         Command bar       |  Toggle help   | Quit"),
+        Line::from("  : / ? / Q         Command bar       |  Toggle help   | Quit"),
         Line::from(""),
         Line::from(Span::styled(
             "Command Bar (:) Reference",

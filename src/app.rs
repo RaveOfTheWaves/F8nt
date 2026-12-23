@@ -51,6 +51,9 @@ pub struct App {
     pub tx_in_progress: bool,
     pub last_tx_slot_index: Option<u64>,
     pub state_dirty: bool,
+    /// True when the operator started CQ mode (`C` / `:cq`), so dropping or
+    /// timing out on an answering QSO returns straight back to calling CQ.
+    pub return_to_cq: bool,
 }
 
 fn hhmmss(secs: u32) -> String {
@@ -75,12 +78,13 @@ impl App {
             dial_freq_hz: cfg.initial_freq_hz(),
             ..RadioState::default()
         };
-        let qso = QsoSequencer::new(
+        let mut qso = QsoSequencer::new(
             my_call.clone(),
             cfg.normalized_grid(),
             cfg.rx_freq,
             cfg.tx_freq,
         );
+        qso.max_step_attempts = cfg.tx_turns;
         let tx_gain = cfg.tx_gain.clamp(0.05, 1.0);
         let radio = spawn_radio(&cfg);
         let decoder = DecoderWorker::spawn(my_call.clone(), cfg.depth, mode);
@@ -107,6 +111,7 @@ impl App {
             tx_in_progress: false,
             last_tx_slot_index: None,
             state_dirty: false,
+            return_to_cq: false,
             cfg,
         };
 
@@ -253,7 +258,15 @@ impl App {
             };
             self.log(format!("TX meter: {pwr}  {swr}{warn}"));
         }
-        self.qso.on_tx_slot_completed();
+        if let Some(reason) = self.qso.on_tx_slot_completed() {
+            self.log(format!("QSO: {reason}"));
+            self.status_msg = Some(reason);
+            if self.queue.active_call.is_some() {
+                self.queue.skip_active();
+            }
+            self.resume_operating_state();
+            return;
+        }
         if self.qso.stage == QsoStage::Completed && !self.qso.tx_enabled {
             self.queue.clear_active();
         }
@@ -547,7 +560,7 @@ impl App {
         }
         match self.modal.clone() {
             ModalState::Help => {
-                if matches!(key.code, KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?')) {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Char('?')) {
                     self.modal = ModalState::None;
                 }
             }
@@ -636,6 +649,7 @@ impl App {
             KeyCode::Enter => self.on_enter(),
             KeyCode::Delete => self.remove_selected(),
             KeyCode::Esc => {
+                self.return_to_cq = false;
                 self.halt_tx_now();
                 self.queue.clear_active();
                 self.status_msg = Some("TX halted".into());
@@ -647,10 +661,10 @@ impl App {
 
     fn handle_char(&mut self, c: char) {
         match c {
-            'q' => self.quit(),
+            'Q' => self.quit(),
             'j' => self.move_selection(1),
             'k' => self.move_selection(-1),
-            'd' => self.remove_selected(),
+            'd' => self.on_drop_or_delete(),
             '[' | 'K' => self.move_selected_entry(-1),
             ']' | 'J' => self.move_selected_entry(1),
             'a' => self.open_add_modal(),
@@ -670,6 +684,7 @@ impl App {
                 self.status_msg = Some(s.into());
             }
             'H' => {
+                self.return_to_cq = false;
                 self.halt_tx_now();
                 self.queue.clear_active();
                 self.queue.armed = false;
@@ -677,6 +692,7 @@ impl App {
                 self.status_msg = Some("HALT — queue disarmed".into());
             }
             'C' => {
+                self.return_to_cq = true;
                 self.qso.start_cq(None);
                 self.status_msg = Some("calling CQ".into());
             }
@@ -786,7 +802,57 @@ impl App {
         }
         self.halt_tx_now();
         self.qso.clear_dx();
-        self.try_queue_pick();
+        self.resume_operating_state();
+    }
+
+    fn resume_operating_state(&mut self) {
+        if self.queue.armed {
+            self.try_queue_pick();
+        } else if self.return_to_cq {
+            let dir = self.qso.cq_directive.clone();
+            self.qso.start_cq(dir);
+        }
+    }
+
+    fn on_drop_or_delete(&mut self) {
+        if !self.qso.dx_call.is_empty() || self.queue.active_call.is_some() {
+            let msg = self.drop_current_qso();
+            self.status_msg = Some(msg);
+        } else if self.focused == Pane::Queue {
+            self.remove_selected();
+        } else {
+            self.status_msg = Some("no active QSO to drop".into());
+        }
+    }
+
+    pub fn drop_current_qso(&mut self) -> String {
+        let dropped = if !self.qso.dx_call.is_empty() {
+            self.qso.dx_call.clone()
+        } else if let Some(ref c) = self.queue.active_call {
+            c.clone()
+        } else {
+            return "no active QSO to drop".into();
+        };
+        if self.queue.active_call.is_some() {
+            self.queue.skip_active();
+        }
+        self.halt_tx_now();
+        self.qso.clear_dx();
+        self.resume_operating_state();
+
+        let next = if self.queue.armed {
+            match &self.queue.active_call {
+                Some(c) => format!("armed -> calling {c}"),
+                None => "armed (watching queue)".into(),
+            }
+        } else if self.return_to_cq {
+            "returning to CQ".into()
+        } else {
+            "idle".into()
+        };
+        let msg = format!("dropped {dropped} — {next}");
+        self.log(msg.clone());
+        msg
     }
 
     fn remove_selected(&mut self) {
@@ -886,12 +952,14 @@ impl App {
             }
             Pane::TxMessages => {
                 self.qso.active_tx = TxSlot::ALL[self.tx_sel.min(5)];
+                self.qso.step_attempts = 0;
                 self.status_msg = Some(format!("TX slot {}", self.qso.active_tx.label()));
             }
         }
     }
 
     fn call_station(&mut self, call: &str, grid: Option<&str>, snr: i32, freq: f32, was_even: bool) {
+        self.return_to_cq = false;
         self.qso.start_reply_to_cq(call, grid, snr, freq, was_even);
         self.log(format!("calling {call}"));
         self.status_msg = Some(format!("calling {call}"));
@@ -987,15 +1055,18 @@ impl App {
                 "queue DISARMED".into()
             }
             "halt" => {
+                self.return_to_cq = false;
                 self.halt_tx_now();
                 self.queue.clear_active();
                 "TX halted".into()
             }
+            "drop" => self.drop_current_qso(),
             "skip" => {
                 self.skip_current();
                 self.status_msg.take().unwrap_or_else(|| "skipped".into())
             }
             "cq" => {
+                self.return_to_cq = true;
                 self.qso.start_cq(args.first().map(|s| s.to_string()));
                 match args.first() {
                     Some(d) => format!("calling CQ {}", d.to_ascii_uppercase()),
@@ -1071,12 +1142,13 @@ impl App {
                     "band activity: newest on top".into()
                 }
             }
-            "tx-turns" => match args.first().and_then(|s| s.parse::<u32>().ok()) {
+            "tx-turns" | "max-attempts" | "attempts" => match args.first().and_then(|s| s.parse::<u32>().ok()) {
                 Some(n) => {
                     self.queue.tx_turn_limit = n;
+                    self.qso.max_step_attempts = n;
                     format!("tx-turns {n}")
                 }
-                None => "usage: tx-turns <N>".into(),
+                None => format!("usage: {cmd} <N>"),
             },
             "silence-timeout" => match args.first().and_then(|s| s.parse::<u64>().ok()) {
                 Some(n) => {

@@ -171,8 +171,8 @@ pub struct Config {
     #[arg(long)]
     pub call_b4: bool,
 
-    /// TX-turn watchdog limit before halting/rotating (0 = off)
-    #[arg(long, default_value_t = 3)]
+    /// Max TX attempts per QSO step before halting and moving on (0 = unlimited)
+    #[arg(long, alias = "max-attempts", default_value_t = 3)]
     pub tx_turns: u32,
 
     /// Silence watchdog seconds before rotating active queued station (0 = off)

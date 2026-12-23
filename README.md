@@ -151,7 +151,7 @@ cargo run --release -- \
 | `--bands <CSV>` | *(all)* | Optional comma-separated bands to watch (e.g. `20m,40m`) |
 | `--modes <CSV>` | *(all)* | Optional comma-separated modes to watch (e.g. `FT8,FT4`) |
 | `--call-b4` | `false` | Allow calling stations already worked today on the same band |
-| `--tx-turns <N>` | `3` | TX-turn watchdog limit before halting/rotating (`0` = off) |
+| `--tx-turns <N>` (alias `--max-attempts`) | `3` | Max TX attempts per QSO step before halting/moving on (`0` = off) |
 | `--silence-timeout <SEC>` | `90` | Silence watchdog seconds before rotating active station (`0` = off) |
 | `--cq-ttl <SEC>` | `600` | Recent CQ TTL in seconds (`0` = never expire) |
 | `--arm` | `false` | Start with the FT8 call queue armed |
@@ -178,7 +178,7 @@ Press `?` inside the TUI at any time to open the in-app help overlay.
 | `Esc` | **Halt TX** immediately and clear active target |
 | `C` | Start calling **CQ** (`Tx6`) |
 | `S` | **Skip** active queued target (sets cooldown and rotates) |
-| `d` / `Delete` | Remove selected entry from the queue |
+| `d` | **Drop** active QSO (returns to ARMED queue or back to CQ); when idle in Queue pane, removes selected entry (`Delete` always removes) |
 | `[` / `K` and `]` / `J` | Move selected queue entry up / down in priority |
 | `M` | Toggle digital mode (`FT8` / `FT4`) |
 | `E` | Toggle TX slot parity (`EVEN` / `ODD`) |
@@ -188,7 +188,7 @@ Press `?` inside the TUI at any time to open the in-app help overlay.
 | `-` / `+` | Step radio RF power / drive down or up by `5%` |
 | `:` | Open bottom command bar |
 | `?` | Toggle help overlay (`Esc`, `?`, or `q` closes) |
-| `q` / `Ctrl-C` | Cleanly drop PTT, save queue state, and quit |
+| `Q` / `Ctrl-C` | Cleanly drop PTT, save queue state, and quit |
 
 ---
 
@@ -206,6 +206,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:unlever <DIR>` | Remove a CQ priority lever |
 | `:arm` / `:disarm` | Arm or disarm automatic queue replies |
 | `:halt` | Immediately abort TX and clear active target |
+| `:drop` | Drop active QSO and return to ARMED queue or CQ mode |
 | `:skip` | Skip the active queued station and rotate |
 | `:cq [DIRECTIVE]` | Start calling CQ (optional directive, e.g. `:cq DX` or `:cq POTA`) |
 | `:freq <Hz\|kHz\|MHz>` | QSY dial frequency (auto-detects MHz/kHz/Hz, e.g. `:freq 14.074` or `:freq 14074000`) |
@@ -216,7 +217,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:invert-activity` (aliases `:flip-activity`, `:band-order`) | Flip Band Activity order (newest on top vs oldest on top) |
 | `:tx-gain <GAIN>` | Set TX audio gain (`0.05..1.0`) |
 | `:power [0..100]` (aliases `:drive`, `:pwr`) | Set radio RF power / drive % (or show current drive, TX watts, and SWR) |
-| `:tx-turns <N>` | Set TX-turn watchdog limit (`0` = off) |
+| `:tx-turns <N>` (aliases `:max-attempts`, `:attempts`) | Set max TX attempts per QSO step before moving on (`0` = off) |
 | `:silence-timeout <SEC>` | Set silence watchdog timeout in seconds (`0` = off) |
 | `:cq-ttl <SEC>` | Set Recent CQ expiration TTL in seconds (`0` = never) |
 | `:save` | Save current preferences (call, power, band, mode, watchdogs) to config file |

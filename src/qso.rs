@@ -253,6 +253,10 @@ pub struct QsoSequencer {
     pub auto_seq: bool,
     pub qso_started_utc: Option<DateTime<Utc>>,
     pub logged_current_dx: bool,
+    /// Completed TX attempts on the current QSO step (resets on step change / reply / new QSO).
+    pub step_attempts: u32,
+    /// Max TX attempts on any single QSO step before halting and moving on (`0` = unlimited).
+    pub max_step_attempts: u32,
 }
 
 impl QsoSequencer {
@@ -276,6 +280,8 @@ impl QsoSequencer {
             auto_seq: true,
             qso_started_utc: None,
             logged_current_dx: false,
+            step_attempts: 0,
+            max_step_attempts: 3,
         };
         s.rebuild_messages();
         s
@@ -329,6 +335,7 @@ impl QsoSequencer {
         self.tx_enabled = true;
         self.qso_started_utc = Some(Utc::now());
         self.logged_current_dx = false;
+        self.step_attempts = 0;
         self.rebuild_messages();
     }
 
@@ -363,6 +370,7 @@ impl QsoSequencer {
         }
         self.tx_even = !dx_was_even;
         self.tx_enabled = true;
+        self.step_attempts = 0;
 
         match payload {
             DirectedPayload::Grid(g) => {
@@ -404,6 +412,7 @@ impl QsoSequencer {
         self.tx_enabled = true;
         self.qso_started_utc = None;
         self.logged_current_dx = false;
+        self.step_attempts = 0;
         self.rebuild_messages();
     }
 
@@ -418,6 +427,7 @@ impl QsoSequencer {
         self.stage = QsoStage::Idle;
         self.qso_started_utc = None;
         self.logged_current_dx = false;
+        self.step_attempts = 0;
         self.rebuild_messages();
     }
 
@@ -464,6 +474,7 @@ impl QsoSequencer {
         self.tx_even = !dx_was_even;
 
         let mut completed = None;
+        self.step_attempts = 0;
         match payload {
             DirectedPayload::Grid(g) => {
                 self.dx_grid = g.clone();
@@ -503,15 +514,42 @@ impl QsoSequencer {
     }
 
     /// Called right after a TX slot finishes transmitting.
-    pub fn on_tx_slot_completed(&mut self) {
+    ///
+    /// Returns `Some(reason)` if the current QSO step reached `max_step_attempts`
+    /// without advancing, in which case TX is halted and the active DX is cleared
+    /// so the operator/queue moves on.
+    pub fn on_tx_slot_completed(&mut self) -> Option<String> {
         if self.active_tx == TxSlot::Tx5 && self.stage == QsoStage::Completed {
             // Sent final 73 -> stop TX
             self.tx_enabled = false;
-        } else if self.active_tx == TxSlot::Tx4 && self.stage == QsoStage::Rr73Sent {
+            self.step_attempts = 0;
+            return None;
+        }
+        if self.active_tx == TxSlot::Tx4 && self.stage == QsoStage::Rr73Sent {
             // Sent RR73 -> stop TX after sending RR73 (if they don't ask again)
             self.tx_enabled = false;
             self.stage = QsoStage::Completed;
+            self.step_attempts = 0;
+            return None;
         }
+        if matches!(
+            self.stage,
+            QsoStage::Calling | QsoStage::ReportSent | QsoStage::RReportSent
+        ) {
+            self.step_attempts += 1;
+            if self.max_step_attempts > 0 && self.step_attempts >= self.max_step_attempts {
+                let reason = format!(
+                    "{} no reply after {} attempts on {} — moving on",
+                    self.dx_call,
+                    self.step_attempts,
+                    self.active_tx.label()
+                );
+                self.tx_enabled = false;
+                self.clear_dx();
+                return Some(reason);
+            }
+        }
+        None
     }
 
     fn build_adif_once(&mut self, dial_freq_hz: u64, mode: Mode) -> Option<AdifRecord> {
@@ -657,5 +695,32 @@ mod tests {
         seq.start_reply_to_directed("KD8OBA", &DirectedPayload::Grid("EN82".into()), -10, 200.0, true, false);
         assert_eq!(seq.active_tx, TxSlot::Tx2);
         assert_eq!(seq.current_tx_message(), "KD8OBA N0TRG -10");
+    }
+
+    #[test]
+    fn moves_on_after_max_step_attempts_and_resets_on_step_advance() {
+        let mut seq = QsoSequencer::new("N0TRG".into(), "EM28".into(), 1500.0, 1500.0);
+        assert_eq!(seq.max_step_attempts, 3);
+        seq.start_reply_to_cq("K1ABC", Some("FN42"), -10, 1400.0, true);
+
+        // 2 attempts on Tx1 -> still calling
+        assert!(seq.on_tx_slot_completed().is_none());
+        assert!(seq.on_tx_slot_completed().is_none());
+        assert!(seq.tx_enabled);
+        assert_eq!(seq.step_attempts, 2);
+
+        // Reply arrives -> advances to Tx3 and resets step_attempts to 0
+        seq.on_directed_to_me("K1ABC", &DirectedPayload::Report(-12), -8, 1400.0, true, 14_074_000, Mode::Ft8);
+        assert_eq!(seq.active_tx, TxSlot::Tx3);
+        assert_eq!(seq.step_attempts, 0);
+
+        // 3 unanswered attempts on Tx3 -> moves on (halts TX and clears DX)
+        assert!(seq.on_tx_slot_completed().is_none());
+        assert!(seq.on_tx_slot_completed().is_none());
+        let reason = seq.on_tx_slot_completed().expect("should move on after 3 attempts");
+        assert!(reason.contains("K1ABC") && reason.contains("Tx3"));
+        assert!(!seq.tx_enabled);
+        assert!(seq.dx_call.is_empty());
+        assert_eq!(seq.stage, QsoStage::Idle);
     }
 }
