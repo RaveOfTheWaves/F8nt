@@ -53,6 +53,10 @@ pub struct UserSettings {
     pub psk_reporter: bool,
     #[serde(default)]
     pub hide_logged: bool,
+    #[serde(default)]
+    pub queue_max_calls: u32,
+    #[serde(default)]
+    pub queue_expire: u64,
     pub bands: Option<String>,
     pub modes: Option<String>,
     pub call_b4: bool,
@@ -98,6 +102,8 @@ impl Default for UserSettings {
             qrz_api_key: None,
             psk_reporter: false,
             hide_logged: false,
+            queue_max_calls: 0,
+            queue_expire: 0,
             bands: None,
             modes: None,
             call_b4: false,
@@ -184,6 +190,8 @@ impl UserSettings {
             qrz_api_key: cfg.qrz_api_key.clone(),
             psk_reporter: cfg.psk_reporter,
             hide_logged: cfg.hide_logged,
+            queue_max_calls: cfg.queue_max_calls,
+            queue_expire: cfg.queue_expire,
             bands: cfg.bands.clone(),
             modes: cfg.modes.clone(),
             call_b4: cfg.call_b4,
@@ -277,6 +285,12 @@ impl UserSettings {
         }
         if !cli.has("qrz_api_key") {
             cfg.qrz_api_key = self.qrz_api_key.clone();
+        }
+        if !cli.has("queue_max_calls") {
+            cfg.queue_max_calls = self.queue_max_calls;
+        }
+        if !cli.has("queue_expire") {
+            cfg.queue_expire = self.queue_expire;
         }
         if !cli.has("hide_logged") {
             cfg.hide_logged = self.hide_logged;

@@ -64,6 +64,16 @@ pub struct QueueEntry {
     /// Last known Maidenhead grid for this station.
     #[serde(default)]
     pub grid: Option<String>,
+    /// Unix seconds when this station was last heard (or added).
+    #[serde(default)]
+    pub last_heard_unix: Option<u64>,
+}
+
+fn unix_now_s() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Display/selection order of the Call Queue pane.
@@ -209,6 +219,10 @@ pub struct CallQueue {
     pub sort: QueueSort,
     /// Hide stations already logged today (UTC day) from the Recent CQs pane.
     pub hide_logged: bool,
+    /// Remove a queued call after this many calls without a QSO (0 = never).
+    pub max_calls: u32,
+    /// Remove a queued call not heard for this many seconds (0 = never).
+    pub expire_s: u64,
     /// Our own grid, used for distance sorting.
     pub my_grid: String,
 
@@ -241,6 +255,8 @@ impl CallQueue {
         Self {
             sort: QueueSort::Manual,
             hide_logged: false,
+            max_calls: 0,
+            expire_s: 0,
             my_grid: String::new(),
             queues: BTreeMap::new(),
             levers: BTreeMap::new(),
@@ -366,6 +382,7 @@ impl CallQueue {
             attempts: 0,
             last_snr,
             grid,
+            last_heard_unix: Some(unix_now_s()),
         });
         if note.is_empty() {
             format!("queued {c} on {}", key.label())
@@ -514,11 +531,69 @@ impl CallQueue {
             .and_then(|g| grid_distance_km(&self.my_grid, g))
     }
 
+    pub const MAX_CALLS_STEPS: [u32; 6] = [0, 1, 2, 3, 5, 10];
+    pub const EXPIRE_STEPS_S: [u64; 7] = [0, 300, 900, 1800, 3600, 7200, 21600];
+
+    /// Cycle "remove after N calls" through its presets; returns the new value.
+    pub fn cycle_max_calls(&mut self) -> u32 {
+        let s = Self::MAX_CALLS_STEPS;
+        let i = s.iter().position(|v| *v == self.max_calls).map(|i| i + 1).unwrap_or(0);
+        self.max_calls = s[i % s.len()];
+        self.max_calls
+    }
+
+    /// Cycle "remove after unheard duration" through its presets; returns seconds.
+    pub fn cycle_expire(&mut self) -> u64 {
+        let s = Self::EXPIRE_STEPS_S;
+        let i = s.iter().position(|v| *v == self.expire_s).map(|i| i + 1).unwrap_or(0);
+        self.expire_s = s[i % s.len()];
+        self.expire_s
+    }
+
+    /// Drop queued calls that hit the call-count limit or have not been heard for
+    /// `expire_s`. The active target is never removed mid-attempt.
+    /// Returns a log line per removed callsign.
+    pub fn prune_entries(&mut self, now_unix: u64) -> Vec<String> {
+        if self.max_calls == 0 && self.expire_s == 0 {
+            return Vec::new();
+        }
+        let active = self.active_call.clone();
+        let (max, exp) = (self.max_calls, self.expire_s);
+        let mut removed = Vec::new();
+        for (k, list) in self.queues.iter_mut() {
+            list.retain_mut(|e| {
+                if active.as_deref() == Some(e.call.as_str()) {
+                    return true;
+                }
+                if max > 0 && e.attempts >= max {
+                    removed.push(format!("{} removed from {} after {} calls", e.call, k.label(), e.attempts));
+                    return false;
+                }
+                if exp > 0 {
+                    let heard = *e.last_heard_unix.get_or_insert(now_unix);
+                    if now_unix.saturating_sub(heard) > exp {
+                        removed.push(format!(
+                            "{} removed from {} (not heard for {}m)",
+                            e.call,
+                            k.label(),
+                            exp / 60
+                        ));
+                        return false;
+                    }
+                }
+                true
+            });
+        }
+        self.queues.retain(|_, v| !v.is_empty());
+        removed
+    }
+
     /// Record the latest signal/grid heard from `call` on any queued entries.
     pub fn observe(&mut self, call: &str, snr: i32, grid: Option<&str>) {
         for list in self.queues.values_mut() {
             for e in list.iter_mut().filter(|e| e.call.eq_ignore_ascii_case(call)) {
                 e.last_snr = Some(snr);
+                e.last_heard_unix = Some(unix_now_s());
                 if let Some(g) = grid {
                     e.grid = Some(g.to_string());
                 }
@@ -823,6 +898,38 @@ impl CallQueue {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn prune_by_call_count_and_unheard_duration() {
+        let mut q = CallQueue::new(3, 90, 600, false, false);
+        let k = QueueKey::new("20m", "ft8");
+        for c in ["AA1AA", "BB2BB", "CC3CC"] {
+            q.add(c, "", k.clone());
+        }
+        assert!(q.prune_entries(unix_now_s()).is_empty()); // limits off
+        q.max_calls = 2;
+        q.queues.get_mut(&k).unwrap()[0].attempts = 2;
+        q.active_call = Some("BB2BB".into());
+        q.queues.get_mut(&k).unwrap()[1].attempts = 5; // active: kept mid-attempt
+        let r = q.prune_entries(unix_now_s());
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].starts_with("AA1AA"));
+        q.active_call = None;
+        q.max_calls = 0;
+        q.expire_s = 600;
+        let now = unix_now_s();
+        q.queues.get_mut(&k).unwrap()[0].last_heard_unix = Some(now - 1200); // BB2BB stale
+        let r = q.prune_entries(now);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].starts_with("BB2BB"));
+        q.observe("CC3CC", -9, None);
+        assert!(q.prune_entries(now + 300).is_empty());
+        assert_eq!(q.prune_entries(now + 700).len(), 1);
+        assert!(q.queues.is_empty());
+        assert_eq!(q.cycle_max_calls(), 1);
+        q.expire_s = 0;
+        assert_eq!(q.cycle_expire(), 300);
+    }
 
     #[test]
     fn cq_retention_steps_and_hide_logged() {

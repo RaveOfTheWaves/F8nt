@@ -837,8 +837,25 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     if inner.height < 2 {
         return;
     }
-    let list_area = Rect { height: inner.height - 1, ..inner };
+    // Two bottom rows when there's room: sort/clear row + removal-rule row.
+    let footer_rows: u16 = if inner.height >= 5 { 2 } else { 1 };
+    let list_area = Rect { height: inner.height - footer_rows, ..inner };
     let footer_area = Rect { y: inner.y + inner.height - 1, height: 1, ..inner };
+    if footer_rows == 2 {
+        let rules_area = Rect { y: inner.y + inner.height - 2, height: 1, ..inner };
+        let rules = Line::from(vec![
+            Span::styled(
+                format!("m:Remove after {}", fmt_max_calls(snap.queue_max_calls)),
+                Style::default().fg(Color::Gray),
+            ),
+            Span::raw("  "),
+            Span::styled(
+                format!("t:Unheard {}", fmt_expire(snap.queue_expire_s)),
+                Style::default().fg(Color::Gray),
+            ),
+        ]);
+        frame.render_widget(Paragraph::new(rules), rules_area);
+    }
 
     // Bottom index row: sort options (active one highlighted) + clear.
     let mut footer: Vec<Span> = Vec::new();
@@ -933,6 +950,14 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
 }
 
 /// Human text for a retention duration in seconds (0 = unlimited).
+pub fn fmt_max_calls(n: u32) -> String {
+    if n == 0 { "never".into() } else { format!("{n} calls") }
+}
+
+pub fn fmt_expire(secs: u64) -> String {
+    if secs == 0 { "never".into() } else { fmt_retention(secs) }
+}
+
 pub fn fmt_retention(secs: u64) -> String {
     match secs {
         0 => "unlimited".into(),
@@ -1207,7 +1232,7 @@ fn render_add_call_modal(
 }
 
 fn render_help_modal(frame: &mut Frame, area: Rect) {
-    let popup = centered_rect(76, 25, area);
+    let popup = centered_rect(76, 27, area);
     frame.render_widget(Clear, popup);
 
     let block = Block::default()
@@ -1237,7 +1262,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  C / S             Call CQ (Tx6)     |  Skip active queued target"),
         Line::from("  a / d (or Del)    Add call modal    |  Drop QSO (or del queue item)"),
         Line::from("  0-6 / :sort       Queue pane: sort Manual/Called/Loud/Soft/Near/Far"),
-        Line::from("  X (twice)         Queue pane: clear the whole call queue"),
+        Line::from("  X x2 / m / t      Queue pane: clear all | remove after N calls | if unheard"),
         Line::from("  h / [ ]           Recent CQs: hide logged today (UTC) | retention -/+"),
         Line::from("  [ or K / ] or J   Move selected queue entry up / down"),
         Line::from("  M / E / f / n     FT8/FT4 | Even/Odd | Hold TX freq | Cycle TX turns"),
@@ -1339,9 +1364,12 @@ mod tests {
                     attempts: 1,
                     last_snr: Some(-8),
                     grid: Some("FN31".to_string()),
+                    last_heard_unix: None,
                 },
             )],
             queue_sort: crate::queue::QueueSort::Manual,
+            queue_max_calls: 3,
+            queue_expire_s: 1800,
             hide_logged: false,
             cq_ttl_s: 600,
             queue_dist_km: vec![Some(1234.0)],

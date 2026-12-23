@@ -167,6 +167,14 @@ pub struct Config {
     #[arg(long)]
     pub psk_reporter: bool,
 
+    /// Remove a queued call after this many calls without a QSO (0 = never)
+    #[arg(long, default_value_t = 0)]
+    pub queue_max_calls: u32,
+
+    /// Remove a queued call not heard for this many seconds (0 = never)
+    #[arg(long, default_value_t = 0)]
+    pub queue_expire: u64,
+
     /// Hide stations already logged today (UTC) from the Recent CQs pane
     #[arg(long)]
     pub hide_logged: bool,

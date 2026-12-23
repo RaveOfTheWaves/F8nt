@@ -20,7 +20,7 @@ use crate::qso::{parse_ft8_message, DirectedPayload, ParsedMessage, QsoSequencer
 use crate::queue::{CallQueue, QueueAction, QueueKey, QueueSort, RecentCq};
 use crate::radio::{spawn_radio, RadioCommand, RadioEvent, RadioHandle, RadioState};
 use crate::settings::{resolve_config_path, UserSettings};
-use crate::ui::fmt_retention;
+use crate::ui::{fmt_expire, fmt_max_calls, fmt_retention};
 use crate::view::{DecodeKind, DecodeRow, ModalState, Pane, UiSnapshot};
 
 pub const MAX_DECODES: usize = 300;
@@ -85,6 +85,8 @@ impl App {
         );
         queue.my_grid = cfg.normalized_grid();
         queue.hide_logged = cfg.hide_logged;
+        queue.max_calls = cfg.queue_max_calls;
+        queue.expire_s = cfg.queue_expire;
         queue.set_watch_bands(cfg.bands.as_deref());
         queue.set_watch_modes(cfg.modes.as_deref());
 
@@ -224,6 +226,11 @@ impl App {
 
         while let Ok(batch) = self.decoder.result_rx.try_recv() {
             self.process_batch(batch);
+        }
+
+        for msg in self.queue.prune_entries(crate::pskreporter::unix_now() as u64) {
+            self.log(format!("QUEUE: {msg}"));
+            self.state_dirty = true;
         }
 
         while let Ok(res) = self.psk.result_rx.try_recv() {
@@ -839,6 +846,14 @@ impl App {
                 }
             }
             'X' if self.focused == Pane::Queue => self.clear_queue_confirm(),
+            'm' if self.focused == Pane::Queue => {
+                let n = self.queue.cycle_max_calls();
+                self.status_msg = Some(format!("Queue: remove after {}", fmt_max_calls(n)));
+            }
+            't' if self.focused == Pane::Queue => {
+                let s = self.queue.cycle_expire();
+                self.status_msg = Some(format!("Queue: remove if unheard {}", fmt_expire(s)));
+            }
             '[' | 'K' => self.move_selected_entry(-1),
             ']' | 'J' => self.move_selected_entry(1),
             'a' => self.open_add_modal(),
@@ -1388,6 +1403,20 @@ impl App {
                 }
                 None => "usage: silence-timeout <S>".into(),
             },
+            "queue-max-calls" => match args.first().and_then(|s| s.parse::<u32>().ok()) {
+                Some(n) => {
+                    self.queue.max_calls = n;
+                    format!("queue: remove after {}", fmt_max_calls(n))
+                }
+                None => "usage: queue-max-calls <N> (0 = never)".into(),
+            },
+            "queue-expire" => match args.first().and_then(|s| s.parse::<u64>().ok()) {
+                Some(n) => {
+                    self.queue.expire_s = n;
+                    format!("queue: remove if unheard {}", fmt_expire(n))
+                }
+                None => "usage: queue-expire <SEC> (0 = never)".into(),
+            },
             "hide-logged" | "hide-worked" => {
                 match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
                     Some("on" | "1" | "true") => self.queue.hide_logged = true,
@@ -1536,6 +1565,8 @@ impl App {
             decode_sel: self.decode_sel,
             queue_sel: self.queue_sel,
             queue_sort: self.queue.sort,
+            queue_max_calls: self.queue.max_calls,
+            queue_expire_s: self.queue.expire_s,
             hide_logged: self.queue.hide_logged,
             cq_ttl_s: self.queue.cq_ttl_s,
             queue_dist_km: self
@@ -1570,6 +1601,8 @@ impl App {
         s.silence_timeout = self.queue.silence_timeout_s;
         s.cq_ttl = self.queue.cq_ttl_s;
         s.hide_logged = self.queue.hide_logged;
+        s.queue_max_calls = self.queue.max_calls;
+        s.queue_expire = self.queue.expire_s;
         s.arm = self.queue.armed;
 
         let path = resolve_config_path(self.cfg.config.as_deref());
