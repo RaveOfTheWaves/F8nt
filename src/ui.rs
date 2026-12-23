@@ -585,6 +585,13 @@ fn decode_row_style(kind: DecodeKind) -> Style {
     }
 }
 
+/// True if `call` appears as a callsign token in `message` (ignores `<...>` hash brackets).
+fn message_involves(message: &str, call: &str) -> bool {
+    message
+        .split_whitespace()
+        .any(|t| t.trim_matches(|c| c == '<' || c == '>').eq_ignore_ascii_case(call))
+}
+
 fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     let focused = snap.focused == Pane::BandActivity;
     let block = pane_block(format!(" Band Activity ({}) ", snap.decodes.len()), focused);
@@ -602,10 +609,22 @@ fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             .add_modifier(Modifier::BOLD),
     );
 
+    // Station currently in the QSO cycle (active QSO DX, else active queue target).
+    let target = if !snap.dx_call.is_empty() {
+        Some(snap.dx_call.as_str())
+    } else {
+        snap.active_queue_call.as_deref()
+    };
     let rows: Vec<Row> = snap
         .decodes
         .iter()
         .map(|d| {
+            let in_cycle = target.is_some_and(|t| message_involves(&d.message, t));
+            let style = if in_cycle {
+                decode_row_style(d.kind).bg(Color::Blue).add_modifier(Modifier::BOLD)
+            } else {
+                decode_row_style(d.kind)
+            };
             Row::new(vec![
                 Cell::from(d.utc_hhmmss.clone()),
                 Cell::from(format!("{:+3}", d.snr_db)),
@@ -613,7 +632,7 @@ fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                 Cell::from(format!("{:4.0}", d.freq_hz)),
                 Cell::from(d.message.clone()),
             ])
-            .style(decode_row_style(d.kind))
+            .style(style)
         })
         .collect();
 
@@ -1388,6 +1407,13 @@ mod tests {
         assert!(text.contains("Add Call to Queue"), "missing modal title");
         assert!(text.contains("N2XYZ_"), "missing active callsign field");
         assert!(text.contains("[Enter] Add"), "missing modal hint");
+    }
+
+    #[test]
+    fn message_involves_matches_call_tokens_only() {
+        assert!(message_involves("W5DUI K4HXM 73", "K4HXM"));
+        assert!(message_involves("<KE2GIZ> W1AW/4SC RR73", "ke2giz"));
+        assert!(!message_involves("CQ K4HXMX EM12", "K4HXM"));
     }
 
     #[test]
