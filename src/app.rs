@@ -7,7 +7,7 @@ use chrono::Utc;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ft8_queue_engine::Mode;
 
-use crate::adif::{append_adif_record, load_adif_worked};
+use crate::adif::{append_adif_record, load_adif_worked, AdifRecord};
 use crate::band::{band_dial_freq, canon_band, freq_to_band, mode_name, parse_digital_mode};
 use crate::config::{Config, DigitalModeArg};
 use crate::dsp::{
@@ -27,6 +27,8 @@ pub const MAX_DECODES: usize = 300;
 pub const MAX_LOG: usize = 200;
 const FREQ_STEP_HZ: f32 = 50.0;
 const TX_START_WINDOW_S: f64 = 1.5;
+/// How long to wait for the DX's 73 after sending RR73 (about two of their slots).
+const FINAL_WAIT: std::time::Duration = std::time::Duration::from_secs(35);
 /// Ignore power/SWR readings this long after key-down (radio ramp-up transient).
 const TX_SAFETY_GRACE: std::time::Duration = std::time::Duration::from_millis(400);
 
@@ -56,6 +58,8 @@ pub struct App {
 
     pub should_quit: bool,
     pub tx_in_progress: bool,
+    /// Set after we send RR73: hold the QSO open briefly for the DX's closing 73 (the log trigger).
+    awaiting_final: Option<Instant>,
     /// Set when a safety limit (watts / SWR) tripped; blocks all TX until cleared.
     tx_lockout: Option<String>,
     /// When the current transmission began (for the key-down grace period).
@@ -144,6 +148,7 @@ impl App {
             status_msg: None,
             should_quit: false,
             tx_in_progress: false,
+            awaiting_final: None,
             tx_lockout: None,
             tx_active_since: None,
             logged: None,
@@ -224,6 +229,15 @@ impl App {
                 QsoStage::Calling | QsoStage::ReportSent | QsoStage::RReportSent | QsoStage::Rr73Sent
             )
             || (self.qso.stage == QsoStage::Completed && self.qso.tx_enabled)
+            || self.holding_for_final()
+    }
+
+    /// True while we are waiting (briefly) for the DX's closing message after our RR73.
+    fn holding_for_final(&self) -> bool {
+        self.awaiting_final
+            .is_some_and(|t| t.elapsed() < FINAL_WAIT)
+            && !self.qso.dx_call.is_empty()
+            && !self.qso.logged_current_dx
     }
 
     fn is_queued(&self, call: &str) -> bool {
@@ -248,6 +262,17 @@ impl App {
 
         while let Ok(batch) = self.decoder.result_rx.try_recv() {
             self.process_batch(batch);
+        }
+
+        if let Some(t) = self.awaiting_final {
+            if self.qso.logged_current_dx || self.qso.dx_call.is_empty() {
+                self.awaiting_final = None;
+            } else if t.elapsed() >= FINAL_WAIT {
+                self.awaiting_final = None;
+                let dx = self.qso.dx_call.clone();
+                self.log(format!("No 73 from {dx} after our RR73 — QSO not logged"));
+                self.try_queue_pick();
+            }
         }
 
         for msg in self.queue.prune_entries(crate::pskreporter::unix_now() as u64) {
@@ -341,7 +366,15 @@ impl App {
         if std::mem::take(&mut self.tx_is_courtesy_73) {
             return;
         }
-        if let Some(reason) = self.qso.on_tx_slot_completed() {
+        let sent_rr73 = self.qso.active_tx == crate::qso::TxSlot::Tx4
+            && self.qso.stage == QsoStage::Rr73Sent;
+        let slot_result = self.qso.on_tx_slot_completed();
+        if sent_rr73 && slot_result.is_none() && !self.qso.logged_current_dx {
+            self.awaiting_final = Some(Instant::now());
+            let dx = self.qso.dx_call.clone();
+            self.log(format!("RR73 sent to {dx} — waiting for their 73/RR73 to log"));
+        }
+        if let Some(reason) = slot_result {
             self.log(format!("QSO: {reason}"));
             self.status_msg = Some(reason);
             if self.queue.active_call.is_some() {
@@ -591,44 +624,49 @@ impl App {
             }
         }
         if let Some(rec) = rec {
-            match append_adif_record(&self.cfg.adif, &rec) {
-                Ok(()) => {
-                    self.session_qsos += 1;
-                    self.log_total += 1;
-                    let has_key = self
-                        .cfg
-                        .qrz_api_key
-                        .as_deref()
-                        .is_some_and(|k| !k.trim().is_empty());
-                    self.logged = Some((
-                        Instant::now(),
-                        LoggedBanner {
-                            call: rec.call.clone(),
-                            grid: rec.grid.clone(),
-                            band: rec.band.clone(),
-                            mode: rec.mode.clone(),
-                            rst_sent: rec.rst_sent.clone(),
-                            rst_rcvd: rec.rst_rcvd.clone(),
-                            age_ms: 0,
-                            qrz: if has_key { QrzStatus::Pending } else { QrzStatus::Off },
-                        },
-                    ));
-                }
-                Err(e) => self.log(format!("ADIF write failed: {e}")),
+            self.record_logged_qso(rec);
+        }
+    }
+
+    /// Write a completed QSO to the ADIF log, mark it worked, announce it, and upload to QRZ.
+    fn record_logged_qso(&mut self, rec: AdifRecord) {
+        match append_adif_record(&self.cfg.adif, &rec) {
+            Ok(()) => {
+                self.session_qsos += 1;
+                self.log_total += 1;
+                let has_key = self
+                    .cfg
+                    .qrz_api_key
+                    .as_deref()
+                    .is_some_and(|k| !k.trim().is_empty());
+                self.logged = Some((
+                    Instant::now(),
+                    LoggedBanner {
+                        call: rec.call.clone(),
+                        grid: rec.grid.clone(),
+                        band: rec.band.clone(),
+                        mode: rec.mode.clone(),
+                        rst_sent: rec.rst_sent.clone(),
+                        rst_rcvd: rec.rst_rcvd.clone(),
+                        age_ms: 0,
+                        qrz: if has_key { QrzStatus::Pending } else { QrzStatus::Off },
+                    },
+                ));
             }
-            self.queue.mark_worked(&rec.call, &rec.band, None);
-            self.state_dirty = true;
-            self.log(format!("QSO! {} {} {} logged", rec.call, rec.band, rec.mode));
-            if let Some(key) = self
-                .cfg
-                .qrz_api_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|k| !k.is_empty())
-            {
-                if !self.qrz.submit(key.to_string(), rec) {
-                    self.log("QRZ upload queue full — skipped".into());
-                }
+            Err(e) => self.log(format!("ADIF write failed: {e}")),
+        }
+        self.queue.mark_worked(&rec.call, &rec.band, None);
+        self.state_dirty = true;
+        self.log(format!("QSO! {} {} {} logged", rec.call, rec.band, rec.mode));
+        if let Some(key) = self
+            .cfg
+            .qrz_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            if !self.qrz.submit(key.to_string(), rec) {
+                self.log("QRZ upload queue full — skipped".into());
             }
         }
     }
@@ -1280,14 +1318,19 @@ impl App {
                 if let ParsedMessage::Directed { to, from, payload } = parse_ft8_message(&row.message) {
                     if to == my && from != my {
                         let already_logged = self.queue.was_worked_today(&from, self.cur_band());
-                        self.qso.start_reply_to_directed(
+                        let rec = self.qso.start_reply_to_directed(
                             &from,
                             &payload,
                             row.snr_db,
                             row.freq_hz,
                             row.is_even,
                             already_logged,
+                            self.radio_state.dial_freq_hz,
+                            self.mode,
                         );
+                        if let Some(rec) = rec {
+                            self.record_logged_qso(rec);
+                        }
                         let slot = self.qso.active_tx.label();
                         let msg = format!(
                             "replying to {from} ({slot}: {})",

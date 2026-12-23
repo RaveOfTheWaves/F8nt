@@ -180,12 +180,17 @@ fn end_to_end_queue_to_qso_to_adif() {
     assert!(!app.qso.tx_even, "must answer on opposite parity");
     assert_eq!(app.qso.current_tx_message(), "K1ABC N0CALL FN31");
 
-    // They answer with a report, then R-report -> QSO complete.
+    // They answer with a report, then R-report: we owe RR73, but nothing is logged yet.
     app.process_batch(batch(&[("N0CALL K1ABC -12", -12, 1200.0)], true));
     assert_eq!(app.decodes.last().unwrap().kind, DecodeKind::DirectedToMe);
     assert_eq!(app.qso.stage, QsoStage::RReportSent);
     app.process_batch(batch(&[("N0CALL K1ABC R-10", -11, 1200.0)], true));
     assert_eq!(app.qso.stage, QsoStage::Rr73Sent);
+    assert!(!dir.path().join("log.adi").exists(), "no log before their final");
+    assert!(!app.queue.was_worked_today("K1ABC", "20M"));
+
+    // Their closing 73 is the final: now it is logged.
+    app.process_batch(batch(&[("N0CALL K1ABC 73", -11, 1200.0)], true));
 
     // Logged to ADIF, removed from queue, marked worked.
     let adif = std::fs::read_to_string(dir.path().join("log.adi")).unwrap();
@@ -380,5 +385,33 @@ fn a_on_recent_cq_unadds_and_x_removes_queue_entry() {
     let left: Vec<String> = app.queue.flat_entries().into_iter().map(|(_, e)| e.call).collect();
     assert_eq!(left.len(), 1);
     assert_eq!(app.queue_sel, 0);
+    app.shutdown();
+}
+
+#[test]
+fn stray_finals_do_not_log() {
+    let dir = TempDir::new().unwrap();
+    let mut app = make_app(&dir, &[]);
+    // Never worked these stations: lone 73 / RR73 / RRR must not create QSOs.
+    app.process_batch(batch(&[("N0CALL K1ABC 73", -5, 1000.0)], true));
+    app.process_batch(batch(&[("N0CALL W2XYZ RR73", -5, 1400.0)], true));
+    app.process_batch(batch(&[("N0CALL N9OLD RRR", -5, 1800.0)], true));
+    assert!(!dir.path().join("log.adi").exists());
+    assert!(app.qso.dx_call.is_empty(), "stray finals must not hijack the sequencer");
+    assert!(!app.qso.tx_enabled);
+    app.shutdown();
+}
+
+#[test]
+fn rr73_from_the_dx_logs_with_their_report() {
+    let dir = TempDir::new().unwrap();
+    let mut app = make_app(&dir, &[]);
+    app.apply_command("cq");
+    app.process_batch(batch(&[("N0CALL K1ABC FN42", -8, 1200.0)], true));
+    app.process_batch(batch(&[("N0CALL K1ABC R-10", -8, 1200.0)], true));
+    assert!(!dir.path().join("log.adi").exists());
+    app.process_batch(batch(&[("N0CALL K1ABC RR73", -8, 1200.0)], true));
+    let adif = std::fs::read_to_string(dir.path().join("log.adi")).unwrap();
+    assert!(adif.contains("K1ABC") && adif.contains("Rcvd: -10"), "{adif}");
     app.shutdown();
 }

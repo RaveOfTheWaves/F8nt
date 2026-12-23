@@ -4,6 +4,8 @@
 
 Every completed QSO is appended to the ADIF file (`--adif`, default `~/.config/f8nt/f8nt.adi`). Existing records are also read at start to drive worked-before (`[B4]`) marks and the session counters in the bottom-right of the screen.
 
+- **When a QSO is logged:** when the other station sends its closing message (`RR73`, `RRR`, or `73`) while you are in an exchange with it. If you answered an R-report with RR73, F8nt holds the QSO open for about 35 seconds waiting for their 73; if none comes, the event log says `QSO not logged`. Closing messages from stations you aren't working are ignored (a worked station that keeps repeating RR73 still gets a courtesy 73). Selecting their `RR73`/`RRR`/`73` in Band Activity with `Enter` logs it too.
+- A report you never received is left blank (`RST_RCVD` empty), not invented.
 - The **COMMENT** field is `Sent: <report> Rcvd: <report> | F8NT`.
 - FT8 is logged as `MODE=FT8`; FT4 as `MODE=MFSK` with `SUBMODE=FT4` (ADIF 3.1.4).
 - When a QSO is logged, a green banner appears in the Active QSO pane and the screen flashes briefly.

@@ -351,7 +351,9 @@ impl QsoSequencer {
         rx_freq_hz: f32,
         dx_was_even: bool,
         already_logged: bool,
-    ) {
+        dial_freq_hz: u64,
+        mode: Mode,
+    ) -> Option<AdifRecord> {
         let from_up = from.to_ascii_uppercase();
         let is_same_dx = self.dx_call.eq_ignore_ascii_case(&from_up);
         if !is_same_dx {
@@ -372,6 +374,7 @@ impl QsoSequencer {
         self.tx_enabled = true;
         self.step_attempts = 0;
 
+        let mut completed = None;
         match payload {
             DirectedPayload::Grid(g) => {
                 self.dx_grid = g.clone();
@@ -390,8 +393,10 @@ impl QsoSequencer {
             }
             DirectedPayload::Rr73 | DirectedPayload::Rrr | DirectedPayload::SeventyThree => {
                 // Transmit final 73 once; on_tx_slot_completed() disables TX after Tx5.
+                // The operator picked their final message: that's the log trigger.
                 self.active_tx = TxSlot::Tx5;
                 self.stage = QsoStage::Completed;
+                completed = self.build_adif_once(dial_freq_hz, mode);
             }
             DirectedPayload::Other(_) => {
                 self.active_tx = TxSlot::Tx1;
@@ -399,6 +404,7 @@ impl QsoSequencer {
             }
         }
         self.rebuild_messages();
+        completed
     }
 
     /// Start calling CQ on the current TX parity.
@@ -458,6 +464,26 @@ impl QsoSequencer {
             return None;
         }
 
+        // A closing message (RR73 / RRR / 73) only counts when we are actually in an
+        // exchange with that station; otherwise it is stray and must not log or
+        // hijack the sequencer (the app may still owe the sender a courtesy 73).
+        let is_final = matches!(
+            payload,
+            DirectedPayload::Rr73 | DirectedPayload::Rrr | DirectedPayload::SeventyThree
+        );
+        let in_exchange = is_current_dx
+            && matches!(
+                self.stage,
+                QsoStage::Calling
+                    | QsoStage::ReportSent
+                    | QsoStage::RReportSent
+                    | QsoStage::Rr73Sent
+                    | QsoStage::Completed
+            );
+        if is_final && !in_exchange {
+            return None;
+        }
+
         if !is_current_dx {
             self.dx_call = from_up.clone();
             self.dx_grid.clear();
@@ -491,9 +517,9 @@ impl QsoSequencer {
             DirectedPayload::RReport(r) => {
                 self.rst_rcvd = Some(*r);
                 self.active_tx = TxSlot::Tx4;
+                // Not a final: we answer RR73 and wait for their closing 73 to log.
                 self.stage = QsoStage::Rr73Sent;
                 self.tx_enabled = true;
-                completed = self.build_adif_once(dial_freq_hz, mode);
             }
             DirectedPayload::Rr73 | DirectedPayload::Rrr => {
                 self.active_tx = TxSlot::Tx5;
@@ -561,11 +587,10 @@ impl QsoSequencer {
         let start = self.qso_started_utc.unwrap_or(now);
         let total_hz = dial_freq_hz + self.tx_freq_hz.round() as u64;
         let rst_sent = format_snr(self.rst_sent);
-        let rst_rcvd = self
-            .rst_rcvd
-            .map(format_snr)
-            .unwrap_or_else(|| "-10".to_string());
-        let comment = format!("Sent: {rst_sent} Rcvd: {rst_rcvd} | F8NT");
+        // Never invent a report we did not receive: leave RST_RCVD empty.
+        let rst_rcvd = self.rst_rcvd.map(format_snr).unwrap_or_default();
+        let shown_rcvd = if rst_rcvd.is_empty() { "--" } else { rst_rcvd.as_str() };
+        let comment = format!("Sent: {rst_sent} Rcvd: {shown_rcvd} | F8NT");
         Some(AdifRecord {
             call: self.dx_call.clone(),
             grid: self.dx_grid.clone(),
@@ -671,11 +696,48 @@ mod tests {
     }
 
     #[test]
+    fn final_only_logs_in_an_exchange_and_never_invents_a_report() {
+        let mk = || QsoSequencer::new("W1AW".into(), "FN31".into(), 1500.0, 1500.0);
+        let on = |s: &mut QsoSequencer, p: DirectedPayload| {
+            s.on_directed_to_me("K1ABC", &p, -5, 1000.0, true, 14_074_000, Mode::Ft8)
+        };
+        // Idle: strangers' finals are ignored, and R-reports don't log either.
+        for p in [DirectedPayload::SeventyThree, DirectedPayload::Rr73, DirectedPayload::Rrr] {
+            let mut s = mk();
+            assert!(on(&mut s, p).is_none());
+            assert!(s.dx_call.is_empty());
+        }
+        let mut s = mk();
+        assert!(on(&mut s, DirectedPayload::RReport(-9)).is_none());
+        // ...but their closing 73 after our RR73 does, with their report.
+        let rec = on(&mut s, DirectedPayload::SeventyThree).expect("logs on 73");
+        assert_eq!(rec.rst_rcvd, "-09");
+        // Exchange without a received report: RST_RCVD stays empty, not a made-up -10.
+        let mut s = mk();
+        s.start_reply_to_cq("K1ABC", None, -8, 1200.0, true);
+        let rec = on(&mut s, DirectedPayload::Rr73).expect("logs on RR73");
+        assert_eq!(rec.rst_rcvd, "");
+        assert!(rec.comment.contains("Rcvd: --"), "{}", rec.comment);
+        // Operator selects their RRR (Enter path): that final is the log trigger.
+        let mut s = mk();
+        let rec = s.start_reply_to_directed(
+            "K1ABC", &DirectedPayload::Rrr, -9, 1000.0, true, false, 14_074_000, Mode::Ft8,
+        );
+        assert!(rec.is_some());
+        // Already logged today: selecting it again doesn't duplicate.
+        let mut s = mk();
+        let rec = s.start_reply_to_directed(
+            "K1ABC", &DirectedPayload::Rrr, -9, 1000.0, true, true, 14_074_000, Mode::Ft8,
+        );
+        assert!(rec.is_none());
+    }
+
+    #[test]
     fn start_reply_to_directed_picks_matching_tx_slot() {
         let mut seq = QsoSequencer::new("N0TRG".into(), "EM28".into(), 1500.0, 1500.0);
 
         // Selecting "N0TRG KD8OBA RRR" jumps straight to Tx5 (73) and stops after one TX
-        seq.start_reply_to_directed("KD8OBA", &DirectedPayload::Rrr, -25, 200.0, false, true);
+        seq.start_reply_to_directed("KD8OBA", &DirectedPayload::Rrr, -25, 200.0, false, true, 14_074_000, Mode::Ft8);
         assert_eq!(seq.dx_call, "KD8OBA");
         assert_eq!(seq.active_tx, TxSlot::Tx5);
         assert_eq!(seq.stage, QsoStage::Completed);
@@ -686,17 +748,17 @@ mod tests {
         assert!(!seq.tx_enabled);
 
         // Selecting R-12 jumps to Tx4 (RR73)
-        seq.start_reply_to_directed("KD8OBA", &DirectedPayload::RReport(-12), -20, 200.0, true, false);
+        seq.start_reply_to_directed("KD8OBA", &DirectedPayload::RReport(-12), -20, 200.0, true, false, 14_074_000, Mode::Ft8);
         assert_eq!(seq.active_tx, TxSlot::Tx4);
         assert_eq!(seq.current_tx_message(), "KD8OBA N0TRG RR73");
 
         // Selecting -15 jumps to Tx3 (R-report)
-        seq.start_reply_to_directed("KD8OBA", &DirectedPayload::Report(-15), -18, 200.0, false, false);
+        seq.start_reply_to_directed("KD8OBA", &DirectedPayload::Report(-15), -18, 200.0, false, false, 14_074_000, Mode::Ft8);
         assert_eq!(seq.active_tx, TxSlot::Tx3);
         assert_eq!(seq.current_tx_message(), "KD8OBA N0TRG R-18");
 
         // Selecting GRID jumps to Tx2 (report)
-        seq.start_reply_to_directed("KD8OBA", &DirectedPayload::Grid("EN82".into()), -10, 200.0, true, false);
+        seq.start_reply_to_directed("KD8OBA", &DirectedPayload::Grid("EN82".into()), -10, 200.0, true, false, 14_074_000, Mode::Ft8);
         assert_eq!(seq.active_tx, TxSlot::Tx2);
         assert_eq!(seq.current_tx_message(), "KD8OBA N0TRG -10");
     }
