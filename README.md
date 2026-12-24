@@ -18,8 +18,8 @@
 - **Automatic QSO sequencer**: WSJT-X-style `Tx1`–`Tx6` with Auto-Seq, Hold TX Freq, even/odd slot handling, and automatic ADIF logging. A green banner and screen flash confirm every logged QSO.
 - **Call queue**: per-band/mode queues, CQ priority levers (`DX`, `POTA`…), callback pickup, sorting by times called, signal, or distance, and auto-removal by call count or time since last heard.
 - **Phone-friendly slim view**: terminals narrower than 80 columns (a phone in portrait) switch automatically to a stacked layout with the Active QSO block and footer always visible and one list pane at a time (`Tab` switches). Force it on any screen with `V`, `:view slim` or `--view slim`; see [Getting started](docs/manual/getting-started.md#phone--narrow-terminals-slim-view).
-- **Band Activity**: highlights the station you're working; `g`/`G` jump to top/bottom, `X X` clears the pane.
-- **Recent CQs**: see CQ directives at a glance, hide stations already logged today (UTC day), and add or remove them from the queue with one key.
+- **Band Activity**: highlights the station you're working; `→` adds the caller to the queue and `←` adds the station they were calling; `g`/`G` jump to top/bottom, `X X` clears the pane.
+- **Recent CQs**: see CQ directives at a glance, hide stations already logged today (UTC day), and add or remove them from the queue with `→` / `←`. `a` opens the manual add dialog from any pane, and `Enter` calls the highlighted station immediately.
 - **Radio backends**: TCI (ExpertSDR3 / SunSDR2 / Thetis), native FlexRadio SmartSDR, Hamlib `rigctld` + soundcard, direct soundcard with VOX, and a built-in RF simulator.
 - **TX safety**: live power and SWR telemetry, plus automatic abort and lockout above configurable limits (35 W and 2.0 SWR by default). A trip raises a full-screen **TX SAFETY TRIP** pop-up and a terminal bell.
 - **Integrations**: ADIF log, background QRZ Logbook upload, and opt-in PSK Reporter spotting (see [Integrations](#integrations)).
