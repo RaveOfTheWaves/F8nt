@@ -629,7 +629,7 @@ fn render_slim(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     render_tx_panel(frame, root[2], snap, true);
     match snap.list_pane {
         Pane::Queue => render_queue_panel(frame, root[3], snap),
-        Pane::RecentCqs => render_recent_cqs_panel(frame, root[3], snap),
+        Pane::RecentCqs => render_recent_cqs_panel(frame, root[3], snap, true),
         _ => render_band_activity(frame, root[3], snap, true),
     }
     if log_h > 0 {
@@ -686,7 +686,7 @@ fn render_main_area(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
 
     render_tx_panel(frame, right_stack[0], snap, false);
     render_queue_panel(frame, right_stack[1], snap);
-    render_recent_cqs_panel(frame, right_stack[2], snap);
+    render_recent_cqs_panel(frame, right_stack[2], snap, false);
 }
 
 fn pane_block(title: String, focused: bool) -> Block<'static> {
@@ -746,11 +746,13 @@ fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: 
         (full_inner, None)
     };
 
-    let mut head_cells = vec![Cell::from(if slim { "mm:ss" } else { "UTC" }), Cell::from("dB")];
+    // Slim view keeps only the time and the message.
+    let mut head_cells = vec![Cell::from(if slim { "mm:ss" } else { "UTC" })];
     if !slim {
+        head_cells.push(Cell::from("dB"));
         head_cells.push(Cell::from("DT"));
+        head_cells.push(Cell::from("Freq"));
     }
-    head_cells.push(Cell::from("Freq"));
     head_cells.push(Cell::from("Message"));
     let header = Row::new(head_cells)
     .style(
@@ -780,23 +782,19 @@ fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: 
             } else {
                 d.utc_hhmmss.clone()
             };
-            let mut cells = vec![Cell::from(utc), Cell::from(format!("{:+3}", d.snr_db))];
+            let mut cells = vec![Cell::from(utc)];
             if !slim {
+                cells.push(Cell::from(format!("{:+3}", d.snr_db)));
                 cells.push(Cell::from(format!("{:4.1}", d.dt_s)));
+                cells.push(Cell::from(format!("{:4.0}", d.freq_hz)));
             }
-            cells.push(Cell::from(format!("{:4.0}", d.freq_hz)));
             cells.push(Cell::from(d.message.clone()));
             Row::new(cells).style(style)
         })
         .collect();
 
     let widths: Vec<Constraint> = if slim {
-        vec![
-            Constraint::Length(5),
-            Constraint::Length(3),
-            Constraint::Length(4),
-            Constraint::Min(12),
-        ]
+        vec![Constraint::Length(5), Constraint::Min(12)]
     } else {
         vec![
             Constraint::Length(6),
@@ -1210,7 +1208,7 @@ pub fn fmt_retention(secs: u64) -> String {
     }
 }
 
-fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
+fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool) {
     let focused = snap.focused == Pane::RecentCqs;
     let block = pane_block(format!(" Recent CQs ({}) ", snap.recent_cqs.len()), focused);
     let inner = block.inner(area);
@@ -1278,7 +1276,11 @@ fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                     format!(" {:<4}", cq.directive.as_deref().unwrap_or("")),
                     Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!(" {:<4}", grid), Style::default().fg(Color::Gray)),
+                // Slim view drops the grid to save width.
+                Span::styled(
+                    if slim { String::new() } else { format!(" {:<4}", grid) },
+                    Style::default().fg(Color::Gray),
+                ),
                 Span::styled(
                     format!(" {:+3}dB", cq.snr),
                     Style::default().fg(Color::White),
@@ -1850,6 +1852,7 @@ mod tests {
         assert!(t.contains("Band Activity"), "list pane missing");
         assert!(t.contains("mm:ss"), "compact time column missing");
         assert!(!t.contains(" DT "), "DT column should be dropped");
+        assert!(!t.contains("dB") && !t.contains("Freq Message"), "dB/Freq columns should be dropped");
         assert!(!t.contains("Waterfall"), "waterfall box should be reduced to a strip");
         assert!(t.contains("Tx1") && t.contains("Tx6"), "Active QSO block missing");
         assert!(t.contains("Event Log"), "event log on tall screens");
@@ -1859,6 +1862,15 @@ mod tests {
         assert!(q.contains("FT8 Call Queue") && !q.contains("Band Activity"));
         let c = draw(58, 40, Pane::RecentCqs);
         assert!(c.contains("Recent CQs") && c.contains(":Hlp"));
+        assert!(!c.contains("PM95"), "grid should be dropped in slim");
+        let wide = {
+            let mut t = Terminal::new(TestBackend::new(120, 40)).unwrap();
+            let mut snap = sample_snapshot(ModalState::None);
+            snap.list_pane = Pane::RecentCqs;
+            t.draw(|f| render(f, &snap)).unwrap();
+            buffer_text(&t)
+        };
+        assert!(wide.contains("PM95"), "grid stays in the full layout");
         // Short phone screens still keep the QSO block and footer.
         let s = draw(58, 26, Pane::BandActivity);
         assert!(s.contains("Tx1") && s.contains(":Help"));
