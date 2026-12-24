@@ -55,6 +55,8 @@ pub struct UserSettings {
     pub hide_logged: bool,
     #[serde(default)]
     pub hide_helpers: bool,
+    #[serde(default)]
+    pub no_answering_machine: bool,
     #[serde(default = "default_view")]
     pub view: String,
     #[serde(default = "default_queue_mode")]
@@ -111,6 +113,7 @@ impl Default for UserSettings {
             psk_reporter: false,
             hide_logged: false,
             hide_helpers: false,
+            no_answering_machine: false,
             view: default_view(),
             queue_mode: default_queue_mode(),
             max_tx_watts: 35.0,
@@ -211,6 +214,7 @@ impl UserSettings {
             psk_reporter: cfg.psk_reporter,
             hide_logged: cfg.hide_logged,
             hide_helpers: cfg.hide_helpers,
+            no_answering_machine: cfg.no_answering_machine,
             view: cfg.view.clone(),
             queue_mode: cfg.queue_mode.clone(),
             max_tx_watts: cfg.max_tx_watts,
@@ -329,6 +333,9 @@ impl UserSettings {
         if !cli.has("view") {
             cfg.view = self.view.clone();
         }
+        if !cli.has("no_answering_machine") {
+            cfg.no_answering_machine = self.no_answering_machine;
+        }
         if !cli.has("hide_helpers") {
             cfg.hide_helpers = self.hide_helpers;
         }
@@ -383,6 +390,7 @@ mod tests {
         saved.power = Some(35);
         saved.band = Some("40M".into());
         saved.arm = true;
+        saved.no_answering_machine = true;
         saved.save(&path).unwrap();
 
         let loaded = UserSettings::load(&path).unwrap();
@@ -398,6 +406,7 @@ mod tests {
         assert_eq!(cfg1.power, Some(35));
         assert_eq!(cfg1.band.as_deref(), Some("40M"));
         assert!(cfg1.arm);
+        assert!(cfg1.no_answering_machine);
 
         // Explicit CLI --power 60 and --call W1AW override saved values, others preserved
         let (mut cfg2, ov2) =

@@ -200,6 +200,10 @@ pub struct Config {
     #[arg(long, default_value = "pounce")]
     pub queue_mode: String,
 
+    /// Start with the answering machine switched off (toggle in the TUI with `W`)
+    #[arg(long)]
+    pub no_answering_machine: bool,
+
     /// Layout: auto (slim below 80 columns), slim (force phone layout) or full
     #[arg(long, default_value = "auto")]
     pub view: String,

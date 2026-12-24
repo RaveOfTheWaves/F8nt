@@ -38,7 +38,7 @@ The keys you will use most. The sections below list everything.
 | `Right` / `Left` | **Recent CQs:** add / remove the highlighted station. **Band Activity:** add the message's sender (caller) / add the station it was addressed to (target). See the pane sections |
 | `A` | Toggle the call queue **ARMED** / **DISARMED** |
 | `T` / `Space` | Toggle **TX Enable** (also clears a [safety lockout](safety.md)) |
-| `W` | Toggle the answering machine on/off (top bar shows `[AM]`, `[AM:n]` or `[AM OFF]`) |
+| `W` | Toggle the answering machine on/off (top bar shows `[AM]`, `[AM:n]` or `[AM OFF]`); `:save` persists it |
 | `P` | Toggle the queue calling mode: **pounce** (reply on a fresh CQ) / **hunt** (keep calling queued stations). Saved by `:save` |
 | `H` | **Halt TX** immediately and disarm the queue |
 | `Esc` | **Halt TX** immediately and clear the active target |

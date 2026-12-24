@@ -210,7 +210,11 @@ impl App {
             log_total: 0,
             clear_armed: false,
             show_helpers: !cfg.hide_helpers,
-            am: crate::answering::AnsweringMachine::new(),
+            am: {
+                let mut am = crate::answering::AnsweringMachine::new();
+                am.disabled = cfg.no_answering_machine;
+                am
+            },
             am_sel: 0,
             am_clear_armed: false,
             view_mode: crate::view::ViewMode::parse(&cfg.view).unwrap_or_default(),
@@ -2298,6 +2302,7 @@ impl App {
         s.cq_ttl = self.queue.cq_ttl_s;
         s.hide_logged = self.queue.hide_logged;
         s.hide_helpers = !self.show_helpers;
+        s.no_answering_machine = self.am.disabled;
         s.view = self.view_mode.label().into();
         s.queue_mode = if self.queue.hunt { "hunt" } else { "pounce" }.into();
         s.queue_max_calls = self.queue.max_calls;
