@@ -5,11 +5,11 @@ The call queue lets F8nt reply to the stations you want, hands-off, while you st
 ## How it picks stations
 
 - **Per band / per mode queues**: `20M/FT8`, `40M/FT8`, `20M/FT4`, or the wildcard `ANY/ANY`. Add with `a` (manual dialog), the arrow keys in Recent CQs / Band Activity, or `:add CALL [--band B] [--mode M] [note]`.
-- **CQ priority levers**: weight CQ directives, for example `:lever DX 50` or `:lever POTA 30`. Higher scores are called first.
+- **CQ priority levers**: weight CQ directives, for example `:lever DX 50` or `:lever POTA 30`. A lever is a **sort key** (`7:Lever`): in that sort the queue is ordered by lever weight, highest first, then by position. In any other sort, levers do nothing. See [Sorting](#sorting).
 - **Callback pickup**: if a station answers your call, F8nt stays with it until the QSO is logged.
 - **Answering machine first**: stations calling *you* while you are busy are answered before any queue pick; see [Answering machine](#answering-machine).
 - **Pounce / Hunt modes** (`P`, `:queue-mode pounce|hunt`, `--queue-mode`; saved by `:save`): in **pounce** (default) the armed queue replies only when a fresh CQ (heard in the last 45 s) from a queued station or lever match arrives. In **hunt** the queue also keeps calling queued stations whose CQ is still listed in Recent CQs, without waiting for a new CQ, working down the queue in order. In hunt mode the Recent CQs pane becomes **Heard**: it lists every station decoded *transmitting* (CQs and directed messages), not only CQs, so any queued station you hear can be called. Switching mode in either direction **clears the roster** so it rebuilds fresh. Hunt can only call stations heard on the current band and mode within the retention (`[`/`]`); stations never heard are skipped. The top bar shows a `[HUNT]` pill when hunting. Watchdogs, skip cooldown and the call-count/unheard removal rules apply in both modes.
-- **Top-down priority**: the queue is called **in the order the pane shows it, top first**. The sort (`0`–`6`) is the priority: `5:Near` calls the nearest station first, `1:Called↑` the least-called first, `3:Loud` the strongest first, and `0:Manual` your own order (`[` / `]` move entries). Entries across all queues that match the current band and mode are ranked as one list. Priority **levers** are the one exception: a CQ matching a lever always beats the queue.
+- **Top-down priority**: the queue is called **in the order the pane shows it, top first**. The sort (`0`–`7`) is the priority: `5:Near` calls the nearest station first, `1:Called↑` the least-called first, `3:Loud` the strongest first, and `0:Manual` your own order (`[` / `]` move entries). Entries across all queues that match the current band and mode are ranked as one list. There are no exceptions: levers are just the `7:Lever` sort.
 - **Random pick** (`o` in the Queue pane, `:queue-pick top|random`, `--queue-pick`; saved by `:save`): instead of the top entry, call a **random** eligible queued station each time. Levers still go first. The pane title shows `RANDOM` while it is on.
 - **Auto-pick** scores fresh CQs on the current band and mode that match a queued call or lever. Stations already worked today on that band are skipped unless `--call-b4` is set.
 
@@ -29,7 +29,7 @@ flowchart TD
 
     subgraph ORD [1. Build the calling order]
         direction TB
-        S1["All queues, ordered by the active sort<br/>0 Manual, 1 Called up, 2 Called down,<br/>3 Loud, 4 Soft, 5 Near, 6 Far"] --> S2["Keep entries whose queue matches<br/>the current band and mode"]
+        S1["All queues, ordered by the active sort<br/>0 Manual, 1 Called up, 2 Called down,<br/>3 Loud, 4 Soft, 5 Near, 6 Far,<br/>7 Lever = lever weight, highest first"] --> S2["Keep entries whose queue matches<br/>the current band and mode"]
         S2 --> S3["Rank = position in that list<br/>top row = rank 1"]
     end
 
@@ -43,18 +43,15 @@ flowchart TD
         C4 -- no --> C5{"Hunt mode and<br/>queued?"}
         C5 -- no --> C3
         C5 -- yes --> C6([Eligible])
-        C4 -- yes --> C7{"Queued or<br/>matches a lever?"}
+        C4 -- yes --> C7{"Queued, or Lever sort<br/>and matches a lever?"}
         C7 -- no --> C3
         C7 -- yes --> C6
     end
 
-    CAND --> LV{"Any eligible station<br/>matches a priority lever?"}
-    LV -- yes --> LVPICK(["Call the highest lever weight"])
-    LV -- no --> RND{"Random pick on?<br/>key o"}
+    CAND --> RND{"Random pick on?<br/>key o"}
     RND -- yes --> RPICK(["Call a random eligible queued station"])
     RND -- no --> TPICK(["Call the eligible station<br/>highest in the queue, rank 1 first"])
 
-    LVPICK --> GO
     RPICK --> GO
     TPICK --> GO
     GO(["Send Tx1 and count the attempt"])
@@ -64,8 +61,8 @@ Reading it:
 
 - **Sort is priority.** Changing the sort (`0`–`6`) reorders both the pane and the calling order. Stations with no known SNR or grid sort last.
 - **Top-down means top among stations that are on the air.** If rank 1 is not being heard, rank 2 is called, and so on. Pounce only counts CQs heard in the last 45 seconds; Hunt also counts queued stations still on the roster.
-- **Levers always win.** A CQ whose directive matches a lever (`:lever DX 50`) is called before any queue entry, whatever the sort or random setting.
-- **Random** replaces only the last step: instead of the top eligible station, any eligible queued station is chosen.
+- **Levers are a sort.** `7:Lever` orders the queue by lever weight (`:lever DX 50`), so a lever is no different from `5:Near` or `3:Loud`. They never jump the line in any other sort.
+- **Random** replaces only the last step: instead of the top eligible station, any eligible station is chosen.
 - **After a call**, the watchdogs, skip cooldown and the "remove after N calls" and "unheard" rules (see below) rotate to the next station.
 
 ## What the pane shows
@@ -76,7 +73,7 @@ The bottom rows show the sort options (active one highlighted), the removal rule
 
 ## Sorting
 
-Press `0`–`6` in the pane, or use `:sort <name>`:
+Press `0`–`7` in the pane, or use `:sort <name>`:
 
 | Key | Sort |
 |-----|------|
@@ -84,8 +81,9 @@ Press `0`–`6` in the pane, or use `:sort <name>`:
 | `1` / `2` | Times called, fewest / most first |
 | `3` / `4` | Last SNR, loudest / softest first |
 | `5` / `6` | Distance, nearest / farthest first |
+| `7` | **Lever**: highest CQ-directive lever weight first (`:lever DX 50`), ties in queue order. A station's weight comes from the directive on its latest CQ (`CQ DX K1ABC` is `DX`); stations with no lever count as 0. In this sort, CQs that match a lever are also called when the station is **not** queued |
 
-Stations with no known SNR or grid always sort last. The sort **is** the calling order (see Top-down priority above); only stations that are actually heard CQing on your band and mode are eligible at that moment, so a station lower down is called when those above it are not on the air.
+Stations with no known SNR or grid always sort last (in the sorts that use them). While levers are set but the sort is not `7:Lever`, the pane title shows `(inactive: sort 7)`. The sort **is** the calling order (see Top-down priority above); only stations that are actually heard CQing on your band and mode are eligible at that moment, so a station lower down is called when those above it are not on the air.
 
 ## Removing entries
 

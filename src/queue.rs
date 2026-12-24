@@ -88,10 +88,12 @@ pub enum QueueSort {
     Softest,
     Near,
     Far,
+    /// Highest CQ-directive lever weight first (see `:lever`).
+    Lever,
 }
 
 impl QueueSort {
-    pub const ALL: [QueueSort; 7] = [
+    pub const ALL: [QueueSort; 8] = [
         QueueSort::Manual,
         QueueSort::CalledLow,
         QueueSort::CalledHigh,
@@ -99,6 +101,7 @@ impl QueueSort {
         QueueSort::Softest,
         QueueSort::Near,
         QueueSort::Far,
+        QueueSort::Lever,
     ];
 
     pub fn label(self) -> &'static str {
@@ -110,10 +113,11 @@ impl QueueSort {
             QueueSort::Softest => "Soft",
             QueueSort::Near => "Near",
             QueueSort::Far => "Far",
+            QueueSort::Lever => "Lever",
         }
     }
 
-    /// Digit key (`0`..`6`) that selects this sort in the Queue pane.
+    /// Digit key (`0`..`7`) that selects this sort in the Queue pane.
     pub fn from_digit(c: char) -> Option<Self> {
         c.to_digit(10).and_then(|d| Self::ALL.get(d as usize).copied())
     }
@@ -127,6 +131,7 @@ impl QueueSort {
             "soft" | "softest" | "4" => Some(QueueSort::Softest),
             "near" | "nearest" | "5" => Some(QueueSort::Near),
             "far" | "farthest" | "6" => Some(QueueSort::Far),
+            "lever" | "levers" | "7" => Some(QueueSort::Lever),
             _ => None,
         }
     }
@@ -524,6 +529,9 @@ impl CallQueue {
             QueueSort::Near => out.sort_by(|(_, a), (_, b)| {
                 dist(a).unwrap_or(f64::MAX).total_cmp(&dist(b).unwrap_or(f64::MAX))
             }),
+            QueueSort::Lever => {
+                out.sort_by_key(|(_, e)| std::cmp::Reverse(self.lever_weight_of(&e.call).unwrap_or(0)));
+            }
             QueueSort::Far => out.sort_by(|(_, a), (_, b)| {
                 let (da, db) = (dist(a), dist(b));
                 match (da, db) {
@@ -535,6 +543,12 @@ impl CallQueue {
             }),
         }
         out
+    }
+
+    /// Lever weight of `call`'s latest CQ directive, if it has one and a lever is set for it.
+    pub fn lever_weight_of(&self, call: &str) -> Option<i32> {
+        let dir = self.recent_cqs.get(call)?.directive.as_ref()?;
+        self.levers.get(dir).copied()
     }
 
     /// Distance (km) from our grid to this entry, if both grids are known.
@@ -776,9 +790,9 @@ impl CallQueue {
         x
     }
 
-    /// Score a candidate CQ against matching queues & levers.
-    /// Lever score = 1_000_000 + weight; Queue score = 100_000 - position in the displayed
-    /// (sorted) queue, so the top entry is called first.
+    /// Score a candidate CQ: 100_000 - position in the displayed (sorted) queue, so the top
+    /// entry is called first. In the Lever sort the score is lever weight first, then position,
+    /// and CQs matching a lever are eligible even when not queued.
     pub fn score_cq(
         &self,
         cq: &RecentCq,
@@ -818,30 +832,38 @@ impl CallQueue {
             }
         }
 
-        let mut best: Option<(i64, String, Option<QueueKey>)> = None;
-
-        // 1. Check CQ directive levers
-        if let Some(ref dir) = cq.directive {
-            if let Some(&weight) = self.levers.get(dir) {
-                let score = 1_000_000i64 + weight as i64;
-                best = Some((score, format!("lever {dir}={weight}"), None));
+        // Queue position: the order shown in the Call Queue pane (top = first). The active
+        // sort, including the Lever sort, is the only thing that sets the priority.
+        let idx = order.iter().position(|(c, _)| *c == cq.call);
+        let weight = cq
+            .directive
+            .as_ref()
+            .and_then(|d| self.levers.get(d))
+            .copied();
+        match (idx, self.sort) {
+            (Some(i), QueueSort::Lever) => {
+                // Lever weight first, then queue position.
+                let w = weight.unwrap_or(0) as i64;
+                let score = 1_000_000 + w * 1_000 - i.min(998) as i64;
+                let k = &order[i].1;
+                Some((score, format!("queue #{} (Lever order, {})", i + 1, k.label()), Some(k.clone())))
             }
-        }
-
-        // 2. Queue position: the order shown in the Call Queue pane (top = first).
-        if let Some(idx) = order.iter().position(|(c, _)| *c == cq.call) {
-            let score = 100_000i64 - idx as i64;
-            if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
-                let k = &order[idx].1;
-                best = Some((
-                    score,
-                    format!("queue #{} ({} order, {})", idx + 1, self.sort.label(), k.label()),
+            (Some(i), sort) => {
+                let k = &order[i].1;
+                Some((
+                    100_000 - i as i64,
+                    format!("queue #{} ({} order, {})", i + 1, sort.label(), k.label()),
                     Some(k.clone()),
-                ));
+                ))
             }
+            // Not queued: only the Lever sort also calls CQs that match a lever.
+            (None, QueueSort::Lever) => {
+                let w = weight? as i64;
+                let dir = cq.directive.as_deref().unwrap_or("");
+                Some((1_000_000 + w * 1_000 - 999, format!("lever {dir}={w}"), None))
+            }
+            (None, _) => None,
         }
-
-        best
     }
 
     /// If armed and not busy, pick the highest-priority fresh CQ to auto-reply to.
@@ -874,10 +896,9 @@ impl CallQueue {
                 cands.push((score, cq.clone(), reason, key));
             }
         }
-        // Priority levers always outrank the queue. Within the queue the top entry wins,
-        // unless random picking is on, which chooses any eligible queued station.
-        let best_lever = cands.iter().filter(|c| c.0 >= 1_000_000).map(|c| c.0).max();
-        let chosen = if best_lever.is_none() && self.random_pick && !cands.is_empty() {
+        // The top-ranked eligible station wins, unless random picking is on, which chooses
+        // any eligible station.
+        let chosen = if self.random_pick && !cands.is_empty() {
             let i = (self.next_rand() % cands.len() as u64) as usize;
             let (s, c, r, k) = cands.swap_remove(i);
             Some((s, c, format!("random: {r}"), k))
@@ -1179,7 +1200,7 @@ mod tests {
     }
 
     #[test]
-    fn random_pick_varies_but_levers_still_win() {
+    fn random_pick_varies_between_eligible_stations() {
         let mut q = CallQueue::new(3, 90, 600, true, true);
         for c in ["AA1AA", "BB2BB", "CC3CC", "DD4DD"] {
             q.add(c, "", QueueKey::any());
@@ -1200,20 +1221,40 @@ mod tests {
             }
         }
         assert!(seen.len() > 1, "random pick should not always choose the same station: {seen:?}");
+    }
 
-        // A lever match outranks random queue picks.
-        q.set_lever("DX", 10);
-        q.on_decode_cq(
-            "JA1XYZ", Some("PM95".into()), Some("DX".into()), "CQ DX JA1XYZ PM95".into(),
-            -12, 0.2, 1500.0, "20M", "FT8", true, Instant::now(),
-        );
-        for _ in 0..10 {
+    #[test]
+    fn levers_are_just_another_sort_key() {
+        let mut q = CallQueue::new(3, 90, 600, true, true);
+        q.add("K1ABC", "", QueueKey::any());
+        q.add("W1AW", "", QueueKey::any());
+        q.set_lever("DX", 50);
+        let now = Instant::now();
+        q.on_decode_cq("K1ABC", Some("FN42".into()), None, "CQ K1ABC FN42".into(), -8, 0.1, 1200.0, "20M", "FT8", true, now);
+        q.on_decode_cq("W1AW", Some("FN31".into()), Some("DX".into()), "CQ DX W1AW FN31".into(), -9, 0.1, 1300.0, "20M", "FT8", true, now);
+        // A non-queued CQ that also matches the lever.
+        q.on_decode_cq("JA1XYZ", Some("PM95".into()), Some("DX".into()), "CQ DX JA1XYZ PM95".into(), -12, 0.2, 1500.0, "20M", "FT8", true, now);
+
+        let pick = |q: &mut CallQueue| {
             q.clear_active();
             match q.try_pick_next("20M", "FT8", false, Instant::now()).unwrap() {
-                QueueAction::ReplyToCq { cq, .. } => assert_eq!(cq.call, "JA1XYZ"),
-                _ => panic!(),
+                QueueAction::ReplyToCq { cq, .. } => cq.call,
+                _ => panic!("expected ReplyToCq"),
             }
-        }
+        };
+        // Manual sort: levers do not reorder anything, and the unqueued DX is not called.
+        q.sort = QueueSort::Manual;
+        assert_eq!(pick(&mut q), "K1ABC");
+        assert!(!q.priority_order("20M", "FT8").is_empty());
+        // Lever sort: the lever-weighted queued station goes to the top of the pane and is called.
+        q.sort = QueueSort::Lever;
+        assert_eq!(q.flat_entries()[0].1.call, "W1AW", "pane shows the lever order");
+        assert_eq!(pick(&mut q), "W1AW");
+        // Unqueued lever matches are still eligible under the Lever sort once the queue is empty of them.
+        q.remove("K1ABC", None);
+        q.remove("W1AW", None);
+        let p = pick(&mut q);
+        assert!(p == "JA1XYZ" || p == "W1AW", "a DX lever match, not the plain CQ: {p}");
     }
 
     #[test]
@@ -1251,7 +1292,8 @@ mod tests {
             now,
         );
 
-        // Lever DX=50 should outrank K1ABC in queue
+        // In the Lever sort, DX=50 outranks K1ABC in the queue (and non-queued DX CQs are eligible).
+        q.sort = QueueSort::Lever;
         let act = q.try_pick_next("20M", "FT8", false, now).unwrap();
         match act {
             QueueAction::ReplyToCq { cq, .. } => assert_eq!(cq.call, "JA1XYZ"),

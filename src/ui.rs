@@ -1208,6 +1208,9 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             .map(|(k, w)| format!("{k}={w}"))
             .collect();
         title.push_str(&format!(" | Levers: {}", levers_str.join(" ")));
+        if snap.queue_sort != QueueSort::Lever {
+            title.push_str(" (inactive: sort 7)");
+        }
     }
     title.push(' ');
 
@@ -1709,7 +1712,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  T or Space / H    Toggle TX Enable  |  Halt TX + Disarm (Esc: Halt)"),
         Line::from("  C / S             Call CQ (Tx6)     |  Skip active queued target"),
         Line::from("  a / d (or Del)    Add call modal    |  Drop QSO (or del queue item)"),
-        Line::from("  0-6 / :sort       Queue pane: sort Manual/Called/Loud/Soft/Near/Far"),
+        Line::from("  0-7 / :sort       Queue: sort = call order (Manual/Called/Loud/Near/Lever)"),
         Line::from("  x / X x2 / m / t  Queue: remove | clear all | max calls | unheard"),
         Line::from("  h / [ ] / a       Recent CQs: hide logged | retention | queue +/-"),
         Line::from("  [ or K / ] or J   Move selected queue entry up / down"),

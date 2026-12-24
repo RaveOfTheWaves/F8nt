@@ -1242,7 +1242,7 @@ impl App {
                 let ttl = self.queue.step_cq_ttl(if c == ']' { 1 } else { -1 });
                 self.status_msg = Some(format!("Recent CQs retention: {}", fmt_retention(ttl)));
             }
-            '0'..='6' if self.focused == Pane::Queue => {
+            '0'..='7' if self.focused == Pane::Queue => {
                 if let Some(s) = QueueSort::from_digit(c) {
                     self.set_queue_sort(s);
                 }
@@ -2063,7 +2063,12 @@ impl App {
                         None => 100,
                     };
                     self.state_dirty = true;
-                    self.queue.set_lever(d, w)
+                    let r = self.queue.set_lever(d, w);
+                    if self.queue.sort == QueueSort::Lever {
+                        r
+                    } else {
+                        format!("{r} (levers only order the queue in sort 7:Lever)")
+                    }
                 }
                 None => "usage: lever DIR [WEIGHT]".into(),
             },

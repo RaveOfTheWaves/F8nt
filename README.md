@@ -16,7 +16,7 @@
 
 - **FT8 and FT4, standalone**: real-time UTC slot clock, background decoder, TX waveform generator, and a live waterfall with RX/TX markers and a recommended clear TX frequency.
 - **Automatic QSO sequencer**: WSJT-X-style `Tx1`–`Tx6` with Auto-Seq, Hold TX Freq, even/odd slot handling, and automatic ADIF logging. A green banner and screen flash confirm every logged QSO.
-- **Call queue**: per-band/mode queues, CQ priority levers (`DX`, `POTA`…), callback pickup, the queue is called **top-down in the order shown** (sort by times called, signal, or distance sets the priority) with an optional **random** pick (`o`), and auto-removal by call count or time since last heard.
+- **Call queue**: per-band/mode queues, callback pickup, the queue is called **top-down in the order shown** (sort by times called, signal, distance, or CQ-directive lever weight like `DX`/`POTA` sets the priority) with an optional **random** pick (`o`), and auto-removal by call count or time since last heard.
 - **Pounce and Hunt modes**: the armed queue works in one of two modes, toggled with `P`, `:queue-mode pounce|hunt` or `--queue-mode` (saved by `:save`). **Pounce** (default) replies only when a fresh CQ from a queued station (or a priority-lever match) is heard. **Hunt** also keeps calling queued stations that are still on the roster, working down the queue without waiting for a new CQ. In hunt the Recent CQs pane becomes **Heard** and lists every station decoded transmitting, not just CQs; switching mode clears the roster so it rebuilds fresh. Stations never heard on the current band and mode are skipped. A `[HUNT]` pill shows in the top bar. See [Call queue](docs/manual/call-queue.md).
 - **Phone-friendly slim view**: terminals narrower than 80 columns (a phone in portrait) switch automatically to a stacked layout with the Active QSO block and footer always visible, Band Activity on the left and the queue stacked over Recent CQs on the right. Force it on any screen with `V`, `:view slim` or `--view slim`; see [Getting started](docs/manual/getting-started.md#phone--narrow-terminals-slim-view).
 - **Band Activity**: highlights the station you're working; `→` adds the caller to the queue and `←` adds the station they were calling; `g`/`G` jump to top/bottom, `X X` clears the pane.
@@ -32,7 +32,7 @@
 
 ## How the queue picks stations
 
-The Call Queue is called **top-down in the order the pane shows it**: the sort (`0`–`6`) is the priority, and `o` switches to a random pick. Priority levers always go first. Full details are in the [call queue manual](docs/manual/call-queue.md#priority-and-sorting-at-a-glance).
+The Call Queue is called **top-down in the order the pane shows it**: the sort (`0`–`7`) is the priority, including `7:Lever` for CQ-directive weights such as `:lever DX 50`, and `o` switches to a random pick. Full details are in the [call queue manual](docs/manual/call-queue.md#priority-and-sorting-at-a-glance).
 
 ```mermaid
 flowchart TD
@@ -46,7 +46,7 @@ flowchart TD
 
     subgraph ORD [1. Build the calling order]
         direction TB
-        S1["All queues, ordered by the active sort<br/>0 Manual, 1 Called up, 2 Called down,<br/>3 Loud, 4 Soft, 5 Near, 6 Far"] --> S2["Keep entries whose queue matches<br/>the current band and mode"]
+        S1["All queues, ordered by the active sort<br/>0 Manual, 1 Called up, 2 Called down,<br/>3 Loud, 4 Soft, 5 Near, 6 Far,<br/>7 Lever = lever weight, highest first"] --> S2["Keep entries whose queue matches<br/>the current band and mode"]
         S2 --> S3["Rank = position in that list<br/>top row = rank 1"]
     end
 
@@ -60,18 +60,15 @@ flowchart TD
         C4 -- no --> C5{"Hunt mode and<br/>queued?"}
         C5 -- no --> C3
         C5 -- yes --> C6([Eligible])
-        C4 -- yes --> C7{"Queued or<br/>matches a lever?"}
+        C4 -- yes --> C7{"Queued, or Lever sort<br/>and matches a lever?"}
         C7 -- no --> C3
         C7 -- yes --> C6
     end
 
-    CAND --> LV{"Any eligible station<br/>matches a priority lever?"}
-    LV -- yes --> LVPICK(["Call the highest lever weight"])
-    LV -- no --> RND{"Random pick on?<br/>key o"}
+    CAND --> RND{"Random pick on?<br/>key o"}
     RND -- yes --> RPICK(["Call a random eligible queued station"])
     RND -- no --> TPICK(["Call the eligible station<br/>highest in the queue, rank 1 first"])
 
-    LVPICK --> GO
     RPICK --> GO
     TPICK --> GO
     GO(["Send Tx1 and count the attempt"])
@@ -153,7 +150,7 @@ The full manual lives in [`docs/manual/`](docs/manual/README.md):
 | [Getting started](docs/manual/getting-started.md) | Build, first-run wizard, config and log file locations |
 | [Radio setup](docs/manual/radio-setup.md) | TCI, FlexRadio, Hamlib, direct soundcard (VOX), simulator |
 | [Heard Me](docs/manual/heard-me.md) | Live list and map of who is hearing you (PSK Reporter MQTT, opt-in) |
-| [Call queue](docs/manual/call-queue.md) | Queues, levers, sorting, auto-removal, Recent CQs, [answering machine](docs/manual/call-queue.md#answering-machine), watchdogs |
+| [Call queue](docs/manual/call-queue.md) | Queues, sorting and levers, auto-removal, Recent CQs, [answering machine](docs/manual/call-queue.md#answering-machine), watchdogs |
 | [Keybindings](docs/manual/keybindings.md) | Every key, by pane |
 | [Command bar](docs/manual/commands.md) | Every `:` command |
 | [CLI reference](docs/manual/cli-reference.md) | Every command-line flag |

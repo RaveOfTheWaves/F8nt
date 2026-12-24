@@ -12,7 +12,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:view [auto\|slim\|full]` (alias `:layout`) | Choose the layout; with no argument, cycle. `slim` forces the phone layout at any width (`:save` to persist) |
 | `:clear-activity` | Clear the Band Activity list |
 | `:clear [BAND/MODE]` | Clear one `BAND/MODE` queue, or all queues if omitted |
-| `:lever <DIR> [WEIGHT]` | Set a CQ directive priority lever (default weight `100`, e.g. `:lever DX 50`) |
+| `:lever <DIR> [WEIGHT]` | Set a CQ directive lever weight (default `100`, e.g. `:lever DX 50`); it orders the queue only in sort `7:Lever` |
 | `:unlever <DIR>` | Remove a CQ priority lever |
 | `:queue-mode [pounce\|hunt]` | Set (or toggle) the queue calling mode; aliases `:pounce`, `:hunt`; `--queue-mode` |
 | `:heard [on\|off\|clear]` (aliases `:heard-me`, `:heardme`) | Heard Me: status, start/stop the PSK Reporter MQTT subscription for your call, or clear the list; `:save` persists on/off; key `B` opens the screen |
@@ -35,7 +35,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:qrz-key [KEY\|clear]` (aliases `:qrz-api-key`, `:qrz`) | Set, view (masked), or clear QRZ Logbook API key for auto-upload on QSO completion |
 | `:psk [on\|off]` (alias `:pskreporter`) | Toggle PSK Reporter spotting of heard stations (`:save` to persist) |
 | `:queue-pick [top\|random]` (alias `:pick`) | Call the top queue entry first (default) or a random eligible one; key `o` in the Queue pane; `--queue-pick` |
-| `:sort [manual\|called-low\|called-high\|loud\|soft\|near\|far]` | Sort the Call Queue pane (keys `0`–`6` when the Queue pane is focused); distance uses your `--grid` |
+| `:sort [manual\|called-low\|called-high\|loud\|soft\|near\|far\|lever]` | Sort the Call Queue pane, which is also the calling order (keys `0`–`7` when the Queue pane is focused); distance uses your `--grid` |
 | `:queue-max-calls <N>` | Remove a queued call after N calls without a QSO (0 = never); key `m` cycles Off/1/2/3/5/10 in the Queue pane; `--queue-max-calls` |
 | `:queue-expire <SEC>` | Remove a queued call not heard for SEC seconds (0 = never); key `t` cycles Off/5m/10m/15m/30m/1h/2h/6h; `--queue-expire` |
 | `:max-watts <W>` / `:max-swr <X>` | Set the TX safety limits (`0` = off; `:save` to persist) |
