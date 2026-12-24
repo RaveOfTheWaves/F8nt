@@ -63,7 +63,7 @@ The key is stored in plain text in `~/.config/f8nt/config.json` (mode `0600`, gi
 :psk on               # then :save      (or start with --psk-reporter)
 ```
 
-This publishes your callsign and grid, plus what you hear, to a public service. Spot packets are built from the published IPFIX format but have not yet been verified against the live server, so confirm your spots appear on the PSK Reporter site.
+This publishes your callsign and grid, plus what you hear, to a public service. Spots are sent as IPFIX over UDP and have been confirmed working against the live PSK Reporter server.
 
 Details: [Logging and integrations](docs/manual/integrations.md).
 

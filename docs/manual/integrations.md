@@ -35,6 +35,5 @@ Off by default. When enabled, F8nt reports every station it decodes (callsign, g
 
 or `--psk-reporter`. It needs `--call` and `--grid` set. Spots are batched about every 2 minutes, and the same call is not re-sent on the same band within 10 minutes. This shares your callsign and grid with a public service, which is why it is opt-in.
 
-> **Unverified:** the UDP/IPFIX packet layout follows the published format but has not been tested against the live PSK Reporter server. After enabling, check that your callsign shows spots on the PSK Reporter site, and report any problems.
 
 [← Manual index](README.md)
