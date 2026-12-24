@@ -17,9 +17,9 @@ When a limit is exceeded F8nt:
 
 1. aborts the transmission and drops PTT,
 2. disables TX, disarms the queue, and drops the active QSO,
-3. locks out all transmitting, including queue picks and courtesy 73s, and shows a red **TX LOCKOUT** in the top bar and a `SAFETY:` line in the event log.
+3. locks out all transmitting, including queue picks and courtesy 73s, and shows a red **TX LOCKOUT** in the top bar a `SAFETY:` line in the event log, and a large red **TX SAFETY TRIP** pop-up over the whole screen (with a terminal bell) that names the measured value and the limit.
 
-Press `T` or run `:safety reset` to clear the lockout. If the problem is still there, the next transmission trips it again.
+Press `T` or run `:safety reset` to clear the lockout. `Enter` or `Esc` dismisses the pop-up without clearing it, so the red `TX LOCKOUT` stays in the top bar. If the problem is still there, the next transmission trips it again.
 
 Notes:
 

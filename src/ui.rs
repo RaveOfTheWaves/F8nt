@@ -20,6 +20,9 @@ use crate::qso::{format_snr, TxSlot};
 use crate::queue::QueueSort;
 use crate::view::{DecodeKind, ModalState, Pane, QrzStatus, UiSnapshot, LOGGED_FLASH_MS};
 
+/// Terminals narrower than this use the slim vertical layout.
+pub const SLIM_WIDTH: u16 = 80;
+
 /// Render the full FT8/FT4 transceiver TUI for the given [`UiSnapshot`].
 pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
     let area = frame.area();
@@ -31,26 +34,33 @@ pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
         return;
     }
 
-    // Adapt vertical proportions gracefully between compact (80x24) and tall terminals.
-    let waterfall_h = if area.height >= 28 { 6 } else { 5 };
-    let log_h = if area.height >= 24 { 7 } else { 3 }; // 5 event lines when there is room
+    // Narrow (portrait phone) terminals get a stacked, one-list-at-a-time layout.
+    if area.width < SLIM_WIDTH {
+        render_slim(frame, area, snap);
+    } else {
+        // Adapt vertical proportions gracefully between compact (80x24) and tall terminals.
+        let waterfall_h = if area.height >= 28 { 6 } else { 5 };
+        let log_h = if area.height >= 24 { 7 } else { 3 }; // 5 event lines when there is room
 
-    let root = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),           // Top status bar + UTC slot gauge
-            Constraint::Length(waterfall_h), // Waterfall / spectrum strip
-            Constraint::Min(8),              // Main split: Band Activity | Right stack
-            Constraint::Length(log_h),       // Rolling event log
-            Constraint::Length(1),           // Footer / command line
-        ])
-        .split(area);
+        let root = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(3),           // Top status bar + UTC slot gauge
+                Constraint::Length(waterfall_h), // Waterfall / spectrum strip
+                Constraint::Min(8),              // Main split: Band Activity | Right stack
+                Constraint::Length(log_h),       // Rolling event log
+                Constraint::Length(1),           // Footer / command line
+            ])
+            .split(area);
 
-    render_top_bar(frame, root[0], snap);
-    render_waterfall(frame, root[1], snap);
-    render_main_area(frame, root[2], snap);
-    render_event_log(frame, root[3], snap);
-    render_footer(frame, root[4], snap);
+        render_top_bar(frame, root[0], snap, false);
+        render_waterfall(frame, root[1], snap);
+        render_main_area(frame, root[2], snap);
+        render_event_log(frame, root[3], snap);
+        render_footer(frame, root[4], snap, false);
+
+
+    }
 
     match &snap.modal {
         ModalState::None | ModalState::Command { .. } => {}
@@ -73,6 +83,48 @@ pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
             );
         }
     }
+
+    // Safety trip pop-up goes on top of everything else.
+    if let Some(a) = &snap.safety_alert {
+        render_safety_popup(frame, area, a);
+    }
+}
+
+/// Large, blinking-border pop-up shown when the power or SWR safety limit aborts TX.
+fn render_safety_popup(frame: &mut Frame, area: Rect, alert: &crate::view::SafetyAlert) {
+    let popup = centered_rect(54, 11, area);
+    frame.render_widget(Clear, popup);
+    let hot = (alert.age_ms / 400) % 2 == 0;
+    let border = if hot { Color::Red } else { Color::LightRed };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Thick)
+        .border_style(Style::default().fg(border))
+        .style(Style::default().bg(Color::Black))
+        .title(Span::styled(
+            " \u{26a0} TX SAFETY TRIP ",
+            Style::default().fg(Color::White).bg(Color::Red).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let bold = |c: Color| Style::default().fg(c).add_modifier(Modifier::BOLD);
+    let lines = vec![
+        Line::from(Span::styled("TRANSMISSION STOPPED", bold(Color::Red))).alignment(Alignment::Center),
+        Line::raw(""),
+        Line::from(Span::styled(alert.reason.clone(), bold(Color::Yellow))).alignment(Alignment::Center),
+        Line::raw(""),
+        Line::from("TX disabled, call queue disarmed, QSO aborted.").alignment(Alignment::Center),
+        Line::from("Check antenna, tuner and drive level first.").alignment(Alignment::Center),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled("T", bold(Color::Green)),
+            Span::raw(": clear lockout & re-enable TX   "),
+            Span::styled("Enter/Esc", bold(Color::Cyan)),
+            Span::raw(": dismiss"),
+        ])
+        .alignment(Alignment::Center),
+    ];
+    frame.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: true }), inner);
 }
 
 fn format_freq_mhz(hz: u64) -> String {
@@ -98,7 +150,7 @@ fn format_age(secs: u64) -> String {
     }
 }
 
-fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
+fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -154,7 +206,7 @@ fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
-        Span::styled(conn_label, conn_style),
+        Span::styled(if slim { String::new() } else { conn_label }, conn_style),
         Span::raw("  "),
         Span::styled(
             dial_str,
@@ -171,7 +223,7 @@ fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         ),
         Span::raw(" "),
         Span::styled(
-            snap.radio.rf_mode.clone(),
+            if slim { String::new() } else { snap.radio.rf_mode.clone() },
             Style::default().fg(Color::Gray),
         ),
         Span::raw(" "),
@@ -182,7 +234,7 @@ fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
-        Span::styled(meter_str, Style::default().fg(Color::Gray)),
+        Span::styled(if slim { String::new() } else { meter_str }, Style::default().fg(Color::Gray)),
     ]);
     frame.render_widget(
         Paragraph::new(line0).style(Style::default().bg(Color::Black)),
@@ -255,7 +307,7 @@ fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         ));
     }
 
-    if let Some(drv) = snap.radio.tx_drive_pct {
+    if let Some(drv) = snap.radio.tx_drive_pct.filter(|_| !slim) {
         pills.push(Span::styled(
             format!("  DRV:{drv}%"),
             Style::default().fg(Color::Cyan),
@@ -553,13 +605,74 @@ fn render_waterfall(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// Slim, stacked layout for narrow (portrait phone) terminals: compact header, a
+/// one-row waterfall strip, the Active QSO block, and one list pane at a time
+/// (Tab switches it). The footer is always visible.
+fn render_slim(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
+    let tall = area.height >= 30;
+    let log_h = if tall { 4 } else { 0 };
+    let tx_h = if area.height >= 24 { 11 } else { 8 };
+    let root = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),     // compact status header + slot gauge
+            Constraint::Length(1),     // one-row waterfall strip
+            Constraint::Length(tx_h),  // Active QSO & TX
+            Constraint::Min(4),        // one swappable list pane
+            Constraint::Length(log_h), // short event log (tall screens only)
+            Constraint::Length(1),     // footer
+        ])
+        .split(area);
+
+    render_top_bar(frame, root[0], snap, true);
+    render_waterfall_strip(frame, root[1], snap);
+    render_tx_panel(frame, root[2], snap, true);
+    match snap.list_pane {
+        Pane::Queue => render_queue_panel(frame, root[3], snap),
+        Pane::RecentCqs => render_recent_cqs_panel(frame, root[3], snap),
+        _ => render_band_activity(frame, root[3], snap, true),
+    }
+    if log_h > 0 {
+        render_event_log(frame, root[4], snap);
+    }
+    render_footer(frame, root[5], snap, true);
+}
+
+/// One-row waterfall: RX (▼), TX (▲) and clear-frequency (◇) markers on a frequency line.
+fn render_waterfall_strip(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
+    let w = area.width as usize;
+    if w == 0 {
+        return;
+    }
+    let rx = freq_to_col(snap.rx_freq_hz, w);
+    let tx = freq_to_col(snap.tx_freq_hz, w);
+    let rec = snap.recommended_tx_freq_hz.map(|f| freq_to_col(f, w));
+    let spans: Vec<Span> = (0..w)
+        .map(|x| {
+            let bold = Modifier::BOLD;
+            if x == rx && x == tx {
+                Span::styled("◆", Style::default().fg(Color::Yellow).add_modifier(bold))
+            } else if x == rx {
+                Span::styled("▼", Style::default().fg(Color::Green).add_modifier(bold))
+            } else if x == tx {
+                Span::styled("▲", Style::default().fg(Color::Red).add_modifier(bold))
+            } else if Some(x) == rec {
+                Span::styled("◇", Style::default().fg(Color::Cyan).add_modifier(bold))
+            } else {
+                Span::styled("─", Style::default().fg(Color::DarkGray))
+            }
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
 fn render_main_area(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
         .split(area);
 
-    render_band_activity(frame, cols[0], snap);
+    render_band_activity(frame, cols[0], snap, false);
 
     let tx_h = if cols[1].height >= 22 {
         Constraint::Length(10)
@@ -571,7 +684,7 @@ fn render_main_area(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         .constraints([tx_h, Constraint::Percentage(32), Constraint::Min(4)])
         .split(cols[1]);
 
-    render_tx_panel(frame, right_stack[0], snap);
+    render_tx_panel(frame, right_stack[0], snap, false);
     render_queue_panel(frame, right_stack[1], snap);
     render_recent_cqs_panel(frame, right_stack[2], snap);
 }
@@ -619,7 +732,7 @@ fn message_involves(message: &str, call: &str) -> bool {
         .any(|t| t.trim_matches(|c| c == '<' || c == '>').eq_ignore_ascii_case(call))
 }
 
-fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
+fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool) {
     let focused = snap.focused == Pane::BandActivity;
     let block = pane_block(format!(" Band Activity ({}) ", snap.decodes.len()), focused);
     let full_inner = block.inner(area);
@@ -633,13 +746,13 @@ fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         (full_inner, None)
     };
 
-    let header = Row::new(vec![
-        Cell::from("UTC"),
-        Cell::from("dB"),
-        Cell::from("DT"),
-        Cell::from("Freq"),
-        Cell::from("Message"),
-    ])
+    let mut head_cells = vec![Cell::from(if slim { "mm:ss" } else { "UTC" }), Cell::from("dB")];
+    if !slim {
+        head_cells.push(Cell::from("DT"));
+    }
+    head_cells.push(Cell::from("Freq"));
+    head_cells.push(Cell::from("Message"));
+    let header = Row::new(head_cells)
     .style(
         Style::default()
             .fg(Color::Gray)
@@ -662,27 +775,38 @@ fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             } else {
                 decode_row_style(d.kind)
             };
-            Row::new(vec![
-                Cell::from(d.utc_hhmmss.clone()),
-                Cell::from(format!("{:+3}", d.snr_db)),
-                Cell::from(format!("{:4.1}", d.dt_s)),
-                Cell::from(format!("{:4.0}", d.freq_hz)),
-                Cell::from(d.message.clone()),
-            ])
-            .style(style)
+            let utc = if slim && d.utc_hhmmss.len() >= 6 {
+                format!("{}:{}", &d.utc_hhmmss[2..4], &d.utc_hhmmss[4..6])
+            } else {
+                d.utc_hhmmss.clone()
+            };
+            let mut cells = vec![Cell::from(utc), Cell::from(format!("{:+3}", d.snr_db))];
+            if !slim {
+                cells.push(Cell::from(format!("{:4.1}", d.dt_s)));
+            }
+            cells.push(Cell::from(format!("{:4.0}", d.freq_hz)));
+            cells.push(Cell::from(d.message.clone()));
+            Row::new(cells).style(style)
         })
         .collect();
 
-    let table = Table::new(
-        rows,
-        [
+    let widths: Vec<Constraint> = if slim {
+        vec![
+            Constraint::Length(5),
+            Constraint::Length(3),
+            Constraint::Length(4),
+            Constraint::Min(12),
+        ]
+    } else {
+        vec![
             Constraint::Length(6),
             Constraint::Length(4),
             Constraint::Length(5),
             Constraint::Length(5),
             Constraint::Min(12),
-        ],
-    )
+        ]
+    };
+    let table = Table::new(rows, widths)
     .header(header)
     .row_highlight_style(
         Style::default()
@@ -712,7 +836,7 @@ fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     }
 }
 
-fn render_tx_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
+fn render_tx_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool) {
     let focused = snap.focused == Pane::TxMessages;
     let block = pane_block(" Active QSO & TX Sequencer ".to_string(), focused);
     let inner = block.inner(area);
@@ -723,11 +847,12 @@ fn render_tx_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     }
 
     let show_helper = inner.height >= 3;
+    let hdr_h: u16 = if slim && inner.height >= 9 { 2 } else { 1 };
     let chunks = if show_helper {
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(1),
+                Constraint::Length(hdr_h),
                 Constraint::Min(1),
                 Constraint::Length(1),
             ])
@@ -735,7 +860,7 @@ fn render_tx_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     } else {
         Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(1), Constraint::Min(1)])
+            .constraints([Constraint::Length(hdr_h), Constraint::Min(1)])
             .split(inner)
     };
 
@@ -784,6 +909,31 @@ fn render_tx_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             Style::default().fg(Color::Gray),
         ),
     ]);
+    let header_text: Vec<Line> = if hdr_h == 2 {
+        vec![
+            Line::from(vec![
+                Span::styled("DX: ", Style::default().fg(Color::Gray)),
+                Span::styled(
+                    format!("{dx_call} [{dx_grid}]"),
+                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                ),
+                Span::raw("  "),
+                Span::styled(
+                    snap.stage.label(),
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled(format!("{sent}/{rcvd} "), Style::default().fg(Color::White)),
+                Span::styled(
+                    format!("{slot_str} TX:{:.0}Hz{hold_str}", snap.tx_freq_hz),
+                    Style::default().fg(Color::Gray),
+                ),
+            ]),
+        ]
+    } else {
+        vec![header_line.clone()]
+    };
     if let Some(b) = &snap.logged_banner {
         let qrz = match b.qrz {
             QrzStatus::Off => "",
@@ -806,7 +956,7 @@ fn render_tx_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             chunks[0],
         );
     } else {
-        frame.render_widget(Paragraph::new(header_line), chunks[0]);
+        frame.render_widget(Paragraph::new(header_text), chunks[0]);
     }
 
     let items: Vec<ListItem> = TxSlot::ALL
@@ -869,6 +1019,20 @@ fn render_tx_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             Span::styled("r", key_style),
             Span::raw(":ClearTX"),
         ]);
+        let helper = if slim {
+            Line::from(vec![
+                Span::styled("d", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+                Span::raw(":Drop "),
+                Span::styled("n", key_style),
+                Span::raw(format!(":Turns({turns_label}) ")),
+                Span::styled("E", key_style),
+                Span::raw(":Slot "),
+                Span::styled("r", key_style),
+                Span::raw(":Clr"),
+            ])
+        } else {
+            helper
+        };
         frame.render_widget(
             Paragraph::new(helper).style(Style::default().fg(Color::Gray)),
             chunks[2],
@@ -1189,7 +1353,7 @@ fn format_runtime(secs: u64) -> String {
     format!("{h:02}:{m:02}:{s:02}")
 }
 
-fn render_footer(frame: &mut Frame, full: Rect, snap: &UiSnapshot) {
+fn render_footer(frame: &mut Frame, full: Rect, snap: &UiSnapshot, slim: bool) {
     // Bottom-right session stats: run time since launch, session QSOs, total log QSOs.
     let stats = if full.width >= 120 {
         format!(
@@ -1201,7 +1365,7 @@ fn render_footer(frame: &mut Frame, full: Rect, snap: &UiSnapshot) {
     } else {
         // Compact form so the key hints still fit on narrow terminals.
         format!(
-            " {} S:{} L:{} ",
+            "{} S:{} L:{} ",
             format_runtime(snap.session_secs),
             snap.session_qsos,
             snap.log_total
@@ -1233,6 +1397,29 @@ fn render_footer(frame: &mut Frame, full: Rect, snap: &UiSnapshot) {
             ]);
             frame.render_widget(
                 Paragraph::new(line).style(Style::default().bg(Color::Blue)),
+                area,
+            );
+        }
+        _ if slim => {
+            let k = |s: &'static str, c: Color| Span::styled(s, Style::default().fg(c).add_modifier(Modifier::BOLD));
+            let hints = Line::from(vec![
+                k("Tab", Color::Cyan),
+                Span::raw(" "),
+                k("A", Color::Green),
+                Span::raw(":Arm "),
+                k("T", Color::Yellow),
+                Span::raw(":Tx "),
+                k("H", Color::Red),
+                Span::raw(":Halt "),
+                k("C", Color::Cyan),
+                Span::raw(":CQ "),
+                k("F", Color::Cyan),
+                Span::raw(":Hlp "),
+                k("?", Color::Cyan),
+                Span::raw(":Help"),
+            ]);
+            frame.render_widget(
+                Paragraph::new(hints).style(Style::default().fg(Color::Gray)),
                 area,
             );
         }
@@ -1485,6 +1672,7 @@ mod tests {
             max_tx_watts: 35.0,
             max_swr: 2.0,
             tx_lockout: None,
+            safety_alert: None,
             session_secs: 3725,
             session_qsos: 4,
             log_total: 128,
@@ -1493,6 +1681,7 @@ mod tests {
             queue_expire_s: 1800,
             hide_logged: false,
             show_helpers: true,
+            list_pane: Pane::BandActivity,
             cq_ttl_s: 600,
             queue_dist_km: vec![Some(1234.0)],
             levers: vec![("DX".to_string(), 50), ("POTA".to_string(), 30)],
@@ -1623,6 +1812,56 @@ mod tests {
         assert!(text.contains("Up 01:02:05"), "missing run time");
         assert!(text.contains("Session QSOs 4"), "missing session count");
         assert!(text.contains("Log 128"), "missing log total");
+    }
+
+    #[test]
+    fn safety_trip_popup_renders_over_everything() {
+        use crate::view::SafetyAlert;
+        for (w, h) in [(120u16, 32u16), (58, 40)] {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let mut snap = sample_snapshot(ModalState::None);
+            snap.tx_lockout = Some("SWR 3.10:1 exceeds limit 2.00:1".into());
+            snap.safety_alert = Some(SafetyAlert {
+                reason: "SWR 3.10:1 exceeds limit 2.00:1".into(),
+                age_ms: 0,
+            });
+            terminal.draw(|f| render(f, &snap)).unwrap();
+            let t = buffer_text(&terminal);
+            assert!(t.contains("TX SAFETY TRIP"), "{w}x{h}: missing title");
+            assert!(t.contains("SWR 3.10:1 exceeds limit"), "{w}x{h}: missing reason");
+            assert!(t.contains("TRANSMISSION STOPPED"));
+            assert!(t.contains("re-enable TX"), "{w}x{h}: missing re-enable hint");
+            snap.safety_alert = None;
+            terminal.draw(|f| render(f, &snap)).unwrap();
+            assert!(!buffer_text(&terminal).contains("TX SAFETY TRIP"));
+        }
+    }
+
+    #[test]
+    fn slim_layout_for_narrow_terminals() {
+        let draw = |w: u16, h: u16, pane: Pane| {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let mut snap = sample_snapshot(ModalState::None);
+            snap.list_pane = pane;
+            terminal.draw(|f| render(f, &snap)).unwrap();
+            buffer_text(&terminal)
+        };
+        let t = draw(58, 55, Pane::BandActivity);
+        assert!(t.contains("Band Activity"), "list pane missing");
+        assert!(t.contains("mm:ss"), "compact time column missing");
+        assert!(!t.contains(" DT "), "DT column should be dropped");
+        assert!(!t.contains("Waterfall"), "waterfall box should be reduced to a strip");
+        assert!(t.contains("Tx1") && t.contains("Tx6"), "Active QSO block missing");
+        assert!(t.contains("Event Log"), "event log on tall screens");
+        assert!(t.contains(":Help") && t.contains(":Hlp"), "footer must stay with the helper key");
+        assert!(!t.contains("FT8 Call Queue"), "only one list pane at a time");
+        let q = draw(58, 55, Pane::Queue);
+        assert!(q.contains("FT8 Call Queue") && !q.contains("Band Activity"));
+        let c = draw(58, 40, Pane::RecentCqs);
+        assert!(c.contains("Recent CQs") && c.contains(":Hlp"));
+        // Short phone screens still keep the QSO block and footer.
+        let s = draw(58, 26, Pane::BandActivity);
+        assert!(s.contains("Tx1") && s.contains(":Help"));
     }
 
     #[test]

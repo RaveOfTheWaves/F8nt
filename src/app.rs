@@ -102,6 +102,8 @@ pub struct App {
     awaiting_final: Option<Instant>,
     /// Set when a safety limit (watts / SWR) tripped; blocks all TX until cleared.
     tx_lockout: Option<String>,
+    safety_alert_at: Option<Instant>,
+    safety_alert_dismissed: bool,
     /// When the current transmission began (for the key-down grace period).
     tx_active_since: Option<Instant>,
     /// Last logged QSO + when, for the banner/flash.
@@ -115,6 +117,7 @@ pub struct App {
     /// True after the first `X` press; a second consecutive `X` clears the queue.
     clear_armed: bool,
     show_helpers: bool,
+    list_pane: Pane,
     event_file: Option<EventFile>,
     /// Clear-TX-frequency recommendation, re-analyzed once per slot (not every frame).
     rec_tx_freq: Option<f32>,
@@ -194,6 +197,8 @@ impl App {
             tx_in_progress: false,
             awaiting_final: None,
             tx_lockout: None,
+            safety_alert_at: None,
+            safety_alert_dismissed: false,
             tx_active_since: None,
             logged: None,
             started: Instant::now(),
@@ -201,6 +206,7 @@ impl App {
             log_total: 0,
             clear_armed: false,
             show_helpers: !cfg.hide_helpers,
+            list_pane: Pane::BandActivity,
             event_file: if cfg.no_event_log {
                 None
             } else {
@@ -507,6 +513,15 @@ impl App {
         self.log(format!("SAFETY: TX stopped — {reason}"));
         self.status_msg = Some(format!("TX LOCKOUT: {reason} (press T or :safety reset to re-enable)"));
         self.tx_lockout = Some(reason);
+        self.safety_alert_at = Some(Instant::now());
+        self.safety_alert_dismissed = false;
+        // Audible alert (terminal bell) so a trip is noticed even when not watching the screen.
+        let _ = std::io::stdout().write_all(b"\x07");
+        let _ = std::io::stdout().flush();
+    }
+
+    fn safety_popup_visible(&self) -> bool {
+        self.tx_lockout.is_some() && !self.safety_alert_dismissed
     }
 
     fn halt_tx_now(&mut self) {
@@ -920,6 +935,13 @@ impl App {
     }
 
     /// Jump to the first (top) or last (bottom) row as displayed in the focused pane.
+    /// Remember the last focused list pane (the slim layout shows only that one).
+    fn note_list_pane(&mut self) {
+        if self.focused != Pane::TxMessages {
+            self.list_pane = self.focused;
+        }
+    }
+
     fn jump_selection(&mut self, bottom: bool) {
         let len = self.pane_len();
         if len == 0 {
@@ -1048,10 +1070,23 @@ impl App {
 
     fn handle_normal_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.safety_popup_visible() && matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
+            // Acknowledge the pop-up; TX stays locked out until T / :safety reset.
+            self.safety_alert_dismissed = true;
+            if key.code == KeyCode::Enter {
+                return;
+            }
+        }
         match key.code {
             KeyCode::Char('c') if ctrl => self.quit(),
-            KeyCode::Tab => self.focused = self.focused.next(),
-            KeyCode::BackTab => self.focused = self.focused.prev(),
+            KeyCode::Tab => {
+                self.focused = self.focused.next();
+                self.note_list_pane();
+            }
+            KeyCode::BackTab => {
+                self.focused = self.focused.prev();
+                self.note_list_pane();
+            }
             KeyCode::Down => self.move_selection(1),
             KeyCode::Up => self.move_selection(-1),
             KeyCode::Home => self.jump_selection(false),
@@ -1920,6 +1955,14 @@ impl App {
             max_tx_watts: self.cfg.max_tx_watts,
             max_swr: self.cfg.max_swr,
             tx_lockout: self.tx_lockout.clone(),
+            safety_alert: if self.safety_popup_visible() {
+                Some(crate::view::SafetyAlert {
+                    reason: self.tx_lockout.clone().unwrap_or_default(),
+                    age_ms: self.safety_alert_at.map_or(0, |t| t.elapsed().as_millis() as u64),
+                })
+            } else {
+                None
+            },
             session_secs: self.started.elapsed().as_secs(),
             session_qsos: self.session_qsos,
             log_total: self.log_total,
@@ -1928,6 +1971,7 @@ impl App {
             queue_expire_s: self.queue.expire_s,
             hide_logged: self.queue.hide_logged,
             show_helpers: self.show_helpers,
+            list_pane: self.list_pane,
             cq_ttl_s: self.queue.cq_ttl_s,
             queue_dist_km: self
                 .queue
@@ -2034,6 +2078,29 @@ mod safety_tests {
         assert!(!a.tx_in_progress);
         a.apply_command("safety reset");
         assert!(a.tx_lockout.is_none());
+    }
+
+    #[test]
+    fn safety_popup_shows_until_dismissed_or_cleared() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        assert!(a.snapshot().safety_alert.is_none());
+        keyed(&mut a, 50.0, 1.2);
+        a.check_tx_safety();
+        let alert = a.snapshot().safety_alert.expect("popup after trip");
+        assert!(alert.reason.contains("power"));
+        // Enter dismisses the pop-up but TX stays locked out.
+        a.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(a.snapshot().safety_alert.is_none());
+        assert!(a.tx_lockout.is_some());
+        // A new trip shows it again.
+        a.apply_command("safety reset");
+        keyed(&mut a, 30.0, 3.0);
+        a.check_tx_safety();
+        assert!(a.snapshot().safety_alert.is_some());
+        // Clearing the lockout removes it too.
+        a.apply_command("safety reset");
+        assert!(a.snapshot().safety_alert.is_none());
     }
 
     #[test]

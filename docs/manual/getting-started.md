@@ -42,3 +42,15 @@ F8nt is a compiled program: code changes need a rebuild and restart. Settings ty
 4. `H` or `Esc` halts transmission immediately. Stay attended at the radio.
 
 [← Manual index](README.md)
+
+## Phone / narrow terminals (slim view)
+
+When the terminal is narrower than 80 columns (for example a phone in portrait), F8nt switches automatically to a stacked layout:
+
+- a compact status header (call, dial, band, mode, TX/ARMED pills, power/SWR limits) and the slot timer;
+- a one-row waterfall strip with the RX `▼`, TX `▲` and clear-frequency `◇` markers;
+- the **Active QSO & TX** block, always visible;
+- **one** list pane at a time: `Tab` / `Shift-Tab` switch between Band Activity, Call Queue and Recent CQs (Band Activity drops the DT column and shows `mm:ss`);
+- a short Event Log when the screen is tall enough, and the main footer, always.
+
+`F` hides the pane helper footers to give the lists more rows. Widen the terminal past 80 columns to get the full two-column view.

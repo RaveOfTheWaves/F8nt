@@ -86,6 +86,13 @@ pub struct DecodeRow {
     pub grid: Option<String>,
 }
 
+/// Details for the safety-trip pop-up.
+#[derive(Debug, Clone)]
+pub struct SafetyAlert {
+    pub reason: String,
+    pub age_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModalState {
     None,
@@ -144,6 +151,8 @@ pub struct UiSnapshot {
     pub max_tx_watts: f32,
     pub max_swr: f32,
     pub tx_lockout: Option<String>,
+    /// Pop-up shown after a power/SWR safety trip until dismissed (or lockout cleared).
+    pub safety_alert: Option<SafetyAlert>,
     pub session_secs: u64,
     pub logged_banner: Option<LoggedBanner>,
     pub session_qsos: u32,
@@ -154,6 +163,8 @@ pub struct UiSnapshot {
     pub hide_logged: bool,
     /// Show the per-pane helper footers (toggle with `F`).
     pub show_helpers: bool,
+    /// List pane shown in the slim (narrow-terminal) layout.
+    pub list_pane: Pane,
     pub cq_ttl_s: u64,
     /// Distance in km per queue entry (same order as `queue_entries`).
     pub queue_dist_km: Vec<Option<f64>>,
