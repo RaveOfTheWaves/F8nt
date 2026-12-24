@@ -1278,6 +1278,10 @@ impl App {
                 self.qso.tx_even = !self.qso.tx_even;
                 self.status_msg = Some(format!("TX {} slots", if self.qso.tx_even { "even" } else { "odd" }));
             }
+            'W' => {
+                let r = self.toggle_am();
+                self.status_msg = Some(r);
+            }
             'P' => {
                 self.queue.hunt = !self.queue.hunt;
                 self.status_msg = Some(self.queue_mode_msg());
@@ -1740,6 +1744,20 @@ impl App {
         }
     }
 
+    fn toggle_am(&mut self) -> String {
+        if self.am.disabled {
+            self.am.disabled = false;
+            "answering machine ON".into()
+        } else {
+            self.am.disabled = true;
+            let n = self.am.clear();
+            if self.focused == Pane::Answering {
+                self.focused = Pane::BandActivity;
+            }
+            format!("answering machine OFF (cleared {n})")
+        }
+    }
+
     fn queue_mode_msg(&self) -> String {
         if self.queue.hunt {
             "Queue mode: HUNT (keeps calling queued stations heard in Recent CQs)".into()
@@ -1838,13 +1856,14 @@ impl App {
                     self.am.disabled = false;
                     "answering machine ON".into()
                 }
+                Some("toggle") => self.toggle_am(),
                 Some("clear") => format!("answering machine cleared ({})", self.am.clear()),
                 None => format!(
                     "answering machine {}: {} waiting",
                     if self.am.disabled { "OFF" } else { "ON" },
                     self.am.len()
                 ),
-                _ => "usage: am [on|off|clear]".into(),
+                _ => "usage: am [on|off|toggle|clear]".into(),
             },
             "add-cqs" | "add-all" => self.add_all_cqs(),
             "clear-activity" | "clear-decodes" => {

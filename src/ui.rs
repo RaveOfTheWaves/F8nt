@@ -307,6 +307,18 @@ fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool) 
         ));
     }
 
+    pills.push(Span::raw(" "));
+    if !snap.am_enabled {
+        pills.push(Span::styled("[AM OFF]", Style::default().fg(Color::DarkGray)));
+    } else if snap.answering.is_empty() {
+        pills.push(Span::styled("[AM]", Style::default().fg(Color::Green)));
+    } else {
+        pills.push(Span::styled(
+            format!("[AM:{}]", snap.answering.len()),
+            Style::default().fg(Color::Black).bg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ));
+    }
+
     if snap.auto_seq {
         pills.push(Span::raw(" "));
         pills.push(Span::styled(
@@ -1976,6 +1988,7 @@ mod tests {
         assert!(t.contains("Tx1") && t.contains("Tx6"), "Active QSO block missing");
         assert!(t.contains("Event Log"), "event log on tall screens");
         assert!(t.contains(":Help") && t.contains(":Hlp"), "footer must stay with the helper key");
+        assert!(t.contains("[AM]"), "AM pill must be visible in the slim top bar");
         assert!(!t.contains("PM95"), "grid should be dropped in slim Recent CQs");
         // Band Activity sits left of the stacked Queue / Recent CQs.
         let col_of = |needle: &str| {

@@ -73,4 +73,4 @@ Stations that call **you** (a grid, report or R-report addressed to your callsig
 | `Enter` (in the pane) | Answer the highlighted caller now, replacing the current QSO |
 | `x` / `Delete` | Remove the highlighted caller |
 | `X` `X` | Clear the machine |
-| `:am [on\|off\|clear]` | Show status, switch it on or off (off clears it; not saved), or clear it |
+| `:am [on\|off\|toggle\|clear]` | Show status, switch it on or off (off clears it; not saved), or clear it. Key `W` toggles it from any pane; the top bar shows `[AM]` (on), `[AM:n]` (n callers waiting) or `[AM OFF]` |

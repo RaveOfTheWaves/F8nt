@@ -413,6 +413,20 @@ fn plus_in_recent_cqs_adds_all() {
 }
 
 #[test]
+fn w_key_toggles_answering_machine() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let dir = TempDir::new().unwrap();
+    let mut app = make_app(&dir, &[]);
+    let w = KeyEvent::new(KeyCode::Char('W'), KeyModifiers::NONE);
+    assert!(app.snapshot().am_enabled);
+    app.handle_key(w);
+    assert!(!app.snapshot().am_enabled);
+    app.handle_key(w);
+    assert!(app.snapshot().am_enabled);
+    app.shutdown();
+}
+
+#[test]
 fn stray_finals_do_not_log() {
     let dir = TempDir::new().unwrap();
     let mut app = make_app(&dir, &[]);
