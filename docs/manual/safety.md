@@ -13,7 +13,7 @@ With a radio that reports them (FlexRadio, Hamlib, the simulator), the top bar s
 
 Set either to `0` to turn that limit off (not recommended). `:save` stores them in your config. The current limits show in the top bar as `LIM:35W/2.0`.
 
-When a limit is exceeded F8nt:
+When a limit is exceeded F8nt first tries to fix it by backing off. It aborts that transmission, cuts the radio drive by **5%**, and leaves TX enabled so the next slot retries at the lower power. It does this up to **three times (15% in total)**, and a transmission that finishes within the limits resets the count. If the radio still reports an overage after the third cut, or the drive level isn't known, F8nt does the full stop:
 
 1. aborts the transmission and drops PTT,
 2. disables TX, disarms the queue, and drops the active QSO,

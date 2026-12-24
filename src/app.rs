@@ -70,6 +70,10 @@ impl EventFile {
 
 const FINAL_WAIT: std::time::Duration = std::time::Duration::from_secs(35);
 /// Ignore power/SWR readings this long after key-down (radio ramp-up transient).
+/// On an over-limit reading, drop drive by this many percent points and retry...
+const SAFETY_BACKOFF_STEP: u8 = 5;
+/// ...up to this many times (3 x 5% = 15%) before the full lockout and pop-up.
+const SAFETY_BACKOFF_TRIES: u8 = 3;
 const TX_SAFETY_GRACE: std::time::Duration = std::time::Duration::from_millis(400);
 
 pub struct App {
@@ -108,6 +112,8 @@ pub struct App {
     tx_lockout: Option<String>,
     safety_alert_at: Option<Instant>,
     safety_alert_dismissed: bool,
+    /// Drive back-offs applied since the last clean transmission (max `SAFETY_BACKOFF_TRIES`).
+    safety_backoffs: u8,
     /// When the current transmission began (for the key-down grace period).
     tx_active_since: Option<Instant>,
     /// Last logged QSO + when, for the banner/flash.
@@ -212,6 +218,7 @@ impl App {
             tx_lockout: None,
             safety_alert_at: None,
             safety_alert_dismissed: false,
+            safety_backoffs: 0,
             tx_active_since: None,
             logged: None,
             started: Instant::now(),
@@ -443,6 +450,8 @@ impl App {
         if !was {
             return;
         }
+        // A transmission finished within limits: forget earlier back-offs.
+        self.safety_backoffs = 0;
         if self.radio_state.tx_power_w.is_some() || self.radio_state.tx_swr.is_some() {
             let pwr = self
                 .radio_state
@@ -530,8 +539,37 @@ impl App {
             }
         }
         if let Some(r) = reason {
-            self.trip_tx_safety(r);
+            self.safety_overage(r);
         }
+    }
+
+    /// First try to resolve an overage by lowering drive (5% x up to 3); only then lock out.
+    fn safety_overage(&mut self, reason: String) {
+        let drive = self.radio_state.tx_drive_pct;
+        if self.safety_backoffs >= SAFETY_BACKOFF_TRIES || drive.map_or(true, |d| d == 0) {
+            let n = self.safety_backoffs;
+            let r = if n > 0 {
+                format!("{reason} (still over after {n} drive cut(s) of {SAFETY_BACKOFF_STEP}%)")
+            } else {
+                reason
+            };
+            self.trip_tx_safety(r);
+            return;
+        }
+        let new = drive.unwrap_or(0).saturating_sub(SAFETY_BACKOFF_STEP);
+        self.safety_backoffs += 1;
+        // Abort this transmission but leave TX enabled so the next slot retries at lower power.
+        let was_enabled = self.qso.tx_enabled;
+        self.halt_tx_now();
+        self.qso.tx_enabled = was_enabled;
+        self.tx_active_since = None;
+        self.set_radio_power(new);
+        let msg = format!(
+            "SAFETY: {reason} — drive cut to {new}% (try {}/{})",
+            self.safety_backoffs, SAFETY_BACKOFF_TRIES
+        );
+        self.log(msg.clone());
+        self.status_msg = Some(msg);
     }
 
     fn trip_tx_safety(&mut self, reason: String) {
@@ -543,6 +581,7 @@ impl App {
         self.return_to_cq = false;
         self.tx_is_courtesy_73 = false;
         self.tx_active_since = None;
+        self.safety_backoffs = 0;
         self.log(format!("SAFETY: TX stopped — {reason}"));
         self.status_msg = Some(format!("TX LOCKOUT: {reason} (press T or :safety reset to re-enable)"));
         self.tx_lockout = Some(reason);
@@ -2586,6 +2625,40 @@ mod safety_tests {
         assert!(!a.tx_in_progress);
         a.apply_command("safety reset");
         assert!(a.tx_lockout.is_none());
+    }
+
+    #[test]
+    fn overage_cuts_drive_5_percent_three_times_before_lockout() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &["--arm"]);
+        a.radio_state.tx_drive_pct = Some(50);
+        for (i, want) in [45u8, 40, 35].iter().enumerate() {
+            keyed(&mut a, 50.0, 1.2);
+            a.check_tx_safety();
+            assert!(a.tx_lockout.is_none(), "try {i}");
+            assert_eq!(a.radio_state.tx_drive_pct, Some(*want));
+            assert!(a.qso.tx_enabled && a.queue.armed, "keeps trying");
+            assert!(!a.tx_in_progress);
+            assert!(a.snapshot().safety_alert.is_none());
+        }
+        keyed(&mut a, 50.0, 1.2);
+        a.check_tx_safety();
+        assert!(a.tx_lockout.as_deref().unwrap().contains("3 drive cut"));
+        assert_eq!(a.radio_state.tx_drive_pct, Some(35));
+        assert!(a.snapshot().safety_alert.is_some());
+    }
+
+    #[test]
+    fn clean_transmission_resets_the_backoff_count() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        a.radio_state.tx_drive_pct = Some(50);
+        keyed(&mut a, 50.0, 1.2);
+        a.check_tx_safety();
+        assert_eq!(a.safety_backoffs, 1);
+        a.tx_in_progress = true;
+        a.on_tx_finished();
+        assert_eq!(a.safety_backoffs, 0);
     }
 
     #[test]
