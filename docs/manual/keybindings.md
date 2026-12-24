@@ -87,7 +87,9 @@ Visible only while callers are waiting (see [Answering machine](call-queue.md#an
 | `x` / `Delete` | Remove the highlighted caller |
 | `X` `X` | Clear all waiting callers |
 
-## Recent CQs pane
+## Recent CQs pane (Heard in hunt mode)
+
+In hunt mode (`P`) this pane is titled **Heard** and lists every station heard transmitting, not just CQs; switching between pounce and hunt clears it. The keys below are the same in both.
 
 | Key | Action |
 |-----|--------|

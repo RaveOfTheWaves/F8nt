@@ -38,11 +38,13 @@ Stations with no known SNR or grid always sort last. Sorting changes the display
 - The active target is never removed mid-attempt, and every automatic removal is written to the event log.
 - A station is removed automatically when you log a QSO with it.
 
-## Recent CQs pane
+## Recent CQs pane (Heard in hunt mode)
 
 Lists the CQs heard recently on this band and mode, newest first. The columns are call, **CQ directive** (POTA, DX, SOTA…), grid, SNR, audio frequency and age. Markers: `[Q]` already in your queue, `[B4]` already logged today.
 
-- In **hunt** mode the pane is titled **Heard** and also lists stations heard sending directed messages, not only CQs. Changing between pounce and hunt clears it so it rebuilds fresh.
+- **Heard roster (hunt mode)**: the pane is titled `Heard (n)` and lists every station decoded *transmitting* on this band and mode: CQs, and the sender of any directed message (grid, report, R-report, RR73, 73). The addressee of a message is not added, because we did not hear it transmit. A station first heard on a CQ keeps its directive (POTA, DX…); later messages only refresh its SNR, audio frequency, slot parity and age. Hunt uses this slot parity and frequency to call stations that never sent a CQ.
+- **Clears on mode switch**: changing between pounce and hunt (`P`, `:hunt`, `:pounce`, `:queue-mode`) empties the roster so it rebuilds fresh from the next decodes. Repeating the current mode does nothing. Starting a session already in hunt mode begins empty anyway.
+- Retention (`[` / `]`), `h` (hide logged today), `Right`/`Left`, `+` and `Enter` work the same on the Heard roster. Note that `Enter` calls a station even if it is busy in another QSO.
 - `Right` adds the highlighted CQ to the queue; `Left` removes it. `a` opens the manual add dialog.
 - `Enter` calls the highlighted station immediately.
 - `h` hides stations already logged today. "Today" is the UTC day and resets at 00:00 UTC.
