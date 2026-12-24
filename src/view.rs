@@ -39,6 +39,8 @@ pub struct LoggedBanner {
 pub enum Pane {
     BandActivity,
     Queue,
+    /// Answering machine: stations that called us while we were busy.
+    Answering,
     RecentCqs,
     TxMessages,
 }
@@ -47,7 +49,8 @@ impl Pane {
     pub fn next(self) -> Self {
         match self {
             Pane::BandActivity => Pane::Queue,
-            Pane::Queue => Pane::RecentCqs,
+            Pane::Queue => Pane::Answering,
+            Pane::Answering => Pane::RecentCqs,
             Pane::RecentCqs => Pane::TxMessages,
             Pane::TxMessages => Pane::BandActivity,
         }
@@ -57,7 +60,8 @@ impl Pane {
         match self {
             Pane::BandActivity => Pane::TxMessages,
             Pane::Queue => Pane::BandActivity,
-            Pane::RecentCqs => Pane::Queue,
+            Pane::Answering => Pane::Queue,
+            Pane::RecentCqs => Pane::Answering,
             Pane::TxMessages => Pane::RecentCqs,
         }
     }
@@ -84,6 +88,17 @@ pub struct DecodeRow {
     pub is_even: bool,
     pub call: Option<String>,
     pub grid: Option<String>,
+}
+
+/// One caller waiting on the answering machine.
+#[derive(Debug, Clone)]
+pub struct AmRow {
+    pub call: String,
+    pub grid: String,
+    pub snr: i32,
+    pub count: u32,
+    pub age_s: u64,
+    pub kind: &'static str,
 }
 
 /// Layout choice: automatic by terminal width, or forced.
@@ -197,6 +212,9 @@ pub struct UiSnapshot {
     pub hide_logged: bool,
     /// Show the per-pane helper footers (toggle with `F`).
     pub show_helpers: bool,
+    pub answering: Vec<AmRow>,
+    pub am_sel: usize,
+    pub am_enabled: bool,
     pub view_mode: ViewMode,
     pub cq_ttl_s: u64,
     /// Distance in km per queue entry (same order as `queue_entries`).

@@ -451,3 +451,47 @@ fn band_activity_arrows_add_caller_and_target() {
     assert_eq!(calls(&app), vec!["K1XYZ", "N2CQ", "W5ABC"]);
     app.shutdown();
 }
+
+#[test]
+fn answering_machine_parks_callers_and_beats_the_queue() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use f8nt::view::Pane;
+
+    let dir = TempDir::new().unwrap();
+    let mut app = make_app(&dir, &["--arm"]);
+    // A queued station is waiting to be called.
+    app.process_batch(batch(&[("CQ Q1QQQ FN10", -9, 900.0)], true));
+    app.apply_command("add Q1QQQ");
+
+    // We are mid-QSO with K1ABC when W2NEW calls us: W2NEW is parked, not dropped.
+    app.process_batch(batch(&[("N0CALL K1ABC -05", -5, 1200.0)], true));
+    assert_eq!(app.qso.dx_call, "K1ABC");
+    app.process_batch(batch(&[("N0CALL W2NEW FN20", -12, 1500.0)], false));
+    assert_eq!(app.qso.dx_call, "K1ABC", "current QSO must not be hijacked");
+    assert_eq!(app.am.len(), 1);
+    assert_eq!(app.snapshot().answering[0].call, "W2NEW");
+    // Repeated calls just bump the count; a closing message never parks.
+    app.process_batch(batch(&[("N0CALL W2NEW FN20", -12, 1500.0), ("N0CALL Z9ZZZ 73", -9, 800.0)], false));
+    assert_eq!(app.am.len(), 1);
+    assert_eq!(app.am.entries[0].count, 2);
+
+    // K1ABC finishes: the answering machine is answered before the call queue.
+    app.process_batch(batch(&[("N0CALL K1ABC 73", -5, 1200.0)], true));
+    assert_eq!(app.qso.dx_call, "W2NEW");
+    assert!(app.am.is_empty());
+    assert_eq!(
+        app.queue.active_call.as_deref(),
+        Some("W2NEW"),
+        "the caller, not the queued Q1QQQ, is the active target"
+    );
+
+    // Pane plumbing: Tab skips the hidden pane; commands work.
+    app.apply_command("am off");
+    app.process_batch(batch(&[("N0CALL W3LATE FN30", -9, 1300.0)], false));
+    assert!(app.am.is_empty(), "disabled machine parks nobody");
+    app.apply_command("am on");
+    app.focused = Pane::Queue;
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.focused, Pane::RecentCqs);
+    app.shutdown();
+}

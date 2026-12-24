@@ -631,7 +631,17 @@ fn render_slim(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
 
     render_top_bar(frame, root[0], snap, true);
     render_waterfall_strip(frame, root[1], snap);
-    render_tx_panel(frame, root[2], snap, true);
+    // Active QSO block; the answering machine sits to its right while callers wait.
+    if am_panel_height(snap) > 0 {
+        let top = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Min(34), Constraint::Percentage(40)])
+            .split(root[2]);
+        render_tx_panel(frame, top[0], snap, true);
+        render_answering_panel(frame, top[1], snap);
+    } else {
+        render_tx_panel(frame, root[2], snap, true);
+    }
     // Lower area: Band Activity on the left, Call Queue over Recent CQs on the right.
     let cols = Layout::default()
         .direction(Direction::Horizontal)
@@ -693,12 +703,18 @@ fn render_main_area(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     };
     let right_stack = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([tx_h, Constraint::Percentage(32), Constraint::Min(4)])
+        .constraints([
+            tx_h,
+            Constraint::Percentage(32),
+            Constraint::Length(am_panel_height(snap)),
+            Constraint::Min(4),
+        ])
         .split(cols[1]);
 
     render_tx_panel(frame, right_stack[0], snap, false);
     render_queue_panel(frame, right_stack[1], snap);
-    render_recent_cqs_panel(frame, right_stack[2], snap, false);
+    render_answering_panel(frame, right_stack[2], snap);
+    render_recent_cqs_panel(frame, right_stack[3], snap, false);
 }
 
 fn pane_block(title: String, focused: bool) -> Block<'static> {
@@ -1049,6 +1065,79 @@ fn render_tx_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool)
             Paragraph::new(helper).style(Style::default().fg(Color::Gray)),
             chunks[2],
         );
+    }
+}
+
+/// Height of the answering-machine panel: hidden (0) when nobody is waiting.
+fn am_panel_height(snap: &UiSnapshot) -> u16 {
+    if !snap.am_enabled || snap.answering.is_empty() {
+        return 0;
+    }
+    let rows = snap.answering.len().min(4) as u16;
+    2 + rows + u16::from(snap.show_helpers)
+}
+
+/// Callers that rang us while we were busy; answered before the call queue.
+fn render_answering_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
+    if area.height < 3 || snap.answering.is_empty() {
+        return;
+    }
+    let focused = snap.focused == Pane::Answering;
+    let block = pane_block(format!(" \u{260e} Answering Machine ({}) ", snap.answering.len()), focused)
+        .border_style(Style::default().fg(if focused { Color::Cyan } else { Color::Magenta }));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let helper = snap.show_helpers && inner.height >= 2;
+    let list_area = Rect { height: inner.height - u16::from(helper), ..inner };
+    let narrow = inner.width < 30;
+    let items: Vec<ListItem> = snap
+        .answering
+        .iter()
+        .map(|r| {
+            if narrow {
+                // Compact row for the slim view: call, SNR, count, age.
+                return ListItem::new(Line::from(vec![
+                    Span::styled(format!("{:<8}", r.call), Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD)),
+                    Span::styled(format!("{:+3}", r.snr), Style::default().fg(Color::White)),
+                    Span::styled(format!(" x{}", r.count), Style::default().fg(Color::Gray)),
+                    Span::styled(format!(" {}", format_age(r.age_s)), Style::default().fg(Color::Gray)),
+                ]));
+            }
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("{:<9}", r.call), Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" {:<5}", r.kind), Style::default().fg(Color::Yellow)),
+                Span::styled(format!(" {:+3}dB", r.snr), Style::default().fg(Color::White)),
+                Span::styled(format!(" x{}", r.count), Style::default().fg(Color::Gray)),
+                Span::styled(format!(" {}", format_age(r.age_s)), Style::default().fg(Color::Gray)),
+            ]))
+        })
+        .collect();
+    let list = List::new(items).highlight_style(
+        Style::default()
+            .bg(if focused { Color::DarkGray } else { Color::Black })
+            .add_modifier(Modifier::REVERSED),
+    );
+    let mut state = ListState::default();
+    state.select(Some(snap.am_sel.min(snap.answering.len() - 1)));
+    frame.render_stateful_widget(list, list_area, &mut state);
+    if helper {
+        let h = Rect { y: inner.y + inner.height - 1, height: 1, ..inner };
+        let line = if narrow {
+            Line::from(vec![
+                Span::styled("Enter:Ans", Style::default().fg(Color::Yellow)),
+                Span::raw(" "),
+                Span::styled("x:Del", Style::default().fg(Color::Gray)),
+            ])
+        } else {
+            Line::from(vec![
+            Span::styled("Enter:Answer now", Style::default().fg(Color::Yellow)),
+            Span::raw("  "),
+            Span::styled("x:Remove", Style::default().fg(Color::Gray)),
+            Span::raw("  "),
+            Span::styled("X X:Clear", Style::default().fg(Color::Red)),
+            ])
+        };
+        frame.render_widget(Paragraph::new(line), h);
     }
 }
 
@@ -1699,6 +1788,9 @@ mod tests {
             queue_expire_s: 1800,
             hide_logged: false,
             show_helpers: true,
+            answering: vec![],
+            am_sel: 0,
+            am_enabled: true,
             view_mode: crate::view::ViewMode::Auto,
             cq_ttl_s: 600,
             queue_dist_km: vec![Some(1234.0)],
@@ -1892,6 +1984,37 @@ mod tests {
         // Short phone screens still keep the QSO block and footer.
         let s = draw(58, 26);
         assert!(s.contains("Tx1") && s.contains(":Help"));
+    }
+
+    #[test]
+    fn answering_machine_panel_shows_only_when_callers_wait() {
+        use crate::view::AmRow;
+        for (w, h) in [(120u16, 40u16), (58, 55)] {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let mut snap = sample_snapshot(ModalState::None);
+            terminal.draw(|f| render(f, &snap)).unwrap();
+            assert!(!buffer_text(&terminal).contains("Answering Machine"), "{w}x{h}: hidden when empty");
+            snap.answering = vec![AmRow {
+                call: "N7CALL".into(),
+                grid: "CN87".into(),
+                snr: -11,
+                count: 3,
+                age_s: 42,
+                kind: "Grid",
+            }];
+            terminal.draw(|f| render(f, &snap)).unwrap();
+            let t = buffer_text(&terminal);
+            assert!(t.contains("Answering Machine (1)") || t.contains("Answering Machine"), "{w}x{h}: panel missing");
+            if w < 80 {
+                // Slim: sits to the right of the Active QSO block, on the same rows.
+                let line = t.lines().find(|l| l.contains("Answering Machine")).unwrap();
+                assert!(line.contains("Active QSO"), "slim: answering machine shares the Active QSO row");
+                let col = |l: &str, n: &str| l[..l.find(n).unwrap()].chars().count();
+                assert!(col(line, "Active QSO") < col(line, "Answering Machine"));
+            }
+            assert!(t.contains("N7CALL") && t.contains("x3"), "{w}x{h}: entry missing");
+            assert!(t.contains("FT8 Call Queue") && t.contains("Recent CQs"), "{w}x{h}: other panes kept");
+        }
     }
 
     #[test]

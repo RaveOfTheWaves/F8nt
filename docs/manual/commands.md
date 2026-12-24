@@ -7,6 +7,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:add <CALL> [--band B] [--mode M] [note]` | Add a callsign to a queue (defaults to `ANY/ANY` if omitted) |
 | `:del <CALL>` (aliases `rm`, `remove`) | Remove a callsign from the queue |
 | `:up <CALL>` / `:down <CALL>` | Move a queued callsign up or down in priority |
+| `:am [on\|off\|clear]` (aliases `:answering`, `:answering-machine`) | Answering machine: status, on, off, or clear |
 | `:view [auto\|slim\|full]` (alias `:layout`) | Choose the layout; with no argument, cycle. `slim` forces the phone layout at any width (`:save` to persist) |
 | `:clear-activity` | Clear the Band Activity list |
 | `:clear [BAND/MODE]` | Clear one `BAND/MODE` queue, or all queues if omitted |

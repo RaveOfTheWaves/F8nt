@@ -1,6 +1,6 @@
 # Keybindings
 
-Press `?` inside the TUI at any time to open the in-app help overlay. Keys depend on which pane has focus (`Tab` / `Shift-Tab` cycle **Band Activity → FT8 Call Queue → Recent CQs → Active QSO & TX**).
+Press `?` inside the TUI at any time to open the in-app help overlay. Keys depend on which pane has focus (`Tab` / `Shift-Tab` cycle **Band Activity → FT8 Call Queue → Answering Machine (when callers wait) → Recent CQs → Active QSO & TX**).
 
 ## Global
 
@@ -53,6 +53,16 @@ Press `?` inside the TUI at any time to open the in-app help overlay. Keys depen
 | `Enter` | Reply to the highlighted station (or log/continue if the message is addressed to you) |
 
 Stations already in the queue, and your own callsign, are never added twice.
+
+## Answering Machine pane
+
+Visible only while callers are waiting (see [Answering machine](call-queue.md#answering-machine)).
+
+| Key | Action |
+|-----|--------|
+| `Enter` | Answer the highlighted caller now |
+| `x` / `Delete` | Remove the highlighted caller |
+| `X` `X` | Clear all waiting callers |
 
 ## Recent CQs pane
 

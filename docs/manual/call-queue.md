@@ -56,3 +56,19 @@ Lists the CQs heard recently on this band and mode, newest first. The columns ar
 Queues, levers, worked-before history, and each entry's last SNR, grid and last-heard time are saved to the queue state file (`--state-file`) and restored on start.
 
 [← Manual index](README.md)
+
+## Answering machine
+
+Stations that call **you** (a grid, report or R-report addressed to your callsign) while you are busy, or while TX is locked out, are no longer ignored. They are parked on the **answering machine**, which has priority over the call queue:
+
+- When the sequencer is free it answers the waiting caller **before** it picks anything from the queue. The caller heard most recently goes first, then the one who has called most often. The QSO resumes at the right step for their message.
+- The pane appears (magenta, `☎ Answering Machine`) only while someone is waiting: between the Call Queue and Recent CQs in the full layout, and to the right of the Active QSO block in the slim phone layout (with compact rows). Each row shows the call, what they sent, SNR, how many times they called (`x3`) and how long ago.
+- A caller who stays silent for 5 minutes is dropped. Closing messages (`RR73`, `RRR`, `73`) never go on the machine, and stations you have already worked today on this band are skipped. At most 12 callers are kept.
+- A current QSO is never interrupted automatically. To jump the line yourself, focus the pane (`Tab`) and press `Enter`.
+
+| Key / command | Action |
+|---|---|
+| `Enter` (in the pane) | Answer the highlighted caller now, replacing the current QSO |
+| `x` / `Delete` | Remove the highlighted caller |
+| `X` `X` | Clear the machine |
+| `:am [on\|off\|clear]` | Show status, switch it on or off (off clears it; not saved), or clear it |

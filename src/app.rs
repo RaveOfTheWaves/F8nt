@@ -117,6 +117,9 @@ pub struct App {
     /// True after the first `X` press; a second consecutive `X` clears the queue.
     clear_armed: bool,
     show_helpers: bool,
+    pub am: crate::answering::AnsweringMachine,
+    am_sel: usize,
+    am_clear_armed: bool,
     view_mode: crate::view::ViewMode,
     event_file: Option<EventFile>,
     /// Clear-TX-frequency recommendation, re-analyzed once per slot (not every frame).
@@ -206,6 +209,9 @@ impl App {
             log_total: 0,
             clear_armed: false,
             show_helpers: !cfg.hide_helpers,
+            am: crate::answering::AnsweringMachine::new(),
+            am_sel: 0,
+            am_clear_armed: false,
             view_mode: crate::view::ViewMode::parse(&cfg.view).unwrap_or_default(),
             event_file: if cfg.no_event_log {
                 None
@@ -339,6 +345,14 @@ impl App {
                 self.try_queue_pick();
             }
         }
+
+        for call in self.am.prune(Instant::now()) {
+            self.log(format!("AM: {call} gave up (no answer for 5 min)"));
+        }
+        if self.focused == Pane::Answering && self.am.is_empty() {
+            self.focused = Pane::Queue;
+        }
+        self.try_answering_machine();
 
         for msg in self.queue.prune_entries(crate::pskreporter::unix_now() as u64) {
             self.log(format!("QUEUE: {msg}"));
@@ -530,8 +544,55 @@ impl App {
         self.tx_in_progress = false;
     }
 
+    /// Start (or resume) a QSO with a caller from the answering machine.
+    fn answer_caller(&mut self, e: crate::answering::AmEntry) {
+        let (dial, mode) = (self.radio_state.dial_freq_hz, self.mode);
+        let rec = self
+            .qso
+            .on_directed_to_me(&e.call, &e.payload, e.snr, e.freq_hz, e.is_even, dial, mode);
+        if self.qso.dx_call.eq_ignore_ascii_case(&e.call) {
+            self.queue.on_directed_to_me(&e.call, Instant::now());
+        }
+        let msg = format!(
+            "AM: answering {} ({}, called {}x) -> {}",
+            e.call,
+            e.kind(),
+            e.count,
+            self.qso.current_tx_message()
+        );
+        self.log(msg.clone());
+        self.status_msg = Some(msg);
+        if let Some(rec) = rec {
+            self.record_logged_qso(rec);
+        }
+    }
+
+    /// Answer the best waiting caller if we are free. Takes priority over the call queue.
+    fn try_answering_machine(&mut self) -> bool {
+        if self.am.is_empty()
+            || self.am.disabled
+            || self.tx_lockout.is_some()
+            || !self.qso.auto_seq
+            || self.is_busy()
+        {
+            return false;
+        }
+        while let Some(e) = self.am.take_best() {
+            if self.queue.was_worked_today(&e.call, self.cur_band()) {
+                self.log_file(&format!("AM: dropping {} (already worked today)", e.call));
+                continue;
+            }
+            self.answer_caller(e);
+            return true;
+        }
+        false
+    }
+
     fn try_queue_pick(&mut self) {
         if self.tx_lockout.is_some() {
+            return;
+        }
+        if self.try_answering_machine() {
             return;
         }
         let busy = self.is_busy();
@@ -686,6 +747,26 @@ impl App {
         batch: &DecodeBatch,
         now: Instant,
     ) {
+        // Answering machine: park callers we cannot take right now.
+        if crate::answering::AnsweringMachine::is_call(payload) && !self.am.disabled {
+            let is_cur = self.qso.dx_call.eq_ignore_ascii_case(from);
+            let qso_busy = !self.qso.dx_call.is_empty()
+                && !matches!(
+                    self.qso.stage,
+                    QsoStage::CallingCq | QsoStage::Idle | QsoStage::Completed
+                );
+            if !is_cur
+                && (qso_busy || self.is_busy() || self.tx_lockout.is_some())
+                && !self.queue.was_worked_today(from, self.cur_band())
+            {
+                let is_new = self.am.observe(from, payload, snr, freq, batch.is_even, now);
+                self.log_file(&format!("AM: {from} {snr:+} dB {payload:?} (busy with {})", self.qso.dx_call));
+                if is_new {
+                    self.log(format!("AM: {from} is calling us — on the answering machine ({})", self.am.len()));
+                }
+                return;
+            }
+        }
         let before = format!(
             "stage={:?} dx={} rcvd={:?}",
             self.qso.stage, self.qso.dx_call, self.qso.rst_rcvd
@@ -907,6 +988,7 @@ impl App {
         match self.focused {
             Pane::BandActivity => self.decodes.len(),
             Pane::Queue => self.queue.flat_entries().len(),
+            Pane::Answering => self.am.len(),
             Pane::RecentCqs => self.queue.sorted_recent_cqs(Instant::now()).len(),
             Pane::TxMessages => 6,
         }
@@ -918,6 +1000,7 @@ impl App {
         self.queue_sel = self.queue_sel.min(max(self.queue.flat_entries().len()));
         self.cq_sel = self.cq_sel.min(max(self.queue.sorted_recent_cqs(Instant::now()).len()));
         self.tx_sel = self.tx_sel.min(5);
+        self.am_sel = self.am_sel.min(self.am.len().saturating_sub(1));
     }
 
     fn move_selection(&mut self, delta: isize) {
@@ -928,6 +1011,7 @@ impl App {
         let sel = match self.focused {
             Pane::BandActivity => &mut self.decode_sel,
             Pane::Queue => &mut self.queue_sel,
+            Pane::Answering => &mut self.am_sel,
             Pane::RecentCqs => &mut self.cq_sel,
             Pane::TxMessages => &mut self.tx_sel,
         };
@@ -944,6 +1028,7 @@ impl App {
         match self.focused {
             Pane::BandActivity => self.decode_sel = idx,
             Pane::Queue => self.queue_sel = idx,
+            Pane::Answering => self.am_sel = idx,
             Pane::RecentCqs => self.cq_sel = idx,
             Pane::TxMessages => self.tx_sel = idx,
         }
@@ -980,6 +1065,7 @@ impl App {
         }
         if !matches!(key.code, KeyCode::Char('X')) {
             self.clear_armed = false;
+            self.am_clear_armed = false;
         }
         match self.modal.clone() {
             ModalState::Help => {
@@ -1072,8 +1158,18 @@ impl App {
         }
         match key.code {
             KeyCode::Char('c') if ctrl => self.quit(),
-            KeyCode::Tab => self.focused = self.focused.next(),
-            KeyCode::BackTab => self.focused = self.focused.prev(),
+            KeyCode::Tab => {
+                self.focused = self.focused.next();
+                if self.focused == Pane::Answering && self.am.is_empty() {
+                    self.focused = self.focused.next();
+                }
+            }
+            KeyCode::BackTab => {
+                self.focused = self.focused.prev();
+                if self.focused == Pane::Answering && self.am.is_empty() {
+                    self.focused = self.focused.prev();
+                }
+            }
             KeyCode::Down => self.move_selection(1),
             KeyCode::Up => self.move_selection(-1),
             KeyCode::Right => self.arrow_add(true),
@@ -1127,6 +1223,7 @@ impl App {
             'g' => self.jump_selection(false),
             'G' => self.jump_selection(true),
             'X' if self.focused == Pane::BandActivity => self.clear_activity_confirm(),
+            'X' if self.focused == Pane::Answering => self.clear_am_confirm(),
             'X' if self.focused == Pane::Queue => self.clear_queue_confirm(),
             'm' if self.focused == Pane::Queue => {
                 let n = self.queue.cycle_max_calls();
@@ -1138,7 +1235,7 @@ impl App {
             }
             '[' | 'K' => self.move_selected_entry(-1),
             ']' | 'J' => self.move_selected_entry(1),
-            'x' if self.focused == Pane::Queue => self.remove_selected(),
+            'x' if matches!(self.focused, Pane::Queue | Pane::Answering) => self.remove_selected(),
             'a' => self.open_add_modal(),
             'A' => {
                 self.queue.armed = !self.queue.armed;
@@ -1231,6 +1328,20 @@ impl App {
         let msg = format!("Queue sort: {}", sort.label());
         self.log(msg.clone());
         self.status_msg = Some(msg);
+    }
+
+    /// First press arms, second consecutive press clears the answering machine.
+    fn clear_am_confirm(&mut self) {
+        if self.am_clear_armed {
+            self.am_clear_armed = false;
+            let n = self.am.clear();
+            self.am_sel = 0;
+            self.log(format!("AM: cleared {n} caller(s)"));
+            self.status_msg = Some(format!("answering machine cleared ({n})"));
+        } else {
+            self.am_clear_armed = true;
+            self.status_msg = Some("Press X again to clear the answering machine (any other key cancels)".into());
+        }
     }
 
     /// First press arms, second consecutive press clears the whole queue.
@@ -1396,6 +1507,15 @@ impl App {
     }
 
     fn remove_selected(&mut self) {
+        if self.focused == Pane::Answering {
+            if let Some(call) = self.am.entries.get(self.am_sel).map(|e| e.call.clone()) {
+                self.am.remove(&call);
+                self.log(format!("AM: removed {call}"));
+                self.status_msg = Some(format!("removed {call} from the answering machine"));
+                self.am_sel = self.am_sel.min(self.am.len().saturating_sub(1));
+            }
+            return;
+        }
         if self.focused != Pane::Queue {
             return;
         }
@@ -1553,6 +1673,22 @@ impl App {
                     self.call_station(&cq.call, cq.grid.as_deref(), cq.snr, cq.df, cq.is_even);
                 }
             }
+            Pane::Answering => {
+                // Answer the highlighted caller right now, preempting whatever is in progress.
+                if self.tx_lockout.is_some() {
+                    self.status_msg = Some("TX is locked out (press T to clear)".into());
+                    return;
+                }
+                let Some(call) = self.am.entries.get(self.am_sel).map(|e| e.call.clone()) else { return };
+                if let Some(e) = self.am.take(&call) {
+                    self.halt_tx_now();
+                    self.queue.clear_active();
+                    self.qso.clear_dx();
+                    self.awaiting_final = None;
+                    self.answer_caller(e);
+                }
+                self.am_sel = self.am_sel.min(self.am.len().saturating_sub(1));
+            }
             Pane::Queue => {
                 let Some((_, call)) = self.selected_queue_call() else { return };
                 match self.queue.recent_cqs.get(&call).cloned() {
@@ -1647,6 +1783,24 @@ impl App {
                     self.view_mode = self.view_mode.next();
                     format!("view: {}", self.view_mode.label())
                 }
+            },
+            "am" | "answering" | "answering-machine" => match args.first().copied() {
+                Some("off") => {
+                    self.am.disabled = true;
+                    let n = self.am.clear();
+                    format!("answering machine OFF (cleared {n})")
+                }
+                Some("on") => {
+                    self.am.disabled = false;
+                    "answering machine ON".into()
+                }
+                Some("clear") => format!("answering machine cleared ({})", self.am.clear()),
+                None => format!(
+                    "answering machine {}: {} waiting",
+                    if self.am.disabled { "OFF" } else { "ON" },
+                    self.am.len()
+                ),
+                _ => "usage: am [on|off|clear]".into(),
             },
             "clear-activity" | "clear-decodes" => {
                 let n = self.decodes.len();
@@ -2017,6 +2171,23 @@ impl App {
             queue_expire_s: self.queue.expire_s,
             hide_logged: self.queue.hide_logged,
             show_helpers: self.show_helpers,
+            answering: {
+                let now = Instant::now();
+                self.am
+                    .entries
+                    .iter()
+                    .map(|e| crate::view::AmRow {
+                        call: e.call.clone(),
+                        grid: e.grid.clone().unwrap_or_default(),
+                        snr: e.snr,
+                        count: e.count,
+                        age_s: now.saturating_duration_since(e.last_heard).as_secs(),
+                        kind: e.kind(),
+                    })
+                    .collect()
+            },
+            am_sel: self.am_sel,
+            am_enabled: !self.am.disabled,
             view_mode: self.view_mode,
             cq_ttl_s: self.queue.cq_ttl_s,
             queue_dist_km: self
