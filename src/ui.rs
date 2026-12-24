@@ -1198,6 +1198,9 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             title.push_str(&format!(" | Active: {}", active));
         }
     }
+    if snap.queue_random {
+        title.push_str(" | RANDOM");
+    }
     if !snap.levers.is_empty() {
         let levers_str: Vec<String> = snap
             .levers
@@ -1238,6 +1241,11 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             ),
             Span::raw("  "),
             Span::styled("x:Remove selected", Style::default().fg(Color::Red)),
+            Span::raw("  "),
+            Span::styled(
+                format!("o:{}", if snap.queue_random { "Rand" } else { "Top" }),
+                Style::default().fg(if snap.queue_random { Color::Yellow } else { Color::Gray }),
+            ),
         ]);
         frame.render_widget(Paragraph::new(rules), rules_area);
     }
@@ -1817,6 +1825,7 @@ mod tests {
             session_qsos: 4,
             log_total: 128,
             queue_sort: crate::queue::QueueSort::Manual,
+            queue_random: false,
             queue_max_calls: 3,
             queue_expire_s: 1800,
             hide_logged: false,

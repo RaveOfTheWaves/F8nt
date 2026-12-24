@@ -230,6 +230,9 @@ pub struct CallQueue {
     /// Hunt mode: keep calling queued stations we have heard CQ (even if not fresh)
     /// instead of waiting for a new CQ trigger (pounce mode).
     pub hunt: bool,
+    /// Pick a random eligible queued station instead of the top one.
+    pub random_pick: bool,
+    rng: u64,
     pub tx_turn_limit: u32,
     pub silence_timeout_s: u64,
     pub cq_ttl_s: u64,
@@ -270,6 +273,12 @@ impl CallQueue {
             call_b4,
             armed,
             hunt: false,
+            random_pick: false,
+            rng: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0x9E37_79B9_7F4A_7C15)
+                | 1,
             tx_turn_limit,
             silence_timeout_s,
             cq_ttl_s,
@@ -745,13 +754,47 @@ impl CallQueue {
         }
     }
 
+    /// Calling priority of the queue for the current band/mode: exactly the order the
+    /// Call Queue pane shows (top first), so the active sort is also the calling order.
+    pub fn priority_order(&self, cur_band: &str, cur_mode: &str) -> Vec<(String, QueueKey)> {
+        let mut seen = HashSet::new();
+        self.flat_entries()
+            .into_iter()
+            .filter(|(k, _)| k.matches(cur_band, cur_mode))
+            .filter(|(_, e)| seen.insert(e.call.clone()))
+            .map(|(k, e)| (e.call, k))
+            .collect()
+    }
+
+    fn next_rand(&mut self) -> u64 {
+        // xorshift64
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        x
+    }
+
     /// Score a candidate CQ against matching queues & levers.
-    /// Lever score = 1_000_000 + weight; Queue score = 100_000 - index.
+    /// Lever score = 1_000_000 + weight; Queue score = 100_000 - position in the displayed
+    /// (sorted) queue, so the top entry is called first.
     pub fn score_cq(
         &self,
         cq: &RecentCq,
         cur_band: &str,
         cur_mode: &str,
+    ) -> Option<(i64, String, Option<QueueKey>)> {
+        let order = self.priority_order(cur_band, cur_mode);
+        self.score_cq_ranked(cq, cur_band, cur_mode, &order)
+    }
+
+    fn score_cq_ranked(
+        &self,
+        cq: &RecentCq,
+        cur_band: &str,
+        cur_mode: &str,
+        order: &[(String, QueueKey)],
     ) -> Option<(i64, String, Option<QueueKey>)> {
         // Watch filters
         if !self.watch_bands.is_empty() && !self.watch_bands.contains(cur_band) {
@@ -785,20 +828,16 @@ impl CallQueue {
             }
         }
 
-        // 2. Check per-band/mode queues (exact + wildcard)
-        for (k, list) in &self.queues {
-            if !k.matches(cur_band, cur_mode) {
-                continue;
-            }
-            if let Some(idx) = list.iter().position(|e| e.call == cq.call) {
-                let score = 100_000i64 - idx as i64;
-                if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
-                    best = Some((
-                        score,
-                        format!("queue #{} on {}", idx + 1, k.label()),
-                        Some(k.clone()),
-                    ));
-                }
+        // 2. Queue position: the order shown in the Call Queue pane (top = first).
+        if let Some(idx) = order.iter().position(|(c, _)| *c == cq.call) {
+            let score = 100_000i64 - idx as i64;
+            if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
+                let k = &order[idx].1;
+                best = Some((
+                    score,
+                    format!("queue #{} ({} order, {})", idx + 1, self.sort.label(), k.label()),
+                    Some(k.clone()),
+                ));
             }
         }
 
@@ -822,22 +861,30 @@ impl CallQueue {
         let m = canon_mode(cur_mode);
         let fresh = Duration::from_secs(PRIORITY_FRESH_S);
 
-        let mut best: Option<(i64, RecentCq, String, Option<QueueKey>)> = None;
+        let order = self.priority_order(&b, &m);
+        let mut cands: Vec<(i64, RecentCq, String, Option<QueueKey>)> = Vec::new();
         for cq in self.recent_cqs.values() {
             let stale = now.saturating_duration_since(cq.last_seen) > fresh;
-            if let Some((score, reason, key)) = self.score_cq(cq, &b, &m) {
+            if let Some((score, reason, key)) = self.score_cq_ranked(cq, &b, &m, &order) {
                 // Pounce: only fresh CQs. Hunt: stale queued stations are also fair game.
                 if stale && !(self.hunt && key.is_some()) {
                     continue;
                 }
                 let reason = if stale { format!("hunt: {reason}") } else { reason };
-                if best.as_ref().map(|x| score > x.0).unwrap_or(true) {
-                    best = Some((score, cq.clone(), reason, key));
-                }
+                cands.push((score, cq.clone(), reason, key));
             }
         }
-
-        let (_, cq, reason, key) = best?;
+        // Priority levers always outrank the queue. Within the queue the top entry wins,
+        // unless random picking is on, which chooses any eligible queued station.
+        let best_lever = cands.iter().filter(|c| c.0 >= 1_000_000).map(|c| c.0).max();
+        let chosen = if best_lever.is_none() && self.random_pick && !cands.is_empty() {
+            let i = (self.next_rand() % cands.len() as u64) as usize;
+            let (s, c, r, k) = cands.swap_remove(i);
+            Some((s, c, format!("random: {r}"), k))
+        } else {
+            cands.into_iter().max_by_key(|c| c.0)
+        };
+        let (_, cq, reason, key) = chosen?;
         // Increment attempt count if from queue
         if let Some(ref k) = key {
             if let Some(list) = self.queues.get_mut(k) {
@@ -1078,6 +1125,94 @@ mod tests {
                 assert!(reason.starts_with("hunt:"));
             }
             _ => panic!("expected ReplyToCq"),
+        }
+    }
+
+    fn heard_cq(q: &mut CallQueue, call: &str, grid: &str, now: Instant) {
+        q.observe(call, -10, Some(grid));
+        q.on_decode_cq(
+            call,
+            Some(grid.into()),
+            None,
+            format!("CQ {call} {grid}"),
+            -10,
+            0.1,
+            1200.0,
+            "20M",
+            "FT8",
+            true,
+            now,
+        );
+    }
+
+    #[test]
+    fn calling_order_follows_the_displayed_sort_top_down() {
+        let mut q = CallQueue::new(3, 90, 600, true, true);
+        q.my_grid = "FN42".into();
+        q.add("FAR1", "", QueueKey::new("20m", "ft8"));
+        q.add("NEAR1", "", QueueKey::any());
+        q.add("MID1", "", QueueKey::any());
+        let now = Instant::now();
+        heard_cq(&mut q, "FAR1", "PM95", now); // Japan
+        heard_cq(&mut q, "NEAR1", "FN43", now);
+        heard_cq(&mut q, "MID1", "EM73", now); // Georgia
+
+        let pick = |q: &mut CallQueue| {
+            q.clear_active();
+            match q.try_pick_next("20M", "FT8", false, Instant::now()).unwrap() {
+                QueueAction::ReplyToCq { cq, .. } => cq.call,
+                _ => panic!("expected ReplyToCq"),
+            }
+        };
+        // Whatever the pane shows first is what gets called first.
+        for sort in [QueueSort::Near, QueueSort::Far, QueueSort::Manual, QueueSort::CalledLow] {
+            q.sort = sort;
+            let top = q.priority_order("20M", "FT8")[0].0.clone();
+            let shown = q.flat_entries()[0].1.call.clone();
+            assert_eq!(top, shown, "{sort:?}: priority order is the displayed order");
+            assert_eq!(pick(&mut q), shown, "{sort:?}: top entry is called first");
+        }
+        q.sort = QueueSort::Near;
+        assert_eq!(pick(&mut q), "NEAR1");
+        q.sort = QueueSort::Far;
+        assert_eq!(pick(&mut q), "FAR1");
+    }
+
+    #[test]
+    fn random_pick_varies_but_levers_still_win() {
+        let mut q = CallQueue::new(3, 90, 600, true, true);
+        for c in ["AA1AA", "BB2BB", "CC3CC", "DD4DD"] {
+            q.add(c, "", QueueKey::any());
+        }
+        let now = Instant::now();
+        for (c, g) in [("AA1AA", "FN42"), ("BB2BB", "FN43"), ("CC3CC", "FN44"), ("DD4DD", "FN45")] {
+            heard_cq(&mut q, c, g, now);
+        }
+        q.random_pick = true;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..60 {
+            q.clear_active();
+            if let Some(QueueAction::ReplyToCq { cq, reason, .. }) =
+                q.try_pick_next("20M", "FT8", false, Instant::now())
+            {
+                assert!(reason.starts_with("random:"));
+                seen.insert(cq.call);
+            }
+        }
+        assert!(seen.len() > 1, "random pick should not always choose the same station: {seen:?}");
+
+        // A lever match outranks random queue picks.
+        q.set_lever("DX", 10);
+        q.on_decode_cq(
+            "JA1XYZ", Some("PM95".into()), Some("DX".into()), "CQ DX JA1XYZ PM95".into(),
+            -12, 0.2, 1500.0, "20M", "FT8", true, Instant::now(),
+        );
+        for _ in 0..10 {
+            q.clear_active();
+            match q.try_pick_next("20M", "FT8", false, Instant::now()).unwrap() {
+                QueueAction::ReplyToCq { cq, .. } => assert_eq!(cq.call, "JA1XYZ"),
+                _ => panic!(),
+            }
         }
     }
 

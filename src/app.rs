@@ -160,6 +160,7 @@ impl App {
         queue.max_calls = cfg.queue_max_calls;
         queue.expire_s = cfg.queue_expire;
         queue.hunt = cfg.queue_mode.eq_ignore_ascii_case("hunt");
+        queue.random_pick = cfg.queue_pick.eq_ignore_ascii_case("random");
         queue.set_watch_bands(cfg.bands.as_deref());
         queue.set_watch_modes(cfg.modes.as_deref());
 
@@ -1311,6 +1312,10 @@ impl App {
                 self.status_msg = Some(format!("TX {} slots", if self.qso.tx_even { "even" } else { "odd" }));
             }
             'B' => self.modal = ModalState::HeardMe { sel: 0 },
+            'o' if self.focused == Pane::Queue => {
+                self.queue.random_pick = !self.queue.random_pick;
+                self.status_msg = Some(self.queue_pick_msg());
+            }
             'W' => {
                 let r = self.toggle_am();
                 self.status_msg = Some(r);
@@ -1913,6 +1918,17 @@ impl App {
         }
     }
 
+    fn queue_pick_msg(&self) -> String {
+        if self.queue.random_pick {
+            "Queue pick: RANDOM (any eligible queued station; levers still first)".into()
+        } else {
+            format!(
+                "Queue pick: TOP-DOWN (the order shown, sort {}; levers still first)",
+                self.queue.sort.label()
+            )
+        }
+    }
+
     fn queue_mode_msg(&self) -> String {
         if self.queue.hunt {
             "Queue mode: HUNT (roster cleared; Heard lists every station, queued ones are called)".into()
@@ -2067,6 +2083,15 @@ impl App {
                     _ => return "usage: queue-mode [pounce|hunt]".into(),
                 }
                 self.queue_mode_msg()
+            }
+            "queue-pick" | "pick" => {
+                match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+                    Some("top" | "top-down" | "topdown" | "order") => self.queue.random_pick = false,
+                    Some("random" | "rand" | "shuffle") => self.queue.random_pick = true,
+                    None => self.queue.random_pick = !self.queue.random_pick,
+                    _ => return "usage: queue-pick [top|random]".into(),
+                }
+                self.queue_pick_msg()
             }
             "arm" => {
                 self.queue.armed = true;
@@ -2421,6 +2446,7 @@ impl App {
             session_qsos: self.session_qsos,
             log_total: self.log_total,
             queue_sort: self.queue.sort,
+            queue_random: self.queue.random_pick,
             queue_max_calls: self.queue.max_calls,
             queue_expire_s: self.queue.expire_s,
             hide_logged: self.queue.hide_logged,
@@ -2481,6 +2507,7 @@ impl App {
         s.no_answering_machine = self.am.disabled;
         s.heard_me = self.heard_client.is_some();
         s.view = self.view_mode.label().into();
+        s.queue_pick = if self.queue.random_pick { "random" } else { "top" }.into();
         s.queue_mode = if self.queue.hunt { "hunt" } else { "pounce" }.into();
         s.queue_max_calls = self.queue.max_calls;
         s.queue_expire = self.queue.expire_s;
