@@ -187,6 +187,10 @@ pub struct Config {
     #[arg(long)]
     pub hide_logged: bool,
 
+    /// Start with the per-pane helper footers hidden (toggle in the TUI with `F`)
+    #[arg(long)]
+    pub hide_helpers: bool,
+
     /// Optional comma-separated bands to watch for auto-reply (e.g. 20m,40m)
     #[arg(long)]
     pub bands: Option<String>,

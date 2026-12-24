@@ -578,6 +578,15 @@ impl QsoSequencer {
         None
     }
 
+    /// Log now if both reports have been exchanged (we hold theirs and have sent ours).
+    /// Used when our RR73 goes out: the QSO is complete even if they never send a 73.
+    pub fn log_if_reports_exchanged(&mut self, dial_freq_hz: u64, mode: Mode) -> Option<AdifRecord> {
+        if self.rst_rcvd.is_none() {
+            return None;
+        }
+        self.build_adif_once(dial_freq_hz, mode)
+    }
+
     fn build_adif_once(&mut self, dial_freq_hz: u64, mode: Mode) -> Option<AdifRecord> {
         if self.logged_current_dx || self.dx_call.is_empty() {
             return None;
@@ -730,6 +739,26 @@ mod tests {
             "K1ABC", &DirectedPayload::Rrr, -9, 1000.0, true, true, 14_074_000, Mode::Ft8,
         );
         assert!(rec.is_none());
+    }
+
+    #[test]
+    fn logs_when_rr73_is_sent_after_their_r_report() {
+        let mut s = QsoSequencer::new("W1AW".into(), "FN31".into(), 1500.0, 1500.0);
+        // Their R-report arrives; nothing logged yet.
+        assert!(s
+            .on_directed_to_me("K1ABC", &DirectedPayload::RReport(-9), -5, 1000.0, true, 14_074_000, Mode::Ft8)
+            .is_none());
+        // Our RR73 goes out: reports exchanged both ways, so log without waiting for a 73.
+        let rec = s.log_if_reports_exchanged(14_074_000, Mode::Ft8).expect("logs at RR73");
+        assert_eq!(rec.rst_rcvd, "-09");
+        // Their late 73 must not duplicate it.
+        assert!(s
+            .on_directed_to_me("K1ABC", &DirectedPayload::SeventyThree, -5, 1000.0, true, 14_074_000, Mode::Ft8)
+            .is_none());
+        // No report received: do not log here.
+        let mut s = QsoSequencer::new("W1AW".into(), "FN31".into(), 1500.0, 1500.0);
+        s.start_reply_to_cq("K1ABC", None, -8, 1200.0, true);
+        assert!(s.log_if_reports_exchanged(14_074_000, Mode::Ft8).is_none());
     }
 
     #[test]

@@ -157,7 +157,7 @@ impl App {
             session_qsos: 0,
             log_total: 0,
             clear_armed: false,
-            show_helpers: true,
+            show_helpers: !cfg.hide_helpers,
             last_tx_slot_index: None,
             pending_73: Vec::new(),
             tx_is_courtesy_73: false,
@@ -372,9 +372,17 @@ impl App {
             && self.qso.stage == QsoStage::Rr73Sent;
         let slot_result = self.qso.on_tx_slot_completed();
         if sent_rr73 && slot_result.is_none() && !self.qso.logged_current_dx {
-            self.awaiting_final = Some(Instant::now());
-            let dx = self.qso.dx_call.clone();
-            self.log(format!("RR73 sent to {dx} — waiting for their 73/RR73 to log"));
+            // Reports exchanged both ways and our RR73 is out: the QSO is complete.
+            // Log now rather than waiting for a 73 that many stations never send.
+            let (dial, mode) = (self.radio_state.dial_freq_hz, self.mode);
+            if let Some(rec) = self.qso.log_if_reports_exchanged(dial, mode) {
+                self.record_logged_qso(rec);
+            } else {
+                // No report from them (unusual): fall back to waiting for their closing message.
+                self.awaiting_final = Some(Instant::now());
+                let dx = self.qso.dx_call.clone();
+                self.log(format!("RR73 sent to {dx} — waiting for their 73/RR73 to log"));
+            }
         }
         if let Some(reason) = slot_result {
             self.log(format!("QSO: {reason}"));
@@ -615,13 +623,19 @@ impl App {
         );
         if self.qso.dx_call == from {
             self.queue.on_directed_to_me(from, now);
-        } else if matches!(payload, DirectedPayload::Rrr | DirectedPayload::Rr73)
-            && self.queue.was_worked_today(from, self.cur_band())
+        } else if matches!(
+            payload,
+            DirectedPayload::Rrr | DirectedPayload::Rr73 | DirectedPayload::RReport(_)
+        ) && self.queue.was_worked_today(from, self.cur_band())
         {
             // They never heard our 73 and we've moved on: owe them one more.
             let even = !batch.is_even;
             if !self.pending_73.iter().any(|(c, _)| c == from) && self.pending_73.len() < 4 {
-                self.log(format!("73 owed to {from} (repeated {})", if matches!(payload, DirectedPayload::Rrr) { "RRR" } else { "RR73" }));
+                self.log(format!("73 owed to {from} (repeated {})", match payload {
+                    DirectedPayload::Rrr => "RRR",
+                    DirectedPayload::Rr73 => "RR73",
+                    _ => "R-report",
+                }));
                 self.pending_73.push((from.to_string(), even));
             }
         }
@@ -1874,6 +1888,7 @@ impl App {
         s.silence_timeout = self.queue.silence_timeout_s;
         s.cq_ttl = self.queue.cq_ttl_s;
         s.hide_logged = self.queue.hide_logged;
+        s.hide_helpers = !self.show_helpers;
         s.queue_max_calls = self.queue.max_calls;
         s.queue_expire = self.queue.expire_s;
         s.arm = self.queue.armed;
