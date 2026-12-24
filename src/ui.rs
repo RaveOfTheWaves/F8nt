@@ -856,15 +856,8 @@ fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: 
     };
     let table = Table::new(rows, widths)
     .header(header)
-    .row_highlight_style(
-        Style::default()
-            .bg(if focused {
-                Color::DarkGray
-            } else {
-                Color::Black
-            })
-            .add_modifier(Modifier::REVERSED),
-    );
+    .row_highlight_style(outline_style(focused))
+    .highlight_symbol("\u{25b6} ");
 
     let mut state = TableState::default();
     if !snap.decodes.is_empty() {
@@ -872,6 +865,7 @@ fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: 
         state.select(Some(sel));
     }
     frame.render_stateful_widget(table, area, &mut state);
+    mark_row_end(frame, area, 1 + state.selected().unwrap_or(0).saturating_sub(state.offset()), !snap.decodes.is_empty(), focused);
     if let Some(h) = helper_area {
         let line = Line::from(vec![
             Span::styled("g/G:Top/Bot", Style::default().fg(Color::Gray)),
@@ -1033,18 +1027,12 @@ fn render_tx_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool)
         })
         .collect();
 
-    let list = List::new(items).highlight_style(
-        Style::default()
-            .bg(if focused {
-                Color::DarkGray
-            } else {
-                Color::Black
-            })
-            .add_modifier(Modifier::REVERSED),
-    );
+    let list = List::new(items).highlight_style(outline_style(focused))
+    .highlight_symbol("\u{25b6} ");
     let mut state = ListState::default();
     state.select(Some(snap.tx_sel.min(5)));
     frame.render_stateful_widget(list, chunks[1], &mut state);
+    mark_row_end(frame, chunks[1], state.selected().unwrap_or(0).saturating_sub(state.offset()), true, focused);
 
     if show_helper {
         let turns_label = if snap.tx_turn_limit == 0 {
@@ -1087,6 +1075,40 @@ fn render_tx_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool)
             Paragraph::new(helper).style(Style::default().fg(Color::Gray)),
             chunks[2],
         );
+    }
+}
+
+/// Selection look: an outline instead of a filled highlight. Focused panes get a bold,
+/// underlined row between `\u{25b6}` and `\u{25c0}` markers; unfocused panes keep just the markers.
+fn outline_style(focused: bool) -> Style {
+    if focused {
+        Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    } else {
+        Style::default()
+    }
+}
+
+/// Draw the closing `\u{25c0}` marker on the selected row (`row` is relative to `area`).
+fn mark_row_end(frame: &mut Frame, area: Rect, row: usize, has_rows: bool, focused: bool) {
+    if !has_rows || area.width < 4 {
+        return;
+    }
+    let y = area.y + row as u16;
+    if y >= area.y + area.height {
+        return;
+    }
+    let x = area.x + area.width - 1;
+    let underline = if focused { Modifier::UNDERLINED } else { Modifier::empty() };
+    let style = if focused {
+        Style::default().add_modifier(Modifier::BOLD | underline)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+    if let Some(cell) = frame.buffer_mut().cell_mut((x, y)) {
+        if cell.symbol() == " " {
+            cell.set_symbol("\u{25c0}");
+            cell.set_style(style);
+        }
     }
 }
 
@@ -1134,14 +1156,12 @@ fn render_answering_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             ]))
         })
         .collect();
-    let list = List::new(items).highlight_style(
-        Style::default()
-            .bg(if focused { Color::DarkGray } else { Color::Black })
-            .add_modifier(Modifier::REVERSED),
-    );
+    let list = List::new(items).highlight_style(outline_style(focused))
+    .highlight_symbol("\u{25b6} ");
     let mut state = ListState::default();
     state.select(Some(snap.am_sel.min(snap.answering.len() - 1)));
     frame.render_stateful_widget(list, list_area, &mut state);
+    mark_row_end(frame, list_area, state.selected().unwrap_or(0).saturating_sub(state.offset()), true, focused);
     if helper {
         let h = Rect { y: inner.y + inner.height - 1, height: 1, ..inner };
         let line = if narrow {
@@ -1301,18 +1321,12 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         })
         .collect();
 
-    let list = List::new(items).highlight_style(
-        Style::default()
-            .bg(if focused {
-                Color::DarkGray
-            } else {
-                Color::Black
-            })
-            .add_modifier(Modifier::REVERSED),
-    );
+    let list = List::new(items).highlight_style(outline_style(focused))
+    .highlight_symbol("\u{25b6} ");
     let mut state = ListState::default();
     state.select(Some(snap.queue_sel.min(snap.queue_entries.len() - 1)));
     frame.render_stateful_widget(list, list_area, &mut state);
+    mark_row_end(frame, list_area, state.selected().unwrap_or(0).saturating_sub(state.offset()), true, focused);
 }
 
 /// Human text for a retention duration in seconds (0 = unlimited).
@@ -1442,18 +1456,12 @@ fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot, sli
         })
         .collect();
 
-    let list = List::new(items).highlight_style(
-        Style::default()
-            .bg(if focused {
-                Color::DarkGray
-            } else {
-                Color::Black
-            })
-            .add_modifier(Modifier::REVERSED),
-    );
+    let list = List::new(items).highlight_style(outline_style(focused))
+    .highlight_symbol("\u{25b6} ");
     let mut state = ListState::default();
     state.select(Some(snap.cq_sel.min(snap.recent_cqs.len() - 1)));
     frame.render_stateful_widget(list, list_area, &mut state);
+    mark_row_end(frame, list_area, state.selected().unwrap_or(0).saturating_sub(state.offset()), true, focused);
 }
 
 fn render_event_log(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
@@ -1989,6 +1997,7 @@ mod tests {
         assert!(t.contains("Event Log"), "event log on tall screens");
         assert!(t.contains(":Help") && t.contains(":Hlp"), "footer must stay with the helper key");
         assert!(t.contains("[AM]"), "AM pill must be visible in the slim top bar");
+        assert!(t.contains('\u{25b6}') && t.contains('\u{25c0}'), "selection outline markers");
         assert!(!t.contains("PM95"), "grid should be dropped in slim Recent CQs");
         // Band Activity sits left of the stacked Queue / Recent CQs.
         let col_of = |needle: &str| {
