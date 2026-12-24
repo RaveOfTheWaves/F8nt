@@ -1349,7 +1349,8 @@ pub fn fmt_retention(secs: u64) -> String {
 
 fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool) {
     let focused = snap.focused == Pane::RecentCqs;
-    let block = pane_block(format!(" Recent CQs ({}) ", snap.recent_cqs.len()), focused);
+    let title = if snap.hunt { "Heard" } else { "Recent CQs" };
+    let block = pane_block(format!(" {title} ({}) ", snap.recent_cqs.len()), focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height < 2 {

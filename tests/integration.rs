@@ -427,6 +427,32 @@ fn w_key_toggles_answering_machine() {
 }
 
 #[test]
+fn hunt_mode_turns_recent_cqs_into_heard_and_clears_on_switch() {
+    let dir = TempDir::new().unwrap();
+    let mut app = make_app(&dir, &[]);
+    app.process_batch(batch(&[("CQ K1ABC FN42", -8, 1200.0)], true));
+    app.process_batch(batch(&[("N3AAA W2XYZ -10", -12, 1500.0)], false));
+    // Pounce: only the CQ is listed.
+    assert_eq!(app.snapshot().recent_cqs.len(), 1);
+
+    // Switching mode clears the roster so it rebuilds fresh.
+    app.apply_command("hunt");
+    assert!(app.snapshot().hunt);
+    assert!(app.snapshot().recent_cqs.is_empty());
+    app.apply_command("hunt"); // already hunting: no second clear
+    app.process_batch(batch(&[("CQ K1ABC FN42", -8, 1200.0)], true));
+    app.process_batch(batch(&[("N3AAA W2XYZ -10", -12, 1500.0)], false));
+    let calls: Vec<String> = app.snapshot().recent_cqs.into_iter().map(|c| c.call).collect();
+    assert!(calls.contains(&"K1ABC".to_string()) && calls.contains(&"W2XYZ".to_string()));
+    assert!(!calls.contains(&"N3AAA".to_string()), "addressee is not a transmitter we heard");
+    app.apply_command("hunt");
+
+    app.apply_command("pounce");
+    assert!(app.snapshot().recent_cqs.is_empty());
+    app.shutdown();
+}
+
+#[test]
 fn stray_finals_do_not_log() {
     let dir = TempDir::new().unwrap();
     let mut app = make_app(&dir, &[]);

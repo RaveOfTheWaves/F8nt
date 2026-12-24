@@ -687,6 +687,20 @@ impl App {
                     } else if self.is_queued(from) {
                         kind = DecodeKind::QueuedMatch;
                     }
+                    if self.queue.hunt && *from != my {
+                        self.queue.on_decode_heard(
+                            from,
+                            grid.clone(),
+                            d.message.clone(),
+                            d.snr_db,
+                            d.dt_seconds,
+                            d.freq_hz,
+                            band,
+                            mode_s,
+                            batch.is_even,
+                            now,
+                        );
+                    }
                 }
                 ParsedMessage::FreeText(_) => {}
             }
@@ -1287,7 +1301,7 @@ impl App {
                 self.status_msg = Some(r);
             }
             'P' => {
-                self.queue.hunt = !self.queue.hunt;
+                self.set_hunt(!self.queue.hunt);
                 self.status_msg = Some(self.queue_mode_msg());
             }
             'V' => {
@@ -1762,11 +1776,22 @@ impl App {
         }
     }
 
+    /// Change queue mode; a real change empties the Recent CQs / Heard roster so it rebuilds fresh.
+    fn set_hunt(&mut self, hunt: bool) {
+        if self.queue.set_hunt(hunt) {
+            self.cq_sel = 0;
+            self.log(format!(
+                "QUEUE: mode {} (roster cleared)",
+                if hunt { "HUNT" } else { "POUNCE" }
+            ));
+        }
+    }
+
     fn queue_mode_msg(&self) -> String {
         if self.queue.hunt {
-            "Queue mode: HUNT (keeps calling queued stations heard in Recent CQs)".into()
+            "Queue mode: HUNT (roster cleared; Heard lists every station, queued ones are called)".into()
         } else {
-            "Queue mode: POUNCE (replies when a queued station's CQ is heard)".into()
+            "Queue mode: POUNCE (roster cleared; replies when a queued station's CQ is heard)".into()
         }
     }
 
@@ -1910,9 +1935,9 @@ impl App {
             "queue-mode" | "hunt" | "pounce" => {
                 let arg = if cmd == "queue-mode" { args.first().copied() } else { Some(cmd.as_str()) };
                 match arg.map(|a| a.to_ascii_lowercase()).as_deref() {
-                    Some("hunt") => self.queue.hunt = true,
-                    Some("pounce") => self.queue.hunt = false,
-                    None => self.queue.hunt = !self.queue.hunt,
+                    Some("hunt") => self.set_hunt(true),
+                    Some("pounce") => self.set_hunt(false),
+                    None => self.set_hunt(!self.queue.hunt),
                     _ => return "usage: queue-mode [pounce|hunt]".into(),
                 }
                 self.queue_mode_msg()

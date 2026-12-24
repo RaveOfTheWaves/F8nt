@@ -635,6 +635,55 @@ impl CallQueue {
             .retain(|_, cq| now.saturating_duration_since(cq.last_seen) <= ttl);
     }
 
+    /// Switch pounce/hunt. Changing mode empties the roster so it rebuilds fresh
+    /// (CQs only in pounce, every transmitting station in hunt). Returns true if changed.
+    pub fn set_hunt(&mut self, hunt: bool) -> bool {
+        if self.hunt == hunt {
+            return false;
+        }
+        self.hunt = hunt;
+        self.recent_cqs.clear();
+        true
+    }
+
+    /// Hunt mode: record any station heard transmitting (not only CQs) so it can be called.
+    /// An existing CQ entry keeps its directive and message and just gets refreshed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_decode_heard(
+        &mut self,
+        call: &str,
+        grid: Option<String>,
+        message: String,
+        snr: i32,
+        dt: f32,
+        df: f32,
+        band: &str,
+        mode: &str,
+        is_even: bool,
+        now: Instant,
+    ) {
+        let c = call.to_ascii_uppercase();
+        let b = canon_band(band);
+        let m = canon_mode(mode);
+        if let Some(e) = self.recent_cqs.get_mut(&c) {
+            if e.band == b && e.mode == m {
+                e.snr = snr;
+                e.dt = dt;
+                e.df = df;
+                e.is_even = is_even;
+                e.last_seen = now;
+                if grid.is_some() {
+                    e.grid = grid;
+                }
+                if self.active_call.as_deref() == Some(c.as_str()) {
+                    self.active_last_heard = Some(now);
+                }
+                return;
+            }
+        }
+        self.on_decode_cq(&c, grid, None, message, snr, dt, df, band, mode, is_even, now);
+    }
+
     /// Record a decoded CQ and refresh `active_last_heard` if it's our active target.
     #[allow(clippy::too_many_arguments)]
     pub fn on_decode_cq(

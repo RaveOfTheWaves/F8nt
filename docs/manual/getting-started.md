@@ -41,7 +41,7 @@ F8nt is a compiled program: code changes need a rebuild and restart. Settings ty
 3. Or build a [call queue](call-queue.md), arm it (`A`), and enable TX (`T`).
 4. Choose how the armed queue calls with `P` (or `:queue-mode pounce|hunt`):
    - **Pounce** (default): reply only when a fresh CQ from a queued station is heard.
-   - **Hunt**: keep calling queued stations whose CQ is still in Recent CQs, working down the queue without waiting for a new CQ. A `[HUNT]` pill shows in the top bar. Stations never heard calling CQ on the current band and mode are skipped; see [Pounce / Hunt modes](call-queue.md#how-it-picks-stations).
+   - **Hunt**: keep calling queued stations still on the roster, working down the queue without waiting for a new CQ. Recent CQs becomes a general **Heard** list, and switching mode clears it to rebuild fresh. A `[HUNT]` pill shows in the top bar. Stations never heard on the current band and mode are skipped; see [Pounce / Hunt modes](call-queue.md#how-it-picks-stations).
 5. `H` or `Esc` halts transmission immediately. Stay attended at the radio.
 
 The most-used keys are collected in [Quick keys](keybindings.md#quick-keys).
