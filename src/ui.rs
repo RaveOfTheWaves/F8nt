@@ -335,7 +335,12 @@ fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool) 
         ));
     }
 
-    if let Some(drv) = snap.radio.tx_drive_pct.filter(|_| !slim) {
+    // Idle on RX the output meter reads 0.0W, so show the drive percent there instead.
+    let idle_pct = snap
+        .radio
+        .tx_drive_pct
+        .filter(|_| !snap.radio.ptt && snap.radio.tx_power_w.map_or(true, |w| w < 0.05));
+    if let Some(drv) = snap.radio.tx_drive_pct.filter(|_| !slim && idle_pct.is_none()) {
         pills.push(Span::styled(
             format!("  DRV:{drv}%"),
             Style::default().fg(Color::Cyan),
@@ -373,7 +378,12 @@ fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool) 
             ));
         }
     } else {
-        if let Some(w) = snap.radio.tx_power_w {
+        if let Some(p) = idle_pct {
+            pills.push(Span::styled(
+                format!("  OUT:{p}%"),
+                Style::default().fg(Color::Cyan),
+            ));
+        } else if let Some(w) = snap.radio.tx_power_w {
             pills.push(Span::styled(
                 format!("  OUT:{w:.1}W"),
                 Style::default().fg(Color::Gray),
@@ -2240,5 +2250,20 @@ mod tests {
         assert!(text.contains("DRV:45%"), "missing drive percent");
         assert!(text.contains("OUT:42.5W"), "missing live TX output power");
         assert!(text.contains("SWR:2.85:1 HIGH SWR!"), "missing high SWR alert");
+    }
+
+    #[test]
+    fn idle_rx_shows_drive_percent_instead_of_zero_watts() {
+        let backend = TestBackend::new(120, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut snap = sample_snapshot(ModalState::None);
+        snap.radio.ptt = false;
+        snap.radio.tx_drive_pct = Some(45);
+        snap.radio.tx_power_w = Some(0.0);
+        terminal.draw(|f| render(f, &snap)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("OUT:45%"), "missing idle drive percent");
+        assert!(!text.contains("0.0W"), "still shows 0.0W");
+        assert!(!text.contains("DRV:45%"), "duplicate drive pill");
     }
 }
