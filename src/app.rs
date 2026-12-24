@@ -75,6 +75,8 @@ pub struct App {
     /// True after the first `X` press; a second consecutive `X` clears the queue.
     clear_armed: bool,
     show_helpers: bool,
+    /// Clear-TX-frequency recommendation, re-analyzed once per slot (not every frame).
+    rec_tx_freq: Option<f32>,
     pub last_tx_slot_index: Option<u64>,
     /// Courtesy 73s owed to already-logged stations that keep repeating RRR/RR73
     /// while we are busy with someone else: (call, tx_even).
@@ -158,6 +160,7 @@ impl App {
             log_total: 0,
             clear_armed: false,
             show_helpers: !cfg.hide_helpers,
+            rec_tx_freq: None,
             last_tx_slot_index: None,
             pending_73: Vec::new(),
             tx_is_courtesy_73: false,
@@ -567,6 +570,8 @@ impl App {
         }
         let added = self.decodes.len().saturating_sub(prev_len);
         self.trim_decodes(at_newest, added);
+        // Once per slot (every 15 s in FT8): re-analyze and offer a fresh clear TX frequency.
+        self.rec_tx_freq = self.compute_recommended_tx_freq();
         self.try_queue_pick();
     }
 
@@ -1183,7 +1188,12 @@ impl App {
         self.status_msg = Some(format!("TX freq {:.0} Hz", self.qso.tx_freq_hz));
     }
 
+    /// Latest per-slot clear-frequency recommendation.
     pub fn recommended_tx_freq_hz(&self) -> Option<f32> {
+        self.rec_tx_freq
+    }
+
+    fn compute_recommended_tx_freq(&self) -> Option<f32> {
         let signals: Vec<SignalActivity> = self
             .decodes
             .iter()
@@ -1200,6 +1210,9 @@ impl App {
     }
 
     pub fn apply_recommended_tx_freq(&mut self) -> String {
+        if self.rec_tx_freq.is_none() {
+            self.rec_tx_freq = self.compute_recommended_tx_freq();
+        }
         match self.recommended_tx_freq_hz() {
             Some(f) => {
                 self.qso.tx_freq_hz = f;
@@ -1237,6 +1250,7 @@ impl App {
 
     fn set_mode(&mut self, m: Mode) {
         self.mode = m;
+        self.rec_tx_freq = None;
         self.dsp.set_mode(m);
         self.qso.rebuild_messages();
         let band = self.cur_band();

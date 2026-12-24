@@ -20,7 +20,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:band <BAND>` | QSY to a band preset (e.g. `:band 40m`) |
 | `:mode <ft8\|ft4>` | Switch digital mode (`ft8` or `ft4`) |
 | `:tx-freq <HZ\|auto>` / `:rx-freq <HZ>` | Set TX or RX audio offset in Hz (`200..2800`), or `auto` for clear TX spot |
-| `:clear-freq` (aliases `:rec-freq`, `:auto-tx`) | Jump TX audio offset to the recommended clearest frequency |
+| `:clear-freq` (aliases `:rec-freq`, `:auto-tx`) | Jump TX audio offset to the recommended clearest frequency (refreshed once per slot) |
 | `:invert-activity` (aliases `:flip-activity`, `:band-order`) | Flip Band Activity order (newest on top vs oldest on top) |
 | `:tx-gain <GAIN>` | Set TX audio gain (`0.05..1.0`) |
 | `:power [0..100]` (aliases `:drive`, `:pwr`) | Set radio RF power / drive % (or show current drive, TX watts, and SWR) |
