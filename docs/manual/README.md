@@ -4,7 +4,7 @@
 |------|--------------|
 | [Getting started](getting-started.md) | Build, first-run wizard, config and log file locations |
 | [Radio setup](radio-setup.md) | TCI, FlexRadio, Hamlib, direct soundcard (VOX), and the simulator |
-| [Call queue](call-queue.md) | Queues, priority levers, sorting, auto-removal, Recent CQs, answering machine, watchdogs |
+| [Call queue](call-queue.md) | Queues, priority and sorting [flow diagram](call-queue.md#priority-and-sorting-at-a-glance), priority levers, auto-removal, Recent CQs, answering machine, watchdogs |
 | [Keybindings](keybindings.md) | Every key, by pane |
 | [Command bar](commands.md) | Every `:` command |
 | [CLI reference](cli-reference.md) | Every command-line flag |

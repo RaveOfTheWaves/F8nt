@@ -38,7 +38,7 @@ F8nt is a compiled program: code changes need a rebuild and restart. Settings ty
 
 1. Pick your radio ([radio setup](radio-setup.md)).
 2. Watch **Band Activity**, and `Enter` on a decode or Recent CQ to call it.
-3. Or build a [call queue](call-queue.md), arm it (`A`), and enable TX (`T`).
+3. Or build a [call queue](call-queue.md), arm it (`A`), and enable TX (`T`). The queue is called top-down in the order the pane shows; see the [priority and sorting diagram](call-queue.md#priority-and-sorting-at-a-glance).
 4. Choose how the armed queue calls with `P` (or `:queue-mode pounce|hunt`):
    - **Pounce** (default): reply only when a fresh CQ from a queued station is heard.
    - **Hunt**: keep calling queued stations still on the roster, working down the queue without waiting for a new CQ. Recent CQs becomes a general **Heard** list, and switching mode clears it to rebuild fresh. A `[HUNT]` pill shows in the top bar. Stations never heard on the current band and mode are skipped; see [Pounce / Hunt modes](call-queue.md#how-it-picks-stations).
