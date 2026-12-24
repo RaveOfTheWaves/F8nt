@@ -36,6 +36,7 @@ Every flag below can also be saved in `~/.config/f8nt/config.json` (use `:save`,
 | `--max-swr <X>` | `2.0` | Safety: abort TX and lock out if SWR exceeds X (`0` = off) |
 | `--qrz-api-key <KEY>` (alias `--qrz-key`) | *(none)* | QRZ.com Logbook API key for automatic QSO upload on completion |
 | `--no-event-log` | off | Don't write the persistent event log |
+| `--view <auto\|slim\|full>` | `auto` | Layout: `auto` uses the slim phone view below 80 columns, `slim` forces it, `full` forces the two-column view |
 | `--hide-helpers` | off | Start with the per-pane helper footers hidden (`F` toggles; `:save` persists) |
 | `--psk-reporter` | off | Report heard stations to PSK Reporter (UDP/IPFIX, batched every ~2 min; needs `--call` and `--grid`) |
 | `--bands <CSV>` | *(all)* | Optional comma-separated bands to watch (e.g. `20m,40m`) |

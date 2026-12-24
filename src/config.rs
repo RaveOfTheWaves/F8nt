@@ -195,6 +195,10 @@ pub struct Config {
     #[arg(long)]
     pub hide_helpers: bool,
 
+    /// Layout: auto (slim below 80 columns), slim (force phone layout) or full
+    #[arg(long, default_value = "auto")]
+    pub view: String,
+
     /// Optional comma-separated bands to watch for auto-reply (e.g. 20m,40m)
     #[arg(long)]
     pub bands: Option<String>,

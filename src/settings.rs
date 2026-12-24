@@ -55,6 +55,8 @@ pub struct UserSettings {
     pub hide_logged: bool,
     #[serde(default)]
     pub hide_helpers: bool,
+    #[serde(default = "default_view")]
+    pub view: String,
     pub max_tx_watts: f32,
     pub max_swr: f32,
     #[serde(default)]
@@ -107,6 +109,7 @@ impl Default for UserSettings {
             psk_reporter: false,
             hide_logged: false,
             hide_helpers: false,
+            view: default_view(),
             max_tx_watts: 35.0,
             max_swr: 2.0,
             queue_max_calls: 0,
@@ -205,6 +208,7 @@ impl UserSettings {
             psk_reporter: cfg.psk_reporter,
             hide_logged: cfg.hide_logged,
             hide_helpers: cfg.hide_helpers,
+            view: cfg.view.clone(),
             max_tx_watts: cfg.max_tx_watts,
             max_swr: cfg.max_swr,
             queue_max_calls: cfg.queue_max_calls,
@@ -315,6 +319,9 @@ impl UserSettings {
         if !cli.has("max_swr") {
             cfg.max_swr = self.max_swr;
         }
+        if !cli.has("view") {
+            cfg.view = self.view.clone();
+        }
         if !cli.has("hide_helpers") {
             cfg.hide_helpers = self.hide_helpers;
         }
@@ -394,4 +401,8 @@ mod tests {
         assert_eq!(cfg2.grid, "FN42");
         assert_eq!(cfg2.tci_url, "ws://192.168.1.50:50001");
     }
+}
+
+fn default_view() -> String {
+    "auto".into()
 }

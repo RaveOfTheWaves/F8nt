@@ -8,6 +8,7 @@ Press `?` inside the TUI at any time to open the in-app help overlay. Keys depen
 |-----|--------|
 | `Tab` / `Shift-Tab` | Cycle focus between panes |
 | `Up`/`Down` or `k`/`j` | Move selection within the focused pane |
+| `V` | Cycle the layout: `auto` (slim below 80 columns) → `slim` (force phone layout) → `full`. Saved by `:save` |
 | `F` | Show / hide the per-pane helper footers (Band Activity, Call Queue, Recent CQs); the main bottom bar always stays. Saved by `:save` |
 | `g` / `G` (or `Home` / `End`) | Jump to the top / bottom row of the focused pane |
 | `X` `X` (Band Activity) | Clear the Band Activity list (press twice to confirm) |

@@ -117,6 +117,7 @@ pub struct App {
     /// True after the first `X` press; a second consecutive `X` clears the queue.
     clear_armed: bool,
     show_helpers: bool,
+    view_mode: crate::view::ViewMode,
     list_pane: Pane,
     event_file: Option<EventFile>,
     /// Clear-TX-frequency recommendation, re-analyzed once per slot (not every frame).
@@ -206,6 +207,7 @@ impl App {
             log_total: 0,
             clear_armed: false,
             show_helpers: !cfg.hide_helpers,
+            view_mode: crate::view::ViewMode::parse(&cfg.view).unwrap_or_default(),
             list_pane: Pane::BandActivity,
             event_file: if cfg.no_event_log {
                 None
@@ -1204,6 +1206,10 @@ impl App {
                 self.qso.tx_even = !self.qso.tx_even;
                 self.status_msg = Some(format!("TX {} slots", if self.qso.tx_even { "even" } else { "odd" }));
             }
+            'V' => {
+                self.view_mode = self.view_mode.next();
+                self.status_msg = Some(format!("view: {}", self.view_mode.label()));
+            }
             'f' => {
                 self.qso.hold_tx_freq = !self.qso.hold_tx_freq;
                 self.status_msg = Some(format!("hold TX freq {}", if self.qso.hold_tx_freq { "ON" } else { "OFF" }));
@@ -1602,6 +1608,19 @@ impl App {
                     None => format!("unknown sort '{n}'"),
                 },
             },
+            "view" | "layout" => match args.first() {
+                Some(a) => match crate::view::ViewMode::parse(a) {
+                    Some(m) => {
+                        self.view_mode = m;
+                        format!("view: {}", m.label())
+                    }
+                    None => "usage: view <auto|slim|full>".into(),
+                },
+                None => {
+                    self.view_mode = self.view_mode.next();
+                    format!("view: {}", self.view_mode.label())
+                }
+            },
             "clear-activity" | "clear-decodes" => {
                 let n = self.decodes.len();
                 self.decodes.clear();
@@ -1971,6 +1990,7 @@ impl App {
             queue_expire_s: self.queue.expire_s,
             hide_logged: self.queue.hide_logged,
             show_helpers: self.show_helpers,
+            view_mode: self.view_mode,
             list_pane: self.list_pane,
             cq_ttl_s: self.queue.cq_ttl_s,
             queue_dist_km: self
@@ -2006,6 +2026,7 @@ impl App {
         s.cq_ttl = self.queue.cq_ttl_s;
         s.hide_logged = self.queue.hide_logged;
         s.hide_helpers = !self.show_helpers;
+        s.view = self.view_mode.label().into();
         s.queue_max_calls = self.queue.max_calls;
         s.queue_expire = self.queue.expire_s;
         s.arm = self.queue.armed;

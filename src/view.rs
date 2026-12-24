@@ -86,6 +86,40 @@ pub struct DecodeRow {
     pub grid: Option<String>,
 }
 
+/// Layout choice: automatic by terminal width, or forced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewMode {
+    #[default]
+    Auto,
+    Slim,
+    Full,
+}
+
+impl ViewMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "slim" | "phone" | "mobile" => Some(Self::Slim),
+            "full" | "wide" => Some(Self::Full),
+            _ => None,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Slim => "slim",
+            Self::Full => "full",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Slim,
+            Self::Slim => Self::Full,
+            Self::Full => Self::Auto,
+        }
+    }
+}
+
 /// Details for the safety-trip pop-up.
 #[derive(Debug, Clone)]
 pub struct SafetyAlert {
@@ -163,6 +197,7 @@ pub struct UiSnapshot {
     pub hide_logged: bool,
     /// Show the per-pane helper footers (toggle with `F`).
     pub show_helpers: bool,
+    pub view_mode: ViewMode,
     /// List pane shown in the slim (narrow-terminal) layout.
     pub list_pane: Pane,
     pub cq_ttl_s: u64,

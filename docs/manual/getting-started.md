@@ -54,3 +54,5 @@ When the terminal is narrower than 80 columns (for example a phone in portrait),
 - a short Event Log when the screen is tall enough, and the main footer, always.
 
 `F` hides the pane helper footers to give the lists more rows. Widen the terminal past 80 columns to get the full two-column view.
+
+**Force a layout:** press `V` (or run `:view slim`, `:view full`, `:view auto`) to cycle between automatic, forced slim and forced full, or start with `--view slim`. `:save` remembers the choice.

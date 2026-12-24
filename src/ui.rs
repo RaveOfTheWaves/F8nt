@@ -35,7 +35,12 @@ pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
     }
 
     // Narrow (portrait phone) terminals get a stacked, one-list-at-a-time layout.
-    if area.width < SLIM_WIDTH {
+    let slim = match snap.view_mode {
+        crate::view::ViewMode::Slim => true,
+        crate::view::ViewMode::Full => false,
+        crate::view::ViewMode::Auto => area.width < SLIM_WIDTH,
+    };
+    if slim {
         render_slim(frame, area, snap);
     } else {
         // Adapt vertical proportions gracefully between compact (80x24) and tall terminals.
@@ -1683,6 +1688,7 @@ mod tests {
             queue_expire_s: 1800,
             hide_logged: false,
             show_helpers: true,
+            view_mode: crate::view::ViewMode::Auto,
             list_pane: Pane::BandActivity,
             cq_ttl_s: 600,
             queue_dist_km: vec![Some(1234.0)],
@@ -1874,6 +1880,26 @@ mod tests {
         // Short phone screens still keep the QSO block and footer.
         let s = draw(58, 26, Pane::BandActivity);
         assert!(s.contains("Tx1") && s.contains(":Help"));
+    }
+
+    #[test]
+    fn view_mode_forces_slim_or_full() {
+        use crate::view::ViewMode;
+        let draw = |w: u16, mode: ViewMode| {
+            let mut terminal = Terminal::new(TestBackend::new(w, 40)).unwrap();
+            let mut snap = sample_snapshot(ModalState::None);
+            snap.view_mode = mode;
+            terminal.draw(|f| render(f, &snap)).unwrap();
+            buffer_text(&terminal)
+        };
+        // Forced slim on a wide terminal: compact footer, single list pane.
+        let t = draw(120, ViewMode::Slim);
+        assert!(t.contains(":Hlp") && !t.contains("FT8 Call Queue"));
+        // Auto on a wide terminal stays full; forced full on a narrow one too.
+        assert!(draw(120, ViewMode::Auto).contains("FT8 Call Queue"));
+        assert!(draw(90, ViewMode::Full).contains("FT8 Call Queue"));
+        assert_eq!(ViewMode::parse("phone"), Some(ViewMode::Slim));
+        assert_eq!(ViewMode::Auto.next().next().next(), ViewMode::Auto);
     }
 
     #[test]
