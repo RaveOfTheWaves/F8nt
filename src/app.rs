@@ -118,7 +118,6 @@ pub struct App {
     clear_armed: bool,
     show_helpers: bool,
     view_mode: crate::view::ViewMode,
-    list_pane: Pane,
     event_file: Option<EventFile>,
     /// Clear-TX-frequency recommendation, re-analyzed once per slot (not every frame).
     rec_tx_freq: Option<f32>,
@@ -208,7 +207,6 @@ impl App {
             clear_armed: false,
             show_helpers: !cfg.hide_helpers,
             view_mode: crate::view::ViewMode::parse(&cfg.view).unwrap_or_default(),
-            list_pane: Pane::BandActivity,
             event_file: if cfg.no_event_log {
                 None
             } else {
@@ -937,13 +935,6 @@ impl App {
     }
 
     /// Jump to the first (top) or last (bottom) row as displayed in the focused pane.
-    /// Remember the last focused list pane (the slim layout shows only that one).
-    fn note_list_pane(&mut self) {
-        if self.focused != Pane::TxMessages {
-            self.list_pane = self.focused;
-        }
-    }
-
     fn jump_selection(&mut self, bottom: bool) {
         let len = self.pane_len();
         if len == 0 {
@@ -1081,14 +1072,8 @@ impl App {
         }
         match key.code {
             KeyCode::Char('c') if ctrl => self.quit(),
-            KeyCode::Tab => {
-                self.focused = self.focused.next();
-                self.note_list_pane();
-            }
-            KeyCode::BackTab => {
-                self.focused = self.focused.prev();
-                self.note_list_pane();
-            }
+            KeyCode::Tab => self.focused = self.focused.next(),
+            KeyCode::BackTab => self.focused = self.focused.prev(),
             KeyCode::Down => self.move_selection(1),
             KeyCode::Up => self.move_selection(-1),
             KeyCode::Right => self.arrow_add(true),
@@ -2033,7 +2018,6 @@ impl App {
             hide_logged: self.queue.hide_logged,
             show_helpers: self.show_helpers,
             view_mode: self.view_mode,
-            list_pane: self.list_pane,
             cq_ttl_s: self.queue.cq_ttl_s,
             queue_dist_km: self
                 .queue

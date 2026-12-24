@@ -50,7 +50,7 @@ When the terminal is narrower than 80 columns (for example a phone in portrait),
 - a compact status header (call, dial, band, mode, TX/ARMED pills, power/SWR limits) and the slot timer;
 - a one-row waterfall strip with the RX `▼`, TX `▲` and clear-frequency `◇` markers;
 - the **Active QSO & TX** block, always visible;
-- **one** list pane at a time: `Tab` / `Shift-Tab` switch between Band Activity, Call Queue and Recent CQs (Recent CQs drops the grid; Band Activity shows only `mm:ss` and the message; the dB, DT and Freq columns are dropped);
+- below that, Band Activity on the left (just `mm:ss` and the message) with the Call Queue stacked over Recent CQs (no grid column) on the right; `Tab` / `Shift-Tab` still move focus between all panes;
 - a short Event Log when the screen is tall enough, and the main footer, always.
 
 `F` hides the pane helper footers to give the lists more rows. Widen the terminal past 80 columns to get the full two-column view.

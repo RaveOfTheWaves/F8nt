@@ -611,8 +611,8 @@ fn render_waterfall(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
 }
 
 /// Slim, stacked layout for narrow (portrait phone) terminals: compact header, a
-/// one-row waterfall strip, the Active QSO block, and one list pane at a time
-/// (Tab switches it). The footer is always visible.
+/// one-row waterfall strip, the Active QSO block, and below it Band Activity with
+/// the Call Queue stacked over Recent CQs on its right. The footer is always visible.
 fn render_slim(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     let tall = area.height >= 30;
     let log_h = if tall { 4 } else { 0 };
@@ -623,7 +623,7 @@ fn render_slim(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             Constraint::Length(3),     // compact status header + slot gauge
             Constraint::Length(1),     // one-row waterfall strip
             Constraint::Length(tx_h),  // Active QSO & TX
-            Constraint::Min(4),        // one swappable list pane
+            Constraint::Min(4),        // Band Activity | Queue over Recent CQs
             Constraint::Length(log_h), // short event log (tall screens only)
             Constraint::Length(1),     // footer
         ])
@@ -632,11 +632,18 @@ fn render_slim(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     render_top_bar(frame, root[0], snap, true);
     render_waterfall_strip(frame, root[1], snap);
     render_tx_panel(frame, root[2], snap, true);
-    match snap.list_pane {
-        Pane::Queue => render_queue_panel(frame, root[3], snap),
-        Pane::RecentCqs => render_recent_cqs_panel(frame, root[3], snap, true),
-        _ => render_band_activity(frame, root[3], snap, true),
-    }
+    // Lower area: Band Activity on the left, Call Queue over Recent CQs on the right.
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
+        .split(root[3]);
+    render_band_activity(frame, cols[0], snap, true);
+    let right = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(cols[1]);
+    render_queue_panel(frame, right[0], snap);
+    render_recent_cqs_panel(frame, right[1], snap, true);
     if log_h > 0 {
         render_event_log(frame, root[4], snap);
     }
@@ -1693,7 +1700,6 @@ mod tests {
             hide_logged: false,
             show_helpers: true,
             view_mode: crate::view::ViewMode::Auto,
-            list_pane: Pane::BandActivity,
             cq_ttl_s: 600,
             queue_dist_km: vec![Some(1234.0)],
             levers: vec![("DX".to_string(), 50), ("POTA".to_string(), 30)],
@@ -1851,38 +1857,40 @@ mod tests {
 
     #[test]
     fn slim_layout_for_narrow_terminals() {
-        let draw = |w: u16, h: u16, pane: Pane| {
+        let draw = |w: u16, h: u16| {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-            let mut snap = sample_snapshot(ModalState::None);
-            snap.list_pane = pane;
+            let snap = sample_snapshot(ModalState::None);
             terminal.draw(|f| render(f, &snap)).unwrap();
             buffer_text(&terminal)
         };
-        let t = draw(58, 55, Pane::BandActivity);
-        assert!(t.contains("Band Activity"), "list pane missing");
+        let t = draw(58, 55);
+        assert!(t.contains("Band Activity"), "band activity missing");
+        assert!(t.contains("FT8 Call Queue"), "queue missing");
+        assert!(t.contains("Recent CQs"), "recent CQs missing");
         assert!(t.contains("mm:ss"), "compact time column missing");
         assert!(!t.contains(" DT "), "DT column should be dropped");
-        assert!(!t.contains("dB") && !t.contains("Freq Message"), "dB/Freq columns should be dropped");
         assert!(!t.contains("Waterfall"), "waterfall box should be reduced to a strip");
         assert!(t.contains("Tx1") && t.contains("Tx6"), "Active QSO block missing");
         assert!(t.contains("Event Log"), "event log on tall screens");
         assert!(t.contains(":Help") && t.contains(":Hlp"), "footer must stay with the helper key");
-        assert!(!t.contains("FT8 Call Queue"), "only one list pane at a time");
-        let q = draw(58, 55, Pane::Queue);
-        assert!(q.contains("FT8 Call Queue") && !q.contains("Band Activity"));
-        let c = draw(58, 40, Pane::RecentCqs);
-        assert!(c.contains("Recent CQs") && c.contains(":Hlp"));
-        assert!(!c.contains("PM95"), "grid should be dropped in slim");
+        assert!(!t.contains("PM95"), "grid should be dropped in slim Recent CQs");
+        // Band Activity sits left of the stacked Queue / Recent CQs.
+        let col_of = |needle: &str| {
+            t.lines().find_map(|l| l.find(needle).map(|b| l[..b].chars().count()))
+        };
+        assert!(col_of("Band Activity") < col_of("FT8 Call Queue"));
+        assert!(col_of("FT8 Call Queue") == col_of("Recent CQs"), "queue and CQs share the right column");
+        let row_of = |needle: &str| t.lines().position(|l| l.contains(needle));
+        assert!(row_of("FT8 Call Queue") < row_of("Recent CQs"), "queue stacked above CQs");
         let wide = {
             let mut t = Terminal::new(TestBackend::new(120, 40)).unwrap();
-            let mut snap = sample_snapshot(ModalState::None);
-            snap.list_pane = Pane::RecentCqs;
+            let snap = sample_snapshot(ModalState::None);
             t.draw(|f| render(f, &snap)).unwrap();
             buffer_text(&t)
         };
         assert!(wide.contains("PM95"), "grid stays in the full layout");
         // Short phone screens still keep the QSO block and footer.
-        let s = draw(58, 26, Pane::BandActivity);
+        let s = draw(58, 26);
         assert!(s.contains("Tx1") && s.contains(":Help"));
     }
 
@@ -1896,9 +1904,9 @@ mod tests {
             terminal.draw(|f| render(f, &snap)).unwrap();
             buffer_text(&terminal)
         };
-        // Forced slim on a wide terminal: compact footer, single list pane.
+        // Forced slim on a wide terminal: compact footer.
         let t = draw(120, ViewMode::Slim);
-        assert!(t.contains(":Hlp") && !t.contains("FT8 Call Queue"));
+        assert!(t.contains(":Hlp"), "slim footer expected");
         // Auto on a wide terminal stays full; forced full on a narrow one too.
         assert!(draw(120, ViewMode::Auto).contains("FT8 Call Queue"));
         assert!(draw(90, ViewMode::Full).contains("FT8 Call Queue"));

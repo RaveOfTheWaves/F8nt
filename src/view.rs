@@ -198,8 +198,6 @@ pub struct UiSnapshot {
     /// Show the per-pane helper footers (toggle with `F`).
     pub show_helpers: bool,
     pub view_mode: ViewMode,
-    /// List pane shown in the slim (narrow-terminal) layout.
-    pub list_pane: Pane,
     pub cq_ttl_s: u64,
     /// Distance in km per queue entry (same order as `queue_entries`).
     pub queue_dist_km: Vec<Option<f64>>,
