@@ -2,6 +2,27 @@
 
 Press `?` inside the TUI at any time to open the in-app help overlay. Keys depend on which pane has focus (`Tab` / `Shift-Tab` cycle **Band Activity → FT8 Call Queue → Answering Machine (when callers wait) → Recent CQs → Active QSO & TX**).
 
+## Quick keys
+
+The keys you will use most. The sections below list everything.
+
+| Key | Action |
+|-----|--------|
+| `?` / `:` | Help overlay / command bar |
+| `Tab` / `Shift-Tab` | Cycle panes |
+| `Enter` | Call the highlighted station |
+| `→` / `←` | Add / remove from the queue (Recent CQs); add caller / target (Band Activity) |
+| `a` / `+` | Manual add dialog / add all Recent CQs to the queue |
+| `A` | Arm / disarm the call queue |
+| `P` | Queue mode: **pounce** (reply on a fresh CQ) / **hunt** (keep calling queued stations) |
+| `T` | Enable / disable TX |
+| `H` / `Esc` | **Halt TX** immediately (`H` also disarms the queue) |
+| `C` | Call CQ |
+| `S` | Skip the current queue target |
+| `W` | Answering machine on / off |
+| `V` | Layout: auto / slim / full |
+| `F` | Show / hide the per-pane helper footers |
+
 ## Global
 
 | Key | Action |

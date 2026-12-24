@@ -44,6 +44,8 @@ F8nt is a compiled program: code changes need a rebuild and restart. Settings ty
    - **Hunt**: keep calling queued stations whose CQ is still in Recent CQs, working down the queue without waiting for a new CQ. A `[HUNT]` pill shows in the top bar. Stations never heard calling CQ on the current band and mode are skipped; see [Pounce / Hunt modes](call-queue.md#how-it-picks-stations).
 5. `H` or `Esc` halts transmission immediately. Stay attended at the radio.
 
+The most-used keys are collected in [Quick keys](keybindings.md#quick-keys).
+
 [← Manual index](README.md)
 
 ## Phone / narrow terminals (slim view)
