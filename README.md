@@ -19,7 +19,7 @@
 - **Call queue**: per-band/mode queues, CQ priority levers (`DX`, `POTA`…), callback pickup, sorting by times called, signal, or distance, and auto-removal by call count or time since last heard.
 - **Phone-friendly slim view**: terminals narrower than 80 columns (a phone in portrait) switch automatically to a stacked layout with the Active QSO block and footer always visible, Band Activity on the left and the queue stacked over Recent CQs on the right. Force it on any screen with `V`, `:view slim` or `--view slim`; see [Getting started](docs/manual/getting-started.md#phone--narrow-terminals-slim-view).
 - **Band Activity**: highlights the station you're working; `→` adds the caller to the queue and `←` adds the station they were calling; `g`/`G` jump to top/bottom, `X X` clears the pane.
-- **Answering machine**: stations that call you while you're busy are parked on a priority list and answered *before* anything from the call queue.
+- **Answering machine**: stations that call you while you're busy or locked out are parked in a `☎ Answering Machine` pane and answered *before* anything from the call queue (most recent caller first; `Enter` answers one now, `:am on|off|clear`). It appears only while someone is waiting, and in the slim view it sits beside the Active QSO block.
 - **Recent CQs**: see CQ directives at a glance, hide stations already logged today (UTC day), and add or remove them from the queue with `→` / `←`. `a` opens the manual add dialog from any pane, and `Enter` calls the highlighted station immediately.
 - **Radio backends**: TCI (ExpertSDR3 / SunSDR2 / Thetis), native FlexRadio SmartSDR, Hamlib `rigctld` + soundcard, direct soundcard with VOX, and a built-in RF simulator.
 - **TX safety**: live power and SWR telemetry, plus automatic abort and lockout above configurable limits (35 W and 2.0 SWR by default). A trip raises a full-screen **TX SAFETY TRIP** pop-up and a terminal bell.
@@ -79,7 +79,7 @@ The full manual lives in [`docs/manual/`](docs/manual/README.md):
 |------|--------------|
 | [Getting started](docs/manual/getting-started.md) | Build, first-run wizard, config and log file locations |
 | [Radio setup](docs/manual/radio-setup.md) | TCI, FlexRadio, Hamlib, direct soundcard (VOX), simulator |
-| [Call queue](docs/manual/call-queue.md) | Queues, levers, sorting, auto-removal, Recent CQs, watchdogs |
+| [Call queue](docs/manual/call-queue.md) | Queues, levers, sorting, auto-removal, Recent CQs, [answering machine](docs/manual/call-queue.md#answering-machine), watchdogs |
 | [Keybindings](docs/manual/keybindings.md) | Every key, by pane |
 | [Command bar](docs/manual/commands.md) | Every `:` command |
 | [CLI reference](docs/manual/cli-reference.md) | Every command-line flag |
