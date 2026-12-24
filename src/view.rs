@@ -157,6 +157,22 @@ pub enum ModalState {
     },
     /// Full keybinding & command help overlay.
     Help,
+    /// Full-screen "who is hearing me" list + world map (selected row index).
+    HeardMe { sel: usize },
+}
+
+/// Data for the Heard Me screen (only built while it is open).
+#[derive(Debug, Clone)]
+pub struct HeardView {
+    pub enabled: bool,
+    pub live: bool,
+    pub status: String,
+    pub spots: Vec<crate::heardme::HeardSpot>,
+    pub summary: Vec<crate::heardme::BandSummary>,
+    pub total: u64,
+    /// My position (lat, lon) from the configured grid.
+    pub me: Option<(f64, f64)>,
+    pub now_unix: i64,
 }
 
 /// Complete immutable snapshot passed to `ui::render(frame, &UiSnapshot)`.
@@ -234,5 +250,6 @@ pub struct UiSnapshot {
     pub cq_sel: usize,
     pub tx_sel: usize,
     pub modal: ModalState,
+    pub heard: Option<HeardView>,
     pub status_msg: Option<String>,
 }

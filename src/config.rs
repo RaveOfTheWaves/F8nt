@@ -204,6 +204,11 @@ pub struct Config {
     #[arg(long)]
     pub no_answering_machine: bool,
 
+    /// Show who is hearing me from the PSK Reporter MQTT feed (sends your callsign to
+    /// mqtt.pskreporter.info; off by default)
+    #[arg(long)]
+    pub heard_me: bool,
+
     /// Layout: auto (slim below 80 columns), slim (force phone layout) or full
     #[arg(long, default_value = "auto")]
     pub view: String,

@@ -453,6 +453,56 @@ fn hunt_mode_turns_recent_cqs_into_heard_and_clears_on_switch() {
 }
 
 #[test]
+fn heard_me_screen_opens_navigates_and_closes() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use f8nt::heardme::RawSpot;
+    use f8nt::view::ModalState;
+
+    let dir = TempDir::new().unwrap();
+    let mut app = make_app(&dir, &[]);
+    // Off by default: nothing connects, `:heard` just reports.
+    assert!(app.apply_command("heard").contains("OFF"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    for (i, (call, grid)) in [("JA1XYZ", "PM95"), ("G4ABC", "IO91")].iter().enumerate() {
+        app.heard.add(
+            &RawSpot {
+                seq: Some(i as u64),
+                sender: "N0CALL".into(),
+                receiver: (*call).into(),
+                receiver_grid: (*grid).into(),
+                snr_db: -9,
+                band: "20M".into(),
+                mode: "FT8".into(),
+                freq_hz: 14_074_000,
+                time_unix: now - i as i64,
+            },
+            "N0CALL",
+            "FN31",
+        );
+    }
+    let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+    assert!(app.snapshot().heard.is_none(), "view data is only built while open");
+    app.handle_key(key(KeyCode::Char('B')));
+    assert!(matches!(app.modal, ModalState::HeardMe { sel: 0 }));
+    let h = app.snapshot().heard.expect("heard view");
+    assert!(!h.enabled);
+    assert_eq!(h.spots.len(), 2);
+    assert!(h.me.is_some());
+    app.handle_key(key(KeyCode::Char('j')));
+    assert!(matches!(app.modal, ModalState::HeardMe { sel: 1 }));
+    app.handle_key(key(KeyCode::Char('j')));
+    assert!(matches!(app.modal, ModalState::HeardMe { sel: 1 }), "clamped at the last row");
+    app.handle_key(key(KeyCode::Char('c')));
+    assert!(app.heard.is_empty());
+    app.handle_key(key(KeyCode::Esc));
+    assert!(matches!(app.modal, ModalState::None));
+    app.shutdown();
+}
+
+#[test]
 fn stray_finals_do_not_log() {
     let dir = TempDir::new().unwrap();
     let mut app = make_app(&dir, &[]);

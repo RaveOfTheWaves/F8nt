@@ -15,6 +15,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:lever <DIR> [WEIGHT]` | Set a CQ directive priority lever (default weight `100`, e.g. `:lever DX 50`) |
 | `:unlever <DIR>` | Remove a CQ priority lever |
 | `:queue-mode [pounce\|hunt]` | Set (or toggle) the queue calling mode; aliases `:pounce`, `:hunt`; `--queue-mode` |
+| `:heard [on\|off\|clear]` (aliases `:heard-me`, `:heardme`) | Heard Me: status, start/stop the PSK Reporter MQTT subscription for your call, or clear the list; `:save` persists on/off; key `B` opens the screen |
 | `:arm` / `:disarm` | Arm or disarm automatic queue replies |
 | `:halt` | Immediately abort TX and clear active target |
 | `:drop` | Drop active QSO and return to ARMED queue or CQ mode |

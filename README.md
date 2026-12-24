@@ -20,11 +20,12 @@
 - **Pounce and Hunt modes**: the armed queue works in one of two modes, toggled with `P`, `:queue-mode pounce|hunt` or `--queue-mode` (saved by `:save`). **Pounce** (default) replies only when a fresh CQ from a queued station (or a priority-lever match) is heard. **Hunt** also keeps calling queued stations that are still on the roster, working down the queue without waiting for a new CQ. In hunt the Recent CQs pane becomes **Heard** and lists every station decoded transmitting, not just CQs; switching mode clears the roster so it rebuilds fresh. Stations never heard on the current band and mode are skipped. A `[HUNT]` pill shows in the top bar. See [Call queue](docs/manual/call-queue.md).
 - **Phone-friendly slim view**: terminals narrower than 80 columns (a phone in portrait) switch automatically to a stacked layout with the Active QSO block and footer always visible, Band Activity on the left and the queue stacked over Recent CQs on the right. Force it on any screen with `V`, `:view slim` or `--view slim`; see [Getting started](docs/manual/getting-started.md#phone--narrow-terminals-slim-view).
 - **Band Activity**: highlights the station you're working; `→` adds the caller to the queue and `←` adds the station they were calling; `g`/`G` jump to top/bottom, `X X` clears the pane.
+- **Heard Me** (opt-in): press `B` for a live list and world map of every station reporting your signal, from the PSK Reporter MQTT feed; band summary shows which bands are open to you. Sends your callsign to the public feed, so it is off until you enable it (`o` on that screen or `:heard on`). See [Heard Me](docs/manual/heard-me.md).
 - **Answering machine**: stations that call you while you're busy or locked out are parked in a `☎ Answering Machine` pane and answered *before* anything from the call queue (most recent caller first; `Enter` answers one now, `W` or `:am on|off|clear`; the top bar shows `[AM]`/`[AM OFF]`; `:save` remembers on/off). It appears only while someone is waiting, and in the slim view it sits beside the Active QSO block.
 - **Recent CQs**: see CQ directives at a glance, hide stations already logged today (UTC day), and add or remove them from the queue with `→` / `←`. `a` opens the manual add dialog from any pane, and `Enter` calls the highlighted station immediately.
 - **Radio backends**: TCI (ExpertSDR3 / SunSDR2 / Thetis), native FlexRadio SmartSDR, Hamlib `rigctld` + soundcard, direct soundcard with VOX, and a built-in RF simulator.
 - **TX safety**: live power and SWR telemetry, plus automatic abort and lockout above configurable limits (35 W and 2.0 SWR by default). A trip raises a full-screen **TX SAFETY TRIP** pop-up and a terminal bell.
-- **Integrations**: ADIF log, background QRZ Logbook upload, and opt-in PSK Reporter spotting (see [Integrations](#integrations)).
+- **Integrations**: ADIF log, background QRZ Logbook upload, and opt-in PSK Reporter spotting and [Heard Me](docs/manual/heard-me.md) (see [Integrations](#integrations)).
 - **Persistent config**: first-run Quick Start wizard, saved preferences, and restored queue state.
 
 ---
@@ -63,6 +64,7 @@ Inside the TUI, press `?` for the key list, `:` for the command bar, and `H` or 
 | `H` / `Esc` | **Halt TX** immediately (`H` also disarms the queue) |
 | `C` | Call CQ |
 | `S` | Skip the current queue target |
+| `B` | Heard Me: who is hearing you, list + map |
 | `W` | Answering machine on / off |
 | `V` | Layout: auto / slim / full |
 | `F` | Show / hide the per-pane helper footers |
@@ -101,6 +103,7 @@ The full manual lives in [`docs/manual/`](docs/manual/README.md):
 |------|--------------|
 | [Getting started](docs/manual/getting-started.md) | Build, first-run wizard, config and log file locations |
 | [Radio setup](docs/manual/radio-setup.md) | TCI, FlexRadio, Hamlib, direct soundcard (VOX), simulator |
+| [Heard Me](docs/manual/heard-me.md) | Live list and map of who is hearing you (PSK Reporter MQTT, opt-in) |
 | [Call queue](docs/manual/call-queue.md) | Queues, levers, sorting, auto-removal, Recent CQs, [answering machine](docs/manual/call-queue.md#answering-machine), watchdogs |
 | [Keybindings](docs/manual/keybindings.md) | Every key, by pane |
 | [Command bar](docs/manual/commands.md) | Every `:` command |

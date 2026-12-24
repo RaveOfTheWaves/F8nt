@@ -36,4 +36,8 @@ Off by default. When enabled, F8nt reports every station it decodes (callsign, g
 or `--psk-reporter`. It needs `--call` and `--grid` set. Spots are batched about every 2 minutes, and the same call is not re-sent on the same band within 10 minutes. This shares your callsign and grid with a public service, which is why it is opt-in.
 
 
+## Heard Me (PSK Reporter MQTT)
+
+Who is receiving *you* is shown by the opt-in **Heard Me** screen (`B`), fed by the public PSK Reporter MQTT feed. It sends your callsign to `mqtt.pskreporter.info`; see [Heard Me](heard-me.md) for the privacy details, keys and map.
+
 [← Manual index](README.md)

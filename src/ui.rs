@@ -77,6 +77,7 @@ pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
             field_idx,
         } => render_add_call_modal(frame, area, call, note, band, mode, *field_idx),
         ModalState::Help => render_help_modal(frame, area),
+        ModalState::HeardMe { sel } => crate::heard_ui::render_heard_screen(frame, area, snap, *sel),
     }
 
     // Whole-screen green pulse (3 blinks) right after a QSO is logged.
@@ -1080,7 +1081,7 @@ fn render_tx_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool)
 
 /// Selection look: an outline instead of a filled highlight. Focused panes get a bold,
 /// underlined row between `\u{25b6}` and `\u{25c0}` markers; unfocused panes keep just the markers.
-fn outline_style(focused: bool) -> Style {
+pub(crate) fn outline_style(focused: bool) -> Style {
     if focused {
         Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
     } else {
@@ -1705,8 +1706,8 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  h / [ ] / a       Recent CQs: hide logged | retention | queue +/-"),
         Line::from("  [ or K / ] or J   Move selected queue entry up / down"),
         Line::from("  M / E / f / n     FT8/FT4 | Even/Odd | Hold TX freq | Cycle TX turns"),
-        Line::from("  < / > / r         Adjust TX offset (-50/+50 Hz) | Jump to clear TX freq"),
-        Line::from("  - / +             Adjust radio RF power / drive (-5% / +5%)"),
+        Line::from("  < > r / - +       TX offset -/+50 Hz | clear TX freq | RF power -/+5%"),
+        Line::from("  W / P / B         Answering machine | Pounce/Hunt | Heard Me map"),
         Line::from("  : / ? / Q         Command bar       |  Toggle help   | Quit"),
         Line::from(""),
         Line::from(Span::styled(
@@ -1823,6 +1824,7 @@ mod tests {
             answering: vec![],
             am_sel: 0,
             am_enabled: true,
+            heard: None,
             view_mode: crate::view::ViewMode::Auto,
             cq_ttl_s: 600,
             queue_dist_km: vec![Some(1234.0)],
@@ -2128,6 +2130,76 @@ mod tests {
         let (text, bg) = mk(5000, QrzStatus::Failed);
         assert!(text.contains("QSO LOGGED") && text.contains("fail"));
         assert_ne!(bg, Color::Green);
+    }
+
+    fn heard_snapshot(enabled: bool, spots: bool) -> UiSnapshot {
+        let mut snap = sample_snapshot(ModalState::HeardMe { sel: 0 });
+        let now = 1_700_000_000;
+        let mk = |call: &str, grid: &str, band: &str, lat: f64, lon: f64, d: f64| crate::heardme::HeardSpot {
+            call: call.into(),
+            grid: grid.into(),
+            snr_db: -9,
+            band: band.into(),
+            mode: "FT8".into(),
+            freq_hz: 14_074_000,
+            time_unix: now - 30,
+            lat,
+            lon,
+            dist_km: Some(d),
+            bearing_deg: Some(45.0),
+        };
+        let spots = if spots {
+            vec![
+                mk("JA1XYZ", "PM95", "20M", 35.5, 139.5, 10900.0),
+                mk("G4ABC", "IO91", "40M", 51.5, -1.0, 5300.0),
+            ]
+        } else {
+            vec![]
+        };
+        snap.heard = Some(crate::view::HeardView {
+            enabled,
+            live: enabled,
+            status: String::new(),
+            summary: vec![crate::heardme::BandSummary {
+                band: "20M".into(),
+                reporters: 2,
+                farthest_km: Some(10900.0),
+            }],
+            spots,
+            total: 7,
+            me: Some((42.5, -71.0)),
+            now_unix: now,
+        });
+        snap
+    }
+
+    #[test]
+    fn heard_me_screen_lists_and_maps() {
+        for (w, h) in [(120u16, 36u16), (58, 40)] {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let snap = heard_snapshot(true, true);
+            terminal.draw(|f| render(f, &snap)).unwrap();
+            let t = buffer_text(&terminal);
+            assert!(t.contains("Heard Me"), "{w}: title");
+            assert!(t.contains("LIVE"), "{w}: status");
+            assert!(t.contains("JA1XYZ") && t.contains("G4ABC"), "{w}: list rows");
+            assert!(t.contains("10900km"), "{w}: distance");
+            assert!(t.contains("Map"), "{w}: map pane");
+            assert!(t.contains("ME"), "{w}: own marker");
+            assert!(t.contains("20M"), "{w}: band summary");
+        }
+    }
+
+    #[test]
+    fn heard_me_screen_explains_when_off_or_empty() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let snap = heard_snapshot(false, false);
+        terminal.draw(|f| render(f, &snap)).unwrap();
+        let t = buffer_text(&terminal);
+        assert!(t.contains("Heard Me is OFF") && t.contains("Privacy"));
+        let snap = heard_snapshot(true, false);
+        terminal.draw(|f| render(f, &snap)).unwrap();
+        assert!(buffer_text(&terminal).contains("No reports yet"));
     }
 
     #[test]

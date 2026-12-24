@@ -57,6 +57,8 @@ pub struct UserSettings {
     pub hide_helpers: bool,
     #[serde(default)]
     pub no_answering_machine: bool,
+    #[serde(default)]
+    pub heard_me: bool,
     #[serde(default = "default_view")]
     pub view: String,
     #[serde(default = "default_queue_mode")]
@@ -114,6 +116,7 @@ impl Default for UserSettings {
             hide_logged: false,
             hide_helpers: false,
             no_answering_machine: false,
+            heard_me: false,
             view: default_view(),
             queue_mode: default_queue_mode(),
             max_tx_watts: 35.0,
@@ -215,6 +218,7 @@ impl UserSettings {
             hide_logged: cfg.hide_logged,
             hide_helpers: cfg.hide_helpers,
             no_answering_machine: cfg.no_answering_machine,
+            heard_me: cfg.heard_me,
             view: cfg.view.clone(),
             queue_mode: cfg.queue_mode.clone(),
             max_tx_watts: cfg.max_tx_watts,
@@ -332,6 +336,9 @@ impl UserSettings {
         }
         if !cli.has("view") {
             cfg.view = self.view.clone();
+        }
+        if !cli.has("heard_me") {
+            cfg.heard_me = self.heard_me;
         }
         if !cli.has("no_answering_machine") {
             cfg.no_answering_machine = self.no_answering_machine;

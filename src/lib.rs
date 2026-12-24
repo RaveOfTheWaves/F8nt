@@ -6,6 +6,8 @@ pub mod app;
 pub mod band;
 pub mod config;
 pub mod dsp;
+pub mod heard_ui;
+pub mod heardme;
 pub mod pskreporter;
 pub mod qrz;
 pub mod qso;

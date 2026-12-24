@@ -37,6 +37,7 @@ Every flag below can also be saved in `~/.config/f8nt/config.json` (use `:save`,
 | `--qrz-api-key <KEY>` (alias `--qrz-key`) | *(none)* | QRZ.com Logbook API key for automatic QSO upload on completion |
 | `--no-event-log` | off | Don't write the persistent event log |
 | `--view <auto\|slim\|full>` | `auto` | Layout: `auto` uses the slim phone view below 80 columns, `slim` forces it, `full` forces the two-column view |
+| `--heard-me` | off | Start with [Heard Me](heard-me.md) on (subscribes to the PSK Reporter MQTT feed with your callsign) |
 | `--no-answering-machine` | off | Start with the answering machine switched off (`W` toggles; `:save` persists) |
 | `--hide-helpers` | off | Start with the per-pane helper footers hidden (`F` toggles; `:save` persists) |
 | `--psk-reporter` | off | Report heard stations to PSK Reporter (UDP/IPFIX, batched every ~2 min; needs `--call` and `--grid`) |

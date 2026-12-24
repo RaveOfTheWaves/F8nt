@@ -22,7 +22,7 @@ use crate::queue::{CallQueue, QueueAction, QueueKey, QueueSort, RecentCq};
 use crate::radio::{spawn_radio, RadioCommand, RadioEvent, RadioHandle, RadioState};
 use crate::settings::{resolve_config_path, UserSettings};
 use crate::ui::{fmt_expire, fmt_max_calls, fmt_retention};
-use crate::view::{LoggedBanner, QrzStatus, LOGGED_BANNER_MS, DecodeKind, DecodeRow, ModalState, Pane, UiSnapshot};
+use crate::view::{HeardView, LoggedBanner, QrzStatus, LOGGED_BANNER_MS, DecodeKind, DecodeRow, ModalState, Pane, UiSnapshot};
 
 pub const MAX_DECODES: usize = 300;
 pub const MAX_LOG: usize = 200;
@@ -81,6 +81,10 @@ pub struct App {
     pub decoder: DecoderWorker,
     pub qrz: QrzWorker,
     pub psk: PskReporter,
+    pub heard: crate::heardme::HeardStore,
+    heard_client: Option<crate::heardme::HeardMeClient>,
+    heard_live: bool,
+    heard_status: String,
     pub qso: QsoSequencer,
     pub queue: CallQueue,
     pub tx_gain: f32,
@@ -185,6 +189,10 @@ impl App {
             decoder,
             qrz,
             psk,
+            heard: crate::heardme::HeardStore::new(),
+            heard_client: None,
+            heard_live: false,
+            heard_status: String::new(),
             qso,
             queue,
             tx_gain,
@@ -267,6 +275,9 @@ impl App {
         }
         if app.cfg.psk_reporter {
             app.log("PSK Reporter spotting enabled".into());
+        }
+        if app.cfg.heard_me {
+            app.start_heard();
         }
         if let Some(ref key) = app.cfg.qrz_api_key {
             if !key.trim().is_empty() {
@@ -363,6 +374,8 @@ impl App {
             self.log(format!("QUEUE: {msg}"));
             self.state_dirty = true;
         }
+
+        self.drain_heard();
 
         while let Ok(res) = self.psk.result_rx.try_recv() {
             if res.ok {
@@ -1092,6 +1105,7 @@ impl App {
                     self.modal = ModalState::None;
                 }
             }
+            ModalState::HeardMe { sel } => self.handle_heard_key(key, sel),
             ModalState::Command { input } => self.handle_command_key(key, input),
             ModalState::AddCall { call, note, band, mode, field_idx } => {
                 self.handle_add_key(key, call, note, band, mode, field_idx)
@@ -1296,6 +1310,7 @@ impl App {
                 self.qso.tx_even = !self.qso.tx_even;
                 self.status_msg = Some(format!("TX {} slots", if self.qso.tx_even { "even" } else { "odd" }));
             }
+            'B' => self.modal = ModalState::HeardMe { sel: 0 },
             'W' => {
                 let r = self.toggle_am();
                 self.status_msg = Some(r);
@@ -1762,6 +1777,117 @@ impl App {
         }
     }
 
+    /// Start the PSK Reporter MQTT subscription for my callsign (opt-in).
+    fn start_heard(&mut self) {
+        let call = self.cfg.normalized_call();
+        if call.is_empty() {
+            self.heard_status = "set your callsign first".into();
+            return;
+        }
+        if self.heard_client.is_none() {
+            self.heard_client = Some(crate::heardme::HeardMeClient::spawn(&call));
+            self.heard_status = "connecting".into();
+            self.log(format!(
+                "HEARD ME: subscribing to {}:{} for {call} (callsign is sent to the public feed)",
+                crate::heardme::DEFAULT_HOST,
+                crate::heardme::DEFAULT_PORT
+            ));
+        }
+    }
+
+    fn stop_heard(&mut self) {
+        if let Some(mut c) = self.heard_client.take() {
+            c.stop();
+            self.log("HEARD ME: stopped".into());
+        }
+        self.heard_live = false;
+        self.heard_status.clear();
+    }
+
+    fn drain_heard(&mut self) {
+        let mut events = Vec::new();
+        if let Some(c) = &self.heard_client {
+            while let Ok(ev) = c.rx.try_recv() {
+                events.push(ev);
+            }
+        }
+        let call = self.cfg.normalized_call();
+        let grid = self.cfg.normalized_grid();
+        for ev in events {
+            match ev {
+                crate::heardme::HeardEvent::Status { live, detail } => {
+                    if live != self.heard_live || detail != self.heard_status {
+                        self.log(format!("HEARD ME: {detail}"));
+                    }
+                    self.heard_live = live;
+                    self.heard_status = detail;
+                }
+                crate::heardme::HeardEvent::Spot(raw) => {
+                    self.heard.add(&raw, &call, &grid);
+                }
+            }
+        }
+        self.heard.prune(unix_now() as i64);
+    }
+
+    fn heard_view(&self) -> HeardView {
+        let now = unix_now() as i64;
+        HeardView {
+            enabled: self.heard_client.is_some(),
+            live: self.heard_live,
+            status: self.heard_status.clone(),
+            spots: self.heard.sorted(),
+            summary: self.heard.band_summary(now, crate::heardme::SUMMARY_WINDOW_S),
+            total: self.heard.total,
+            me: crate::queue::grid_to_latlon(&self.cfg.normalized_grid()),
+            now_unix: now,
+        }
+    }
+
+    fn toggle_heard(&mut self) -> String {
+        if self.heard_client.is_some() {
+            self.cfg.heard_me = false;
+            self.stop_heard();
+            "Heard Me OFF".into()
+        } else {
+            self.cfg.heard_me = true;
+            self.start_heard();
+            if self.heard_client.is_some() {
+                "Heard Me ON: your callsign is sent to mqtt.pskreporter.info (:save to persist)".into()
+            } else {
+                "Heard Me needs a callsign".into()
+            }
+        }
+    }
+
+    /// Keys inside the Heard Me screen.
+    fn handle_heard_key(&mut self, key: KeyEvent, sel: usize) {
+        let n = self.heard.len();
+        let last = n.saturating_sub(1);
+        let mut new_sel = sel.min(last);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Char('B') => {
+                self.modal = ModalState::None;
+                return;
+            }
+            KeyCode::Down | KeyCode::Char('j') => new_sel = (new_sel + 1).min(last),
+            KeyCode::Up | KeyCode::Char('k') => new_sel = new_sel.saturating_sub(1),
+            KeyCode::Home | KeyCode::Char('g') => new_sel = 0,
+            KeyCode::End | KeyCode::Char('G') => new_sel = last,
+            KeyCode::Char('c') | KeyCode::Char('C') => {
+                let n = self.heard.clear();
+                self.status_msg = Some(format!("Heard Me cleared ({n})"));
+                new_sel = 0;
+            }
+            KeyCode::Char('o') | KeyCode::Char('O') => {
+                let r = self.toggle_heard();
+                self.status_msg = Some(r);
+            }
+            _ => {}
+        }
+        self.modal = ModalState::HeardMe { sel: new_sel };
+    }
+
     fn toggle_am(&mut self) -> String {
         if self.am.disabled {
             self.am.disabled = false;
@@ -2193,6 +2319,30 @@ impl App {
                     "PSK Reporter OFF".into()
                 }
             }
+            "heard" | "heard-me" | "heardme" => match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+                Some("on" | "1" | "true") => {
+                    if self.heard_client.is_none() {
+                        self.toggle_heard()
+                    } else {
+                        "Heard Me already ON".into()
+                    }
+                }
+                Some("off" | "0" | "false") => {
+                    if self.heard_client.is_some() {
+                        self.toggle_heard()
+                    } else {
+                        "Heard Me already OFF".into()
+                    }
+                }
+                Some("clear") => format!("Heard Me cleared ({})", self.heard.clear()),
+                None => format!(
+                    "Heard Me {}: {} stations{}",
+                    if self.heard_client.is_some() { "ON" } else { "OFF" },
+                    self.heard.len(),
+                    if self.heard_status.is_empty() { String::new() } else { format!(" ({})", self.heard_status) }
+                ),
+                _ => "usage: heard [on|off|clear]".into(),
+            },
             "save" => match self.save_user_settings() {
                 Ok(p) => format!("saved settings to {}", p.display()),
                 Err(e) => format!("save failed: {e}"),
@@ -2303,6 +2453,7 @@ impl App {
             cq_sel: self.cq_sel,
             tx_sel: self.tx_sel,
             modal: self.modal.clone(),
+            heard: matches!(self.modal, ModalState::HeardMe { .. }).then(|| self.heard_view()),
             status_msg: self.status_msg.clone(),
         }
     }
@@ -2328,6 +2479,7 @@ impl App {
         s.hide_logged = self.queue.hide_logged;
         s.hide_helpers = !self.show_helpers;
         s.no_answering_machine = self.am.disabled;
+        s.heard_me = self.heard_client.is_some();
         s.view = self.view_mode.label().into();
         s.queue_mode = if self.queue.hunt { "hunt" } else { "pounce" }.into();
         s.queue_max_calls = self.queue.max_calls;
