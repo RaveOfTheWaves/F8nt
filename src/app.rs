@@ -1,6 +1,7 @@
 //! Application controller: owns radio, DSP, decoder, QSO sequencer and call queue,
 //! drives them from `tick()`, handles keyboard input and produces `UiSnapshot`s.
 
+use std::io::Write as _;
 use std::time::Instant;
 
 use chrono::Utc;
@@ -28,6 +29,45 @@ pub const MAX_LOG: usize = 200;
 const FREQ_STEP_HZ: f32 = 50.0;
 const TX_START_WINDOW_S: f64 = 1.5;
 /// How long to wait for the DX's 73 after sending RR73 (about two of their slots).
+const EVENT_LOG_NAME: &str = "f8nt-events.log";
+const EVENT_LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+
+/// Append-only, size-rotated event log on disk (survives restarts).
+struct EventFile {
+    path: std::path::PathBuf,
+    file: Option<std::fs::File>,
+    written: u64,
+}
+
+impl EventFile {
+    fn open(path: std::path::PathBuf) -> Self {
+        let mut f = Self { path, file: None, written: 0 };
+        f.reopen();
+        f
+    }
+
+    fn reopen(&mut self) {
+        self.file = std::fs::OpenOptions::new().create(true).append(true).open(&self.path).ok();
+        self.written = self.file.as_ref().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len());
+    }
+
+    fn write(&mut self, msg: &str) {
+        if self.written >= EVENT_LOG_MAX_BYTES {
+            // Keep one previous generation: f8nt-events.log.1
+            let mut old = self.path.clone().into_os_string();
+            old.push(".1");
+            let _ = std::fs::rename(&self.path, old);
+            self.reopen();
+        }
+        let line = format!("{} {msg}\n", Utc::now().format("%Y-%m-%d %H:%M:%SZ"));
+        if let Some(f) = self.file.as_mut() {
+            if f.write_all(line.as_bytes()).is_ok() {
+                self.written += line.len() as u64;
+            }
+        }
+    }
+}
+
 const FINAL_WAIT: std::time::Duration = std::time::Duration::from_secs(35);
 /// Ignore power/SWR readings this long after key-down (radio ramp-up transient).
 const TX_SAFETY_GRACE: std::time::Duration = std::time::Duration::from_millis(400);
@@ -75,6 +115,7 @@ pub struct App {
     /// True after the first `X` press; a second consecutive `X` clears the queue.
     clear_armed: bool,
     show_helpers: bool,
+    event_file: Option<EventFile>,
     /// Clear-TX-frequency recommendation, re-analyzed once per slot (not every frame).
     rec_tx_freq: Option<f32>,
     pub last_tx_slot_index: Option<u64>,
@@ -160,6 +201,11 @@ impl App {
             log_total: 0,
             clear_armed: false,
             show_helpers: !cfg.hide_helpers,
+            event_file: if cfg.no_event_log {
+                None
+            } else {
+                Some(EventFile::open(cfg.adif.with_file_name(EVENT_LOG_NAME)))
+            },
             rec_tx_freq: None,
             last_tx_slot_index: None,
             pending_73: Vec::new(),
@@ -214,11 +260,19 @@ impl App {
     }
 
     pub fn log(&mut self, msg: String) {
+        self.log_file(&msg);
         self.event_log
             .push(format!("{} {msg}", Utc::now().format("%H:%M:%S")));
         if self.event_log.len() > MAX_LOG {
             let n = self.event_log.len() - MAX_LOG;
             self.event_log.drain(..n);
+        }
+    }
+
+    /// Append a line to the persistent event log only (not shown in the TUI).
+    fn log_file(&mut self, msg: &str) {
+        if let Some(f) = self.event_file.as_mut() {
+            f.write(msg);
         }
     }
 
@@ -617,6 +671,11 @@ impl App {
         batch: &DecodeBatch,
         now: Instant,
     ) {
+        let before = format!(
+            "stage={:?} dx={} rcvd={:?}",
+            self.qso.stage, self.qso.dx_call, self.qso.rst_rcvd
+        );
+        self.log_file(&format!("RX to me from {from} {snr:+} dB: {payload:?} [{before}]"));
         let rec = self.qso.on_directed_to_me(
             from,
             payload,
@@ -2001,5 +2060,34 @@ mod safety_tests {
         keyed(&mut b, 90.0, 5.0);
         b.check_tx_safety();
         assert!(b.tx_lockout.is_none());
+    }
+}
+
+#[cfg(test)]
+mod event_file_tests {
+    use super::*;
+
+    #[test]
+    fn event_file_appends_and_rotates() {
+        let dir = std::env::temp_dir().join(format!("f8nt-evt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("f8nt-events.log");
+        let mut f = EventFile::open(path.clone());
+        f.write("first");
+        f.write("second");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        assert!(text.lines().next().unwrap().ends_with("Z first"), "{text}");
+        // Reopening appends rather than truncating.
+        let mut f = EventFile::open(path.clone());
+        f.write("third");
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 3);
+        // Past the size cap: previous generation kept, new file started.
+        f.written = EVENT_LOG_MAX_BYTES;
+        f.write("after-rotate");
+        let rotated = dir.join("f8nt-events.log.1");
+        assert_eq!(std::fs::read_to_string(&rotated).unwrap().lines().count(), 3);
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

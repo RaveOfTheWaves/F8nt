@@ -23,6 +23,7 @@ f8nt --no-setup     # skip the first-run wizard
 
 | File | Default location |
 |------|------------------|
+| Event log (everything in the TUI Event Log, plus incoming messages addressed to you; UTC timestamps; rotates at 5 MB to `.1`) | `~/.config/f8nt/f8nt-events.log` |
 | Settings (may contain your QRZ key) | `~/.config/f8nt/config.json` |
 | QSO log (ADIF) | `~/.config/f8nt/f8nt.adi` |
 | Queue state | `~/.config/f8nt/f8nt-queue-state.json` |

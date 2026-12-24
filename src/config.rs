@@ -159,6 +159,10 @@ pub struct Config {
     #[arg(long, default_value = "f8nt.adi")]
     pub adif: PathBuf,
 
+    /// Do not write the persistent event log (`f8nt-events.log`, next to the ADIF file)
+    #[arg(long)]
+    pub no_event_log: bool,
+
     /// QRZ.com Logbook API key for automatic QSO upload on completion
     #[arg(long, alias = "qrz-key")]
     pub qrz_api_key: Option<String>,
