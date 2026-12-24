@@ -191,6 +191,7 @@ pub struct UiSnapshot {
 
     // Queue state
     pub armed: bool,
+    pub hunt: bool,
     pub active_queue_call: Option<String>,
     pub active_tx_turns: u32,
     pub tx_turn_limit: u32,

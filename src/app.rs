@@ -155,6 +155,7 @@ impl App {
         queue.hide_logged = cfg.hide_logged;
         queue.max_calls = cfg.queue_max_calls;
         queue.expire_s = cfg.queue_expire;
+        queue.hunt = cfg.queue_mode.eq_ignore_ascii_case("hunt");
         queue.set_watch_bands(cfg.bands.as_deref());
         queue.set_watch_modes(cfg.modes.as_deref());
 
@@ -1277,6 +1278,10 @@ impl App {
                 self.qso.tx_even = !self.qso.tx_even;
                 self.status_msg = Some(format!("TX {} slots", if self.qso.tx_even { "even" } else { "odd" }));
             }
+            'P' => {
+                self.queue.hunt = !self.queue.hunt;
+                self.status_msg = Some(self.queue_mode_msg());
+            }
             'V' => {
                 self.view_mode = self.view_mode.next();
                 self.status_msg = Some(format!("view: {}", self.view_mode.label()));
@@ -1735,6 +1740,14 @@ impl App {
         }
     }
 
+    fn queue_mode_msg(&self) -> String {
+        if self.queue.hunt {
+            "Queue mode: HUNT (keeps calling queued stations heard in Recent CQs)".into()
+        } else {
+            "Queue mode: POUNCE (replies when a queued station's CQ is heard)".into()
+        }
+    }
+
     fn call_station(&mut self, call: &str, grid: Option<&str>, snr: i32, freq: f32, was_even: bool) {
         self.return_to_cq = false;
         self.qso.start_reply_to_cq(call, grid, snr, freq, was_even);
@@ -1871,6 +1884,16 @@ impl App {
                 }
                 None => "usage: unlever DIR".into(),
             },
+            "queue-mode" | "hunt" | "pounce" => {
+                let arg = if cmd == "queue-mode" { args.first().copied() } else { Some(cmd.as_str()) };
+                match arg.map(|a| a.to_ascii_lowercase()).as_deref() {
+                    Some("hunt") => self.queue.hunt = true,
+                    Some("pounce") => self.queue.hunt = false,
+                    None => self.queue.hunt = !self.queue.hunt,
+                    _ => return "usage: queue-mode [pounce|hunt]".into(),
+                }
+                self.queue_mode_msg()
+            }
             "arm" => {
                 self.queue.armed = true;
                 "queue ARMED".into()
@@ -2164,6 +2187,7 @@ impl App {
             tx_gain: self.tx_gain,
             qso_step_attempts: q.step_attempts,
             armed: self.queue.armed,
+            hunt: self.queue.hunt,
             active_queue_call: self.queue.active_call.clone(),
             active_tx_turns: self.queue.active_tx_turns,
             tx_turn_limit: self.queue.tx_turn_limit,
@@ -2256,6 +2280,7 @@ impl App {
         s.hide_logged = self.queue.hide_logged;
         s.hide_helpers = !self.show_helpers;
         s.view = self.view_mode.label().into();
+        s.queue_mode = if self.queue.hunt { "hunt" } else { "pounce" }.into();
         s.queue_max_calls = self.queue.max_calls;
         s.queue_expire = self.queue.expire_s;
         s.arm = self.queue.armed;

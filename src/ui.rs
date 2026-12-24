@@ -282,6 +282,16 @@ fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool) 
     }
     pills.push(Span::raw(" "));
 
+    if snap.armed && snap.hunt {
+        pills.push(Span::styled(
+            "[HUNT]",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+        pills.push(Span::raw(" "));
+    }
     if snap.armed {
         pills.push(Span::styled(
             "[ARMED]",
@@ -1760,6 +1770,7 @@ mod tests {
             tx_gain: 0.5,
             qso_step_attempts: 1,
             armed: true,
+            hunt: false,
             active_queue_call: Some("K1ABC".to_string()),
             active_tx_turns: 1,
             tx_turn_limit: 3,

@@ -8,6 +8,7 @@ The call queue lets F8nt reply to the stations you want, hands-off, while you st
 - **CQ priority levers**: weight CQ directives, for example `:lever DX 50` or `:lever POTA 30`. Higher scores are called first.
 - **Callback pickup**: if a station answers your call, F8nt stays with it until the QSO is logged.
 - **Answering machine first**: stations calling *you* while you are busy are answered before any queue pick; see [Answering machine](#answering-machine).
+- **Pounce / Hunt modes** (`P`, `:queue-mode pounce|hunt`, `--queue-mode`; saved by `:save`): in **pounce** (default) the armed queue replies only when a fresh CQ (heard in the last 45 s) from a queued station or lever match arrives. In **hunt** the queue also keeps calling queued stations whose CQ is still listed in Recent CQs, without waiting for a new CQ, working down the queue in order. Hunt can only call stations F8nt has heard CQ on the current band and mode within the Recent CQs retention (`[`/`]`); stations never heard are skipped. The top bar shows a `[HUNT]` pill when hunting. Watchdogs, skip cooldown and the call-count/unheard removal rules apply in both modes.
 - **Auto-pick** scores fresh CQs on the current band and mode that match a queued call or lever. Stations already worked today on that band are skipped unless `--call-b4` is set.
 
 ## What the pane shows

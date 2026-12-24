@@ -195,6 +195,11 @@ pub struct Config {
     #[arg(long)]
     pub hide_helpers: bool,
 
+    /// Queue calling mode: pounce (reply when a queued station's CQ is heard) or hunt
+    /// (keep calling queued stations heard recently, without waiting for a new CQ)
+    #[arg(long, default_value = "pounce")]
+    pub queue_mode: String,
+
     /// Layout: auto (slim below 80 columns), slim (force phone layout) or full
     #[arg(long, default_value = "auto")]
     pub view: String,

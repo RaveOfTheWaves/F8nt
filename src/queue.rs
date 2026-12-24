@@ -227,6 +227,9 @@ pub struct CallQueue {
     pub my_grid: String,
 
     pub armed: bool,
+    /// Hunt mode: keep calling queued stations we have heard CQ (even if not fresh)
+    /// instead of waiting for a new CQ trigger (pounce mode).
+    pub hunt: bool,
     pub tx_turn_limit: u32,
     pub silence_timeout_s: u64,
     pub cq_ttl_s: u64,
@@ -266,6 +269,7 @@ impl CallQueue {
             watch_modes: HashSet::new(),
             call_b4,
             armed,
+            hunt: false,
             tx_turn_limit,
             silence_timeout_s,
             cq_ttl_s,
@@ -771,10 +775,13 @@ impl CallQueue {
 
         let mut best: Option<(i64, RecentCq, String, Option<QueueKey>)> = None;
         for cq in self.recent_cqs.values() {
-            if now.saturating_duration_since(cq.last_seen) > fresh {
-                continue;
-            }
+            let stale = now.saturating_duration_since(cq.last_seen) > fresh;
             if let Some((score, reason, key)) = self.score_cq(cq, &b, &m) {
+                // Pounce: only fresh CQs. Hunt: stale queued stations are also fair game.
+                if stale && !(self.hunt && key.is_some()) {
+                    continue;
+                }
+                let reason = if stale { format!("hunt: {reason}") } else { reason };
                 if best.as_ref().map(|x| score > x.0).unwrap_or(true) {
                     best = Some((score, cq.clone(), reason, key));
                 }
@@ -1001,6 +1008,28 @@ mod tests {
         q.sort = QueueSort::Far;
         assert_eq!(order(&q)[3], "DD4DD");
         assert_ne!(order(&q)[0], "BB2BB");
+    }
+
+    #[test]
+    fn hunt_calls_stale_queued_cq_but_pounce_does_not() {
+        let mut q = CallQueue::new(3, 90, 3600, false, true);
+        q.add("K1ABC", "", QueueKey::any());
+        let heard = Instant::now();
+        q.on_decode_cq(
+            "K1ABC", Some("FN42".into()), None, "CQ K1ABC FN42".into(),
+            -8, 0.1, 1200.0, "20M", "FT8", true, heard,
+        );
+        let later = heard + Duration::from_secs(PRIORITY_FRESH_S + 60);
+        assert!(q.try_pick_next("20M", "FT8", false, later).is_none());
+        q.hunt = true;
+        let act = q.try_pick_next("20M", "FT8", false, later).unwrap();
+        match act {
+            QueueAction::ReplyToCq { cq, reason, .. } => {
+                assert_eq!(cq.call, "K1ABC");
+                assert!(reason.starts_with("hunt:"));
+            }
+            _ => panic!("expected ReplyToCq"),
+        }
     }
 
     #[test]
