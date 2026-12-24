@@ -532,7 +532,7 @@ impl CallQueue {
     }
 
     pub const MAX_CALLS_STEPS: [u32; 6] = [0, 1, 2, 3, 5, 10];
-    pub const EXPIRE_STEPS_S: [u64; 7] = [0, 300, 900, 1800, 3600, 7200, 21600];
+    pub const EXPIRE_STEPS_S: [u64; 8] = [0, 300, 600, 900, 1800, 3600, 7200, 21600];
 
     /// Cycle "remove after N calls" through its presets; returns the new value.
     pub fn cycle_max_calls(&mut self) -> u32 {

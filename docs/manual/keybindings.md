@@ -41,7 +41,7 @@ Press `?` inside the TUI at any time to open the in-app help overlay. Keys depen
 | `x` / `Delete` | Remove the highlighted entry (works during an active QSO) |
 | `X` (twice) | Clear the whole queue (any other key cancels) |
 | `m` | Cycle "remove after N calls" (Off, 1, 2, 3, 5, 10) |
-| `t` | Cycle "remove if unheard for…" (Off, 5m, 15m, 30m, 1h, 2h, 6h) |
+| `t` | Cycle "remove if unheard for…" (Off, 5m, 10m, 15m, 30m, 1h, 2h, 6h) |
 | `[` / `K` and `]` / `J` | Move the entry up / down (only in `0:Manual` sort) |
 
 ## Band Activity pane

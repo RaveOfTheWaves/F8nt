@@ -33,7 +33,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:psk [on\|off]` (alias `:pskreporter`) | Toggle PSK Reporter spotting of heard stations (`:save` to persist) |
 | `:sort [manual\|called-low\|called-high\|loud\|soft\|near\|far]` | Sort the Call Queue pane (keys `0`–`6` when the Queue pane is focused); distance uses your `--grid` |
 | `:queue-max-calls <N>` | Remove a queued call after N calls without a QSO (0 = never); key `m` cycles Off/1/2/3/5/10 in the Queue pane; `--queue-max-calls` |
-| `:queue-expire <SEC>` | Remove a queued call not heard for SEC seconds (0 = never); key `t` cycles Off/5m/15m/30m/1h/2h/6h; `--queue-expire` |
+| `:queue-expire <SEC>` | Remove a queued call not heard for SEC seconds (0 = never); key `t` cycles Off/5m/10m/15m/30m/1h/2h/6h; `--queue-expire` |
 | `:max-watts <W>` / `:max-swr <X>` | Set the TX safety limits (`0` = off; `:save` to persist) |
 | `:safety [reset]` | Show limits/lockout; `reset` (or key `T`) clears a safety lockout |
 | `:hide-logged [on\|off]` | Hide stations already logged today (UTC day, per band) from Recent CQs; key `h` in that pane; `--hide-logged` / saved by `:save` |
