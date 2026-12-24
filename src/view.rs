@@ -152,6 +152,8 @@ pub struct UiSnapshot {
     pub queue_max_calls: u32,
     pub queue_expire_s: u64,
     pub hide_logged: bool,
+    /// Show the per-pane helper footers (toggle with `F`).
+    pub show_helpers: bool,
     pub cq_ttl_s: u64,
     /// Distance in km per queue entry (same order as `queue_entries`).
     pub queue_dist_km: Vec<Option<f64>>,

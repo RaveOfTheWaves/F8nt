@@ -621,10 +621,17 @@ fn message_involves(message: &str, call: &str) -> bool {
 
 fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     let focused = snap.focused == Pane::BandActivity;
-    let mut block = pane_block(format!(" Band Activity ({}) ", snap.decodes.len()), focused);
-    if focused {
-        block = block.title_bottom(" g/G:Top/Bottom  X X:Clear ");
-    }
+    let block = pane_block(format!(" Band Activity ({}) ", snap.decodes.len()), focused);
+    let full_inner = block.inner(area);
+    frame.render_widget(block, area);
+    let (area, helper_area) = if snap.show_helpers && full_inner.height >= 4 {
+        (
+            Rect { height: full_inner.height - 1, ..full_inner },
+            Some(Rect { y: full_inner.y + full_inner.height - 1, height: 1, ..full_inner }),
+        )
+    } else {
+        (full_inner, None)
+    };
 
     let header = Row::new(vec![
         Cell::from("UTC"),
@@ -677,7 +684,6 @@ fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         ],
     )
     .header(header)
-    .block(block)
     .row_highlight_style(
         Style::default()
             .bg(if focused {
@@ -694,6 +700,16 @@ fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         state.select(Some(sel));
     }
     frame.render_stateful_widget(table, area, &mut state);
+    if let Some(h) = helper_area {
+        let line = Line::from(vec![
+            Span::styled("g/G:Top/Bottom", Style::default().fg(Color::Gray)),
+            Span::raw("  "),
+            Span::styled("X X:Clear", Style::default().fg(Color::Red)),
+            Span::raw("  "),
+            Span::styled("Enter:Call", Style::default().fg(Color::Yellow)),
+        ]);
+        frame.render_widget(Paragraph::new(line), h);
+    }
 }
 
 fn render_tx_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
@@ -891,7 +907,13 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         return;
     }
     // Two bottom rows when there's room: sort/clear row + removal-rule row.
-    let footer_rows: u16 = if inner.height >= 5 { 2 } else { 1 };
+    let footer_rows: u16 = if !snap.show_helpers {
+        0
+    } else if inner.height >= 5 {
+        2
+    } else {
+        1
+    };
     let list_area = Rect { height: inner.height - footer_rows, ..inner };
     let footer_area = Rect { y: inner.y + inner.height - 1, height: 1, ..inner };
     if footer_rows == 2 {
@@ -924,7 +946,9 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         footer.push(Span::raw(" "));
     }
     footer.push(Span::styled("X:Clear", Style::default().fg(Color::Red)));
-    frame.render_widget(Paragraph::new(Line::from(footer)), footer_area);
+    if footer_rows > 0 {
+        frame.render_widget(Paragraph::new(Line::from(footer)), footer_area);
+    }
 
     if snap.queue_entries.is_empty() {
         let empty = Paragraph::new(" (queue empty — press 'a' to add call or :add CALL)")
@@ -1030,7 +1054,8 @@ fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     if inner.height < 2 {
         return;
     }
-    let list_area = Rect { height: inner.height - 1, ..inner };
+    let helper_rows: u16 = if snap.show_helpers { 1 } else { 0 };
+    let list_area = Rect { height: inner.height - helper_rows, ..inner };
     let footer_area = Rect { y: inner.y + inner.height - 1, height: 1, ..inner };
 
     // Bottom bar: hide-logged toggle + retention duration.
@@ -1052,7 +1077,9 @@ fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         Span::raw("  "),
         Span::styled("a:Queue +/-", Style::default().fg(Color::Yellow)),
     ]);
-    frame.render_widget(Paragraph::new(footer), footer_area);
+    if snap.show_helpers {
+        frame.render_widget(Paragraph::new(footer), footer_area);
+    }
 
     if snap.recent_cqs.is_empty() {
         let msg = if snap.hide_logged {
@@ -1213,6 +1240,8 @@ fn render_footer(frame: &mut Frame, full: Rect, snap: &UiSnapshot) {
             let hints = Line::from(vec![
                 Span::styled(" Tab", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
                 Span::raw(":Pane "),
+                Span::styled("F", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                Span::raw(":Helpers "),
                 Span::styled("A", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
                 Span::raw(":Arm "),
                 Span::styled("T", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
@@ -1463,6 +1492,7 @@ mod tests {
             queue_max_calls: 3,
             queue_expire_s: 1800,
             hide_logged: false,
+            show_helpers: true,
             cq_ttl_s: 600,
             queue_dist_km: vec![Some(1234.0)],
             levers: vec![("DX".to_string(), 50), ("POTA".to_string(), 30)],
@@ -1593,6 +1623,30 @@ mod tests {
         assert!(text.contains("Up 01:02:05"), "missing run time");
         assert!(text.contains("Session QSOs 4"), "missing session count");
         assert!(text.contains("Log 128"), "missing log total");
+    }
+
+    #[test]
+    fn helper_footers_toggle_but_main_footer_stays() {
+        let draw = |show: bool| {
+            let backend = TestBackend::new(140, 40);
+            let mut terminal = Terminal::new(backend).unwrap();
+            let mut snap = sample_snapshot(ModalState::None);
+            snap.show_helpers = show;
+            terminal.draw(|f| render(f, &snap)).unwrap();
+            buffer_text(&terminal)
+        };
+        let on = draw(true);
+        assert!(on.contains("g/G:Top/Bottom"), "band activity footer missing");
+        assert!(on.contains("x:Remove selected"), "queue footer missing");
+        assert!(on.contains("a:Queue +/-"), "recent CQs footer missing");
+        let off = draw(false);
+        assert!(!off.contains("g/G:Top/Bottom"));
+        assert!(!off.contains("x:Remove selected"));
+        assert!(!off.contains("a:Queue +/-"));
+        for t in [&on, &off] {
+            assert!(t.contains(":Helpers"), "main footer must show the toggle key");
+            assert!(t.contains(":Quit"), "main footer must always be visible");
+        }
     }
 
     #[test]

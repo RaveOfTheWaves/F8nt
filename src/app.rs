@@ -74,6 +74,7 @@ pub struct App {
     log_total: u32,
     /// True after the first `X` press; a second consecutive `X` clears the queue.
     clear_armed: bool,
+    show_helpers: bool,
     pub last_tx_slot_index: Option<u64>,
     /// Courtesy 73s owed to already-logged stations that keep repeating RRR/RR73
     /// while we are busy with someone else: (call, tx_even).
@@ -156,6 +157,7 @@ impl App {
             session_qsos: 0,
             log_total: 0,
             clear_armed: false,
+            show_helpers: true,
             last_tx_slot_index: None,
             pending_73: Vec::new(),
             tx_is_courtesy_73: false,
@@ -1013,6 +1015,13 @@ impl App {
                     self.set_queue_sort(s);
                 }
             }
+            'F' => {
+                self.show_helpers = !self.show_helpers;
+                self.status_msg = Some(format!(
+                    "pane helper footers {}",
+                    if self.show_helpers { "shown" } else { "hidden" }
+                ));
+            }
             'g' => self.jump_selection(false),
             'G' => self.jump_selection(true),
             'X' if self.focused == Pane::BandActivity => self.clear_activity_confirm(),
@@ -1831,6 +1840,7 @@ impl App {
             queue_max_calls: self.queue.max_calls,
             queue_expire_s: self.queue.expire_s,
             hide_logged: self.queue.hide_logged,
+            show_helpers: self.show_helpers,
             cq_ttl_s: self.queue.cq_ttl_s,
             queue_dist_km: self
                 .queue
