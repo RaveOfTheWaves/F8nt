@@ -17,10 +17,11 @@
 - **FT8 and FT4, standalone**: real-time UTC slot clock, background decoder, TX waveform generator, and a live waterfall with RX/TX markers and a recommended clear TX frequency.
 - **Automatic QSO sequencer**: WSJT-X-style `Tx1`–`Tx6` with Auto-Seq, Hold TX Freq, even/odd slot handling, and automatic ADIF logging. A green banner and screen flash confirm every logged QSO.
 - **Call queue**: per-band/mode queues, CQ priority levers (`DX`, `POTA`…), callback pickup, sorting by times called, signal, or distance, and auto-removal by call count or time since last heard.
+- **Band Activity**: highlights the station you're working; `g`/`G` jump to top/bottom, `X X` clears the pane.
 - **Recent CQs**: see CQ directives at a glance, hide stations already logged today (UTC day), and add or remove them from the queue with one key.
 - **Radio backends**: TCI (ExpertSDR3 / SunSDR2 / Thetis), native FlexRadio SmartSDR, Hamlib `rigctld` + soundcard, direct soundcard with VOX, and a built-in RF simulator.
 - **TX safety**: live power and SWR telemetry, plus automatic abort and lockout above configurable limits (35 W and 2.0 SWR by default).
-- **Integrations**: ADIF log, background QRZ Logbook upload, and opt-in PSK Reporter spotting.
+- **Integrations**: ADIF log, background QRZ Logbook upload, and opt-in PSK Reporter spotting (see [Integrations](#integrations)).
 - **Persistent config**: first-run Quick Start wizard, saved preferences, and restored queue state.
 
 ---
@@ -43,6 +44,28 @@ cargo run --release -- --call W1AW --grid FN31 --radio sim --band 20m --mode ft8
 Connecting a real radio takes one flag (`--radio tci | flex | hamlib | audio`); see [radio setup](docs/manual/radio-setup.md).
 
 Inside the TUI, press `?` for the key list, `:` for the command bar, and `H` or `Esc` to halt transmission immediately.
+
+---
+
+## Integrations
+
+**QRZ Logbook** (optional): paste your QRZ Logbook API key and each logged QSO uploads in the background.
+
+```text
+:qrz-key YOUR-KEY     # then :save      (or start with --qrz-api-key)
+```
+
+The key is stored in plain text in `~/.config/f8nt/config.json` (mode `0600`, git-ignored). Never commit or share that file.
+
+**PSK Reporter** (optional, **off by default**): reports the stations you decode to [pskreporter.info](https://pskreporter.info).
+
+```text
+:psk on               # then :save      (or start with --psk-reporter)
+```
+
+This publishes your callsign and grid, plus what you hear, to a public service. Spot packets are built from the published IPFIX format but have not yet been verified against the live server, so confirm your spots appear on the PSK Reporter site.
+
+Details: [Logging and integrations](docs/manual/integrations.md).
 
 ---
 
