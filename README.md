@@ -30,6 +30,55 @@
 
 ---
 
+## How the queue picks stations
+
+The Call Queue is called **top-down in the order the pane shows it**: the sort (`0`–`6`) is the priority, and `o` switches to a random pick. Priority levers always go first. Full details are in the [call queue manual](docs/manual/call-queue.md#priority-and-sorting-at-a-glance).
+
+```mermaid
+flowchart TD
+    A([Sequencer free, queue armed]) --> L{TX locked out?}
+    L -- yes --> Z([Do nothing])
+    L -- no --> AM{Answering machine has a caller?}
+    AM -- yes --> ANS([Answer that caller first])
+    AM -- no --> BUSY{In a QSO?}
+    BUSY -- yes --> Z
+    BUSY -- no --> ORD
+
+    subgraph ORD [1. Build the calling order]
+        direction TB
+        S1["All queues, ordered by the active sort<br/>0 Manual, 1 Called up, 2 Called down,<br/>3 Loud, 4 Soft, 5 Near, 6 Far"] --> S2["Keep entries whose queue matches<br/>the current band and mode"]
+        S2 --> S3["Rank = position in that list<br/>top row = rank 1"]
+    end
+
+    ORD --> CAND
+
+    subgraph CAND [2. Find eligible stations]
+        direction TB
+        C1["Each station in Recent CQs or Heard"] --> C2{"Right band and mode,<br/>not worked today<br/>unless call-b4,<br/>not in skip cooldown?"}
+        C2 -- no --> C3([Ignore])
+        C2 -- yes --> C4{"Heard in the last 45 s?"}
+        C4 -- no --> C5{"Hunt mode and<br/>queued?"}
+        C5 -- no --> C3
+        C5 -- yes --> C6([Eligible])
+        C4 -- yes --> C7{"Queued or<br/>matches a lever?"}
+        C7 -- no --> C3
+        C7 -- yes --> C6
+    end
+
+    CAND --> LV{"Any eligible station<br/>matches a priority lever?"}
+    LV -- yes --> LVPICK(["Call the highest lever weight"])
+    LV -- no --> RND{"Random pick on?<br/>key o"}
+    RND -- yes --> RPICK(["Call a random eligible queued station"])
+    RND -- no --> TPICK(["Call the eligible station<br/>highest in the queue, rank 1 first"])
+
+    LVPICK --> GO
+    RPICK --> GO
+    TPICK --> GO
+    GO(["Send Tx1 and count the attempt"])
+```
+
+---
+
 ## Quick Start
 
 ```bash
