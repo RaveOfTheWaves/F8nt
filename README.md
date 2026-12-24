@@ -48,6 +48,27 @@ Connecting a real radio takes one flag (`--radio tci | flex | hamlib | audio`); 
 
 Inside the TUI, press `?` for the key list, `:` for the command bar, and `H` or `Esc` to halt transmission immediately.
 
+### Quick keys
+
+| Key | Action |
+|-----|--------|
+| `?` / `:` | Help overlay / command bar |
+| `Tab` / `Shift-Tab` | Cycle panes |
+| `Enter` | Call the highlighted station |
+| `→` / `←` | Add / remove from the queue (Recent CQs); add caller / target (Band Activity) |
+| `a` / `+` | Manual add dialog / add all Recent CQs to the queue |
+| `A` | Arm / disarm the call queue |
+| `P` | Queue mode: **pounce** (reply on a fresh CQ) / **hunt** (keep calling queued stations) |
+| `T` | Enable / disable TX |
+| `H` / `Esc` | **Halt TX** immediately (`H` also disarms the queue) |
+| `C` | Call CQ |
+| `S` | Skip the current queue target |
+| `W` | Answering machine on / off |
+| `V` | Layout: auto / slim / full |
+| `F` | Show / hide the per-pane helper footers |
+
+Every key and command is listed in the [keybindings](docs/manual/keybindings.md) and [commands](docs/manual/commands.md) references.
+
 ---
 
 ## Integrations
