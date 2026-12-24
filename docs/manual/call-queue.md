@@ -13,6 +13,61 @@ The call queue lets F8nt reply to the stations you want, hands-off, while you st
 - **Random pick** (`o` in the Queue pane, `:queue-pick top|random`, `--queue-pick`; saved by `:save`): instead of the top entry, call a **random** eligible queued station each time. Levers still go first. The pane title shows `RANDOM` while it is on.
 - **Auto-pick** scores fresh CQs on the current band and mode that match a queued call or lever. Stations already worked today on that band are skipped unless `--call-b4` is set.
 
+## Priority and sorting at a glance
+
+The sort decides the **order** of the queue; calling walks that order from the top. This is the whole decision, run each time the sequencer is free:
+
+```mermaid
+flowchart TD
+    A([Sequencer free, queue armed]) --> L{TX locked out?}
+    L -- yes --> Z([Do nothing])
+    L -- no --> AM{Answering machine has a caller?}
+    AM -- yes --> ANS([Answer that caller first])
+    AM -- no --> BUSY{In a QSO?}
+    BUSY -- yes --> Z
+    BUSY -- no --> ORD
+
+    subgraph ORD [1. Build the calling order]
+        direction TB
+        S1["All queues, ordered by the active sort<br/>0 Manual, 1 Called up, 2 Called down,<br/>3 Loud, 4 Soft, 5 Near, 6 Far"] --> S2["Keep entries whose queue matches<br/>the current band and mode"]
+        S2 --> S3["Rank = position in that list<br/>top row = rank 1"]
+    end
+
+    ORD --> CAND
+
+    subgraph CAND [2. Find eligible stations]
+        direction TB
+        C1["Each station in Recent CQs or Heard"] --> C2{"Right band and mode,<br/>not worked today<br/>unless call-b4,<br/>not in skip cooldown?"}
+        C2 -- no --> C3([Ignore])
+        C2 -- yes --> C4{"Heard in the last 45 s?"}
+        C4 -- no --> C5{"Hunt mode and<br/>queued?"}
+        C5 -- no --> C3
+        C5 -- yes --> C6([Eligible])
+        C4 -- yes --> C7{"Queued or<br/>matches a lever?"}
+        C7 -- no --> C3
+        C7 -- yes --> C6
+    end
+
+    CAND --> LV{"Any eligible station<br/>matches a priority lever?"}
+    LV -- yes --> LVPICK(["Call the highest lever weight"])
+    LV -- no --> RND{"Random pick on?<br/>key o"}
+    RND -- yes --> RPICK(["Call a random eligible queued station"])
+    RND -- no --> TPICK(["Call the eligible station<br/>highest in the queue, rank 1 first"])
+
+    LVPICK --> GO
+    RPICK --> GO
+    TPICK --> GO
+    GO(["Send Tx1 and count the attempt"])
+```
+
+Reading it:
+
+- **Sort is priority.** Changing the sort (`0`–`6`) reorders both the pane and the calling order. Stations with no known SNR or grid sort last.
+- **Top-down means top among stations that are on the air.** If rank 1 is not being heard, rank 2 is called, and so on. Pounce only counts CQs heard in the last 45 seconds; Hunt also counts queued stations still on the roster.
+- **Levers always win.** A CQ whose directive matches a lever (`:lever DX 50`) is called before any queue entry, whatever the sort or random setting.
+- **Random** replaces only the last step: instead of the top eligible station, any eligible queued station is chosen.
+- **After a call**, the watchdogs, skip cooldown and the "remove after N calls" and "unheard" rules (see below) rotate to the next station.
+
 ## What the pane shows
 
 Each row: `[band/mode] CALL (note) [calls] SNR distance`. The calls count `[n]` is how many times you've called that station. SNR and grid come from the last time F8nt decoded it; distance is measured from your `--grid`.
