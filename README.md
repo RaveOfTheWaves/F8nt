@@ -20,7 +20,7 @@
 - **Band Activity**: highlights the station you're working; `g`/`G` jump to top/bottom, `X X` clears the pane.
 - **Recent CQs**: see CQ directives at a glance, hide stations already logged today (UTC day), and add or remove them from the queue with one key.
 - **Radio backends**: TCI (ExpertSDR3 / SunSDR2 / Thetis), native FlexRadio SmartSDR, Hamlib `rigctld` + soundcard, direct soundcard with VOX, and a built-in RF simulator.
-- **TX safety**: live power and SWR telemetry, plus automatic abort and lockout above configurable limits (35 W and 2.0 SWR by default).
+- **TX safety**: live power and SWR telemetry, plus automatic abort and lockout above configurable limits (35 W and 2.0 SWR by default). A trip raises a full-screen **TX SAFETY TRIP** pop-up and a terminal bell.
 - **Integrations**: ADIF log, background QRZ Logbook upload, and opt-in PSK Reporter spotting (see [Integrations](#integrations)).
 - **Persistent config**: first-run Quick Start wizard, saved preferences, and restored queue state.
 
