@@ -364,15 +364,18 @@ fn a_on_recent_cq_unadds_and_x_removes_queue_entry() {
     app.process_batch(batch(&[("CQ K1ABC FN42", -8, 1200.0)], true));
     app.focused = Pane::RecentCqs;
 
-    // Not queued yet: 'a' opens the add modal prefilled with the CQ's call.
+    let arrow = |c| KeyEvent::new(c, KeyModifiers::NONE);
+    // 'a' is the global manual add: the modal opens blank in every pane.
     app.handle_key(key('a'));
-    assert!(matches!(app.modal, ModalState::AddCall { ref call, .. } if call == "K1ABC"));
+    assert!(matches!(app.modal, ModalState::AddCall { ref call, .. } if call.is_empty()));
     app.modal = ModalState::None;
-    app.apply_command("add K1ABC");
-    assert_eq!(app.queue.flat_entries().len(), 1);
 
-    // Already queued: 'a' un-adds it.
-    app.handle_key(key('a'));
+    // Right arrow adds the highlighted CQ straight to the queue; a second press is a no-op.
+    app.handle_key(arrow(KeyCode::Right));
+    app.handle_key(arrow(KeyCode::Right));
+    assert_eq!(app.queue.flat_entries().len(), 1);
+    // Left arrow removes it again.
+    app.handle_key(arrow(KeyCode::Left));
     assert!(app.queue.flat_entries().is_empty());
     assert!(matches!(app.modal, ModalState::None));
 
@@ -413,5 +416,38 @@ fn rr73_from_the_dx_logs_with_their_report() {
     app.process_batch(batch(&[("N0CALL K1ABC RR73", -8, 1200.0)], true));
     let adif = std::fs::read_to_string(dir.path().join("log.adi")).unwrap();
     assert!(adif.contains("K1ABC") && adif.contains("Rcvd: -10"), "{adif}");
+    app.shutdown();
+}
+
+#[test]
+fn band_activity_arrows_add_caller_and_target() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use f8nt::view::Pane;
+
+    let arrow = |c| KeyEvent::new(c, KeyModifiers::NONE);
+    let dir = TempDir::new().unwrap();
+    let mut app = make_app(&dir, &[]);
+    app.focused = Pane::BandActivity;
+    let calls = |app: &f8nt::app::App| -> Vec<String> {
+        let mut v: Vec<String> = app.queue.flat_entries().into_iter().map(|(_, e)| e.call).collect();
+        v.sort();
+        v
+    };
+
+    // "W5ABC K1XYZ -10": K1XYZ is calling W5ABC. Right = caller, Left = target.
+    app.process_batch(batch(&[("W5ABC K1XYZ -10", -10, 1200.0)], true));
+    app.decode_sel = 0;
+    app.handle_key(arrow(KeyCode::Right));
+    assert_eq!(calls(&app), vec!["K1XYZ"]);
+    app.handle_key(arrow(KeyCode::Left));
+    assert_eq!(calls(&app), vec!["K1XYZ", "W5ABC"]);
+
+    // A CQ has no target: Left adds nothing, Right adds the CQing station.
+    app.process_batch(batch(&[("CQ N2CQ FN20", -8, 1500.0)], false));
+    app.decode_sel = 0;
+    app.handle_key(arrow(KeyCode::Left));
+    assert_eq!(calls(&app).len(), 2);
+    app.handle_key(arrow(KeyCode::Right));
+    assert_eq!(calls(&app), vec!["K1XYZ", "N2CQ", "W5ABC"]);
     app.shutdown();
 }

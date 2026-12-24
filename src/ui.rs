@@ -829,9 +829,11 @@ fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: 
     frame.render_stateful_widget(table, area, &mut state);
     if let Some(h) = helper_area {
         let line = Line::from(vec![
-            Span::styled("g/G:Top/Bottom", Style::default().fg(Color::Gray)),
+            Span::styled("g/G:Top/Bot", Style::default().fg(Color::Gray)),
             Span::raw("  "),
             Span::styled("X X:Clear", Style::default().fg(Color::Red)),
+            Span::raw("  "),
+            Span::styled("\u{2192}:Caller \u{2190}:Target", Style::default().fg(Color::Yellow)),
             Span::raw("  "),
             Span::styled("Enter:Call", Style::default().fg(Color::Yellow)),
         ]);
@@ -1242,7 +1244,9 @@ fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot, sli
             Style::default().fg(Color::Gray),
         ),
         Span::raw("  "),
-        Span::styled("a:Queue +/-", Style::default().fg(Color::Yellow)),
+        Span::styled("\u{2192}:Add \u{2190}:Del", Style::default().fg(Color::Yellow)),
+        Span::raw("  "),
+        Span::styled("a:Manual", Style::default().fg(Color::Gray)),
     ]);
     if snap.show_helpers {
         frame.render_widget(Paragraph::new(footer), footer_area);
@@ -1913,13 +1917,13 @@ mod tests {
             buffer_text(&terminal)
         };
         let on = draw(true);
-        assert!(on.contains("g/G:Top/Bottom"), "band activity footer missing");
+        assert!(on.contains("g/G:Top/Bot"), "band activity footer missing");
         assert!(on.contains("x:Remove selected"), "queue footer missing");
-        assert!(on.contains("a:Queue +/-"), "recent CQs footer missing");
+        assert!(on.contains("\u{2192}:Add"), "recent CQs footer missing");
         let off = draw(false);
-        assert!(!off.contains("g/G:Top/Bottom"));
+        assert!(!off.contains("g/G:Top/Bot"));
         assert!(!off.contains("x:Remove selected"));
-        assert!(!off.contains("a:Queue +/-"));
+        assert!(!off.contains("\u{2192}:Add"));
         for t in [&on, &off] {
             assert!(t.contains(":Helpers"), "main footer must show the toggle key");
             assert!(t.contains(":Quit"), "main footer must always be visible");

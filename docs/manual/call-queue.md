@@ -4,7 +4,7 @@ The call queue lets F8nt reply to the stations you want, hands-off, while you st
 
 ## How it picks stations
 
-- **Per band / per mode queues**: `20M/FT8`, `40M/FT8`, `20M/FT4`, or the wildcard `ANY/ANY`. Add with `a` or `:add CALL [--band B] [--mode M] [note]`.
+- **Per band / per mode queues**: `20M/FT8`, `40M/FT8`, `20M/FT4`, or the wildcard `ANY/ANY`. Add with `a` (manual dialog), the arrow keys in Recent CQs / Band Activity, or `:add CALL [--band B] [--mode M] [note]`.
 - **CQ priority levers**: weight CQ directives, for example `:lever DX 50` or `:lever POTA 30`. Higher scores are called first.
 - **Callback pickup**: if a station answers your call, F8nt stays with it until the QSO is logged.
 - **Auto-pick** scores fresh CQs on the current band and mode that match a queued call or lever. Stations already worked today on that band are skipped unless `--call-b4` is set.
@@ -40,7 +40,8 @@ Stations with no known SNR or grid always sort last. Sorting changes the display
 
 Lists the CQs heard recently on this band and mode, newest first. The columns are call, **CQ directive** (POTA, DX, SOTA…), grid, SNR, audio frequency and age. Markers: `[Q]` already in your queue, `[B4]` already logged today.
 
-- `a` adds the highlighted CQ to the queue, or removes it if it is already queued.
+- `Right` adds the highlighted CQ to the queue; `Left` removes it. `a` opens the manual add dialog.
+- `Enter` calls the highlighted station immediately.
 - `h` hides stations already logged today. "Today" is the UTC day and resets at 00:00 UTC.
 - `[` / `]` change how long CQs stay in the list (also `:cq-ttl SEC`, `--cq-ttl`).
 

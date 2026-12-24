@@ -12,8 +12,9 @@ Press `?` inside the TUI at any time to open the in-app help overlay. Keys depen
 | `F` | Show / hide the per-pane helper footers (Band Activity, Call Queue, Recent CQs); the main bottom bar always stays. Saved by `:save` |
 | `g` / `G` (or `Home` / `End`) | Jump to the top / bottom row of the focused pane |
 | `X` `X` (Band Activity) | Clear the Band Activity list (press twice to confirm) |
-| `Enter` | Call the selected decode / Recent CQ / queued station, or select the active TX slot (`Tx1`–`Tx6`) |
-| `a` | Open the **Add Call** modal (`Callsign`, `Note`, `Band`, `Mode`) prefilled from the selection |
+| `Enter` | Call the selected decode / Recent CQ / queued station **immediately** (a queued station must have been heard calling CQ), or select the active TX slot (`Tx1`–`Tx6`) |
+| `a` | Open the **Add Call** modal (`Callsign`, `Note`, `Band`, `Mode`) to add a station by hand, in any pane |
+| `Right` / `Left` | **Recent CQs:** add / remove the highlighted station. **Band Activity:** add the message's sender (caller) / add the station it was addressed to (target). See the pane sections |
 | `A` | Toggle the call queue **ARMED** / **DISARMED** |
 | `T` / `Space` | Toggle **TX Enable** (also clears a [safety lockout](safety.md)) |
 | `H` | **Halt TX** immediately and disarm the queue |
@@ -43,11 +44,23 @@ Press `?` inside the TUI at any time to open the in-app help overlay. Keys depen
 | `t` | Cycle "remove if unheard for…" (Off, 5m, 15m, 30m, 1h, 2h, 6h) |
 | `[` / `K` and `]` / `J` | Move the entry up / down (only in `0:Manual` sort) |
 
+## Band Activity pane
+
+| Key | Action |
+|-----|--------|
+| `Right` | Add the **caller** (the station that sent the highlighted message) to the queue. For a CQ, that is the CQing station |
+| `Left` | Add the **target** (the station the message was addressed to) to the queue. A CQ has no target, so nothing is added |
+| `Enter` | Reply to the highlighted station (or log/continue if the message is addressed to you) |
+
+Stations already in the queue, and your own callsign, are never added twice.
+
 ## Recent CQs pane
 
 | Key | Action |
 |-----|--------|
-| `a` | Toggle: add the highlighted CQ to the queue (opens the Add dialog), or remove it if it is already queued |
+| `Right` | Add the highlighted CQ to the queue (no dialog) |
+| `Left` | Remove the highlighted CQ from the queue |
+| `a` | Manual add dialog (as in every pane) |
 | `h` | Hide / show stations already logged today (UTC day, per band) |
 | `[` / `]` | Shorter / longer retention (1m, 2m, 5m, 10m, 15m, 30m, 1h, unlimited) |
 

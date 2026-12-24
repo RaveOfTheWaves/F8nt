@@ -1091,6 +1091,8 @@ impl App {
             }
             KeyCode::Down => self.move_selection(1),
             KeyCode::Up => self.move_selection(-1),
+            KeyCode::Right => self.arrow_add(true),
+            KeyCode::Left => self.arrow_add(false),
             KeyCode::Home => self.jump_selection(false),
             KeyCode::End => self.jump_selection(true),
             KeyCode::Enter => self.on_enter(),
@@ -1152,23 +1154,6 @@ impl App {
             '[' | 'K' => self.move_selected_entry(-1),
             ']' | 'J' => self.move_selected_entry(1),
             'x' if self.focused == Pane::Queue => self.remove_selected(),
-            'a' if self.focused == Pane::RecentCqs => {
-                // Toggle: a CQ already in the queue is un-added; otherwise open the add modal.
-                let call = self
-                    .queue
-                    .sorted_recent_cqs(Instant::now())
-                    .get(self.cq_sel)
-                    .map(|c| c.call.clone());
-                match call {
-                    Some(c) if self.is_queued(&c) => {
-                        let r = self.queue.remove(&c, None);
-                        self.state_dirty = true;
-                        self.log(format!("QUEUE: {r}"));
-                        self.status_msg = Some(r);
-                    }
-                    _ => self.open_add_modal(),
-                }
-            }
             'a' => self.open_add_modal(),
             'A' => {
                 self.queue.armed = !self.queue.armed;
@@ -1460,24 +1445,81 @@ impl App {
     }
 
     fn open_add_modal(&mut self) {
-        let call = match self.focused {
-            Pane::BandActivity => self.selected_decode().and_then(|r| r.call.clone()),
-            Pane::RecentCqs => self
-                .queue
-                .sorted_recent_cqs(Instant::now())
-                .get(self.cq_sel)
-                .map(|c| c.call.clone()),
-            Pane::Queue => self.selected_queue_call().map(|(_, c)| c),
-            Pane::TxMessages => None,
-        }
-        .unwrap_or_default();
+        // Manual add: always starts blank (arrow keys add the highlighted station directly).
         self.modal = ModalState::AddCall {
-            call,
+            call: String::new(),
             note: String::new(),
             band: String::new(),
             mode: String::new(),
             field_idx: 0,
         };
+    }
+
+    /// Add `call` to the wildcard queue (no-op message if it is already there).
+    fn quick_add(&mut self, call: &str) {
+        if call.is_empty() || call.contains('<') {
+            self.status_msg = Some("no usable callsign to add".into());
+            return;
+        }
+        if self.is_queued(call) {
+            self.status_msg = Some(format!("{call} is already in the queue"));
+            return;
+        }
+        let r = self.queue.add(call, "", QueueKey::any());
+        self.state_dirty = true;
+        self.log(format!("QUEUE: {r}"));
+        self.status_msg = Some(r);
+    }
+
+    /// Right/Left arrows.
+    /// - Recent CQs: Right adds the highlighted station to the queue, Left removes it.
+    /// - Band Activity: Right adds the station that sent the message (the caller),
+    ///   Left adds the station it was addressed to (the target).
+    fn arrow_add(&mut self, right: bool) {
+        match self.focused {
+            Pane::RecentCqs => {
+                let Some(call) = self
+                    .queue
+                    .sorted_recent_cqs(Instant::now())
+                    .get(self.cq_sel)
+                    .map(|c| c.call.clone())
+                else {
+                    return;
+                };
+                if right {
+                    self.quick_add(&call);
+                } else if self.is_queued(&call) {
+                    let r = self.queue.remove(&call, None);
+                    self.state_dirty = true;
+                    self.log(format!("QUEUE: {r}"));
+                    self.status_msg = Some(r);
+                } else {
+                    self.status_msg = Some(format!("{call} is not in the queue"));
+                }
+            }
+            Pane::BandActivity => {
+                let Some(row) = self.selected_decode().cloned() else { return };
+                let my = self.cfg.normalized_call();
+                let call = match parse_ft8_message(&row.message) {
+                    ParsedMessage::Cq { call, .. } if right => Some(call),
+                    ParsedMessage::Directed { from, .. } if right => Some(from),
+                    ParsedMessage::Directed { to, .. } if !right => Some(to),
+                    _ => None,
+                };
+                match call {
+                    Some(c) if c == my => self.status_msg = Some("that is your own call".into()),
+                    Some(c) => self.quick_add(&c),
+                    None => {
+                        self.status_msg = Some(if right {
+                            "no sending station in that message".into()
+                        } else {
+                            "no target station in that message (e.g. CQ)".into()
+                        })
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn on_enter(&mut self) {
