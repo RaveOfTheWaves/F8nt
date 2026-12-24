@@ -839,6 +839,37 @@ impl App {
         *sel = (*sel as isize + delta).clamp(0, len as isize - 1) as usize;
     }
 
+    /// Jump to the first (top) or last (bottom) row as displayed in the focused pane.
+    fn jump_selection(&mut self, bottom: bool) {
+        let len = self.pane_len();
+        if len == 0 {
+            return;
+        }
+        let idx = if bottom { len - 1 } else { 0 };
+        match self.focused {
+            Pane::BandActivity => self.decode_sel = idx,
+            Pane::Queue => self.queue_sel = idx,
+            Pane::RecentCqs => self.cq_sel = idx,
+            Pane::TxMessages => self.tx_sel = idx,
+        }
+        self.status_msg = Some(if bottom { "jumped to bottom" } else { "jumped to top" }.into());
+    }
+
+    /// First press arms, second consecutive press clears Band Activity.
+    fn clear_activity_confirm(&mut self) {
+        if self.clear_armed {
+            self.clear_armed = false;
+            let n = self.decodes.len();
+            self.decodes.clear();
+            self.decode_sel = 0;
+            self.log(format!("Band Activity cleared ({n} decodes)"));
+            self.status_msg = Some(format!("Band Activity cleared ({n})"));
+        } else {
+            self.clear_armed = true;
+            self.status_msg = Some("Press X again to clear Band Activity (any other key cancels)".into());
+        }
+    }
+
     fn selected_queue_call(&self) -> Option<(QueueKey, String)> {
         self.queue
             .flat_entries()
@@ -943,6 +974,8 @@ impl App {
             KeyCode::BackTab => self.focused = self.focused.prev(),
             KeyCode::Down => self.move_selection(1),
             KeyCode::Up => self.move_selection(-1),
+            KeyCode::Home => self.jump_selection(false),
+            KeyCode::End => self.jump_selection(true),
             KeyCode::Enter => self.on_enter(),
             KeyCode::Delete => self.remove_selected(),
             KeyCode::Esc => {
@@ -980,6 +1013,9 @@ impl App {
                     self.set_queue_sort(s);
                 }
             }
+            'g' => self.jump_selection(false),
+            'G' => self.jump_selection(true),
+            'X' if self.focused == Pane::BandActivity => self.clear_activity_confirm(),
             'X' if self.focused == Pane::Queue => self.clear_queue_confirm(),
             'm' if self.focused == Pane::Queue => {
                 let n = self.queue.cycle_max_calls();
@@ -1435,6 +1471,12 @@ impl App {
                     None => format!("unknown sort '{n}'"),
                 },
             },
+            "clear-activity" | "clear-decodes" => {
+                let n = self.decodes.len();
+                self.decodes.clear();
+                self.decode_sel = 0;
+                format!("Band Activity cleared ({n})")
+            }
             "clear" => {
                 self.state_dirty = true;
                 match args.first() {

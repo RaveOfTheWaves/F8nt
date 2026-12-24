@@ -621,7 +621,10 @@ fn message_involves(message: &str, call: &str) -> bool {
 
 fn render_band_activity(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     let focused = snap.focused == Pane::BandActivity;
-    let block = pane_block(format!(" Band Activity ({}) ", snap.decodes.len()), focused);
+    let mut block = pane_block(format!(" Band Activity ({}) ", snap.decodes.len()), focused);
+    if focused {
+        block = block.title_bottom(" g/G:Top/Bottom  X X:Clear ");
+    }
 
     let header = Row::new(vec![
         Cell::from("UTC"),
@@ -1337,7 +1340,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from("  Tab / Shift-Tab   Cycle focus pane (Activity / Queue / CQs / TX)"),
-        Line::from("  Up/Down or j/k    Move selection in focused pane"),
+        Line::from("  Up/Down or j/k    Move selection (g/G, Home/End: top/bottom)"),
         Line::from("  Enter             Call selected decode/CQ/queued entry, or pick TX slot"),
         Line::from("  A                 Toggle FT8 Call Queue Arm / Disarm"),
         Line::from("  T or Space / H    Toggle TX Enable  |  Halt TX + Disarm (Esc: Halt)"),

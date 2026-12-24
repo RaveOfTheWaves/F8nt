@@ -8,6 +8,8 @@ Press `?` inside the TUI at any time to open the in-app help overlay. Keys depen
 |-----|--------|
 | `Tab` / `Shift-Tab` | Cycle focus between panes |
 | `Up`/`Down` or `k`/`j` | Move selection within the focused pane |
+| `g` / `G` (or `Home` / `End`) | Jump to the top / bottom row of the focused pane |
+| `X` `X` (Band Activity) | Clear the Band Activity list (press twice to confirm) |
 | `Enter` | Call the selected decode / Recent CQ / queued station, or select the active TX slot (`Tx1`–`Tx6`) |
 | `a` | Open the **Add Call** modal (`Callsign`, `Note`, `Band`, `Mode`) prefilled from the selection |
 | `A` | Toggle the call queue **ARMED** / **DISARMED** |
