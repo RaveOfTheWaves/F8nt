@@ -66,6 +66,7 @@ Stations that call **you** (a grid, report or R-report addressed to your callsig
 - When the sequencer is free it answers the waiting caller **before** it picks anything from the queue. The caller heard most recently goes first, then the one who has called most often. The QSO resumes at the right step for their message.
 - The pane appears (magenta, `☎ Answering Machine`) only while someone is waiting: between the Call Queue and Recent CQs in the full layout, and to the right of the Active QSO block in the slim phone layout (with compact rows). Each row shows the call, what they sent, SNR, how many times they called (`x3`) and how long ago.
 - A caller who stays silent for 5 minutes is dropped. Closing messages (`RR73`, `RRR`, `73`) never go on the machine, and stations you have already worked today on this band are skipped. At most 12 callers are kept.
+- **On/off is remembered**: switch it with `W` or `:am on|off`, then `:save` writes `no_answering_machine` to `config.json`, so the choice survives a restart. `--no-answering-machine` starts a session with it off. Callers waiting in the pane are never saved.
 - A current QSO is never interrupted automatically. To jump the line yourself, focus the pane (`Tab`) and press `Enter`.
 
 | Key / command | Action |

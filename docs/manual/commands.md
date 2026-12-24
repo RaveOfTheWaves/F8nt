@@ -8,7 +8,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:add-cqs` | Add every station listed in Recent CQs to the `ANY/ANY` queue (key `+` in that pane) |
 | `:del <CALL>` (aliases `rm`, `remove`) | Remove a callsign from the queue |
 | `:up <CALL>` / `:down <CALL>` | Move a queued callsign up or down in priority |
-| `:am [on\|off\|toggle\|clear]` (aliases `:answering`, `:answering-machine`) | Answering machine: status, on, off, toggle (key `W`), or clear |
+| `:am [on\|off\|toggle\|clear]` (aliases `:answering`, `:answering-machine`) | Answering machine: status, on, off, toggle (key `W`), or clear; on/off is remembered by `:save` (`--no-answering-machine`) |
 | `:view [auto\|slim\|full]` (alias `:layout`) | Choose the layout; with no argument, cycle. `slim` forces the phone layout at any width (`:save` to persist) |
 | `:clear-activity` | Clear the Band Activity list |
 | `:clear [BAND/MODE]` | Clear one `BAND/MODE` queue, or all queues if omitted |
@@ -39,7 +39,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:max-watts <W>` / `:max-swr <X>` | Set the TX safety limits (`0` = off; `:save` to persist) |
 | `:safety [reset]` | Show limits/lockout; `reset` (or key `T`) clears a safety lockout |
 | `:hide-logged [on\|off]` | Hide stations already logged today (UTC day, per band) from Recent CQs; key `h` in that pane; `--hide-logged` / saved by `:save` |
-| `:save` | Save current preferences (call, power, band, mode, watchdogs) to config file |
+| `:save` | Save current preferences (call, power, band, mode, watchdogs, queue mode, layout, answering machine on/off) to config file |
 | `:quit` (alias `exit`) | Exit `f8nt` |
 
 Commands that change a setting only last for the session until you run `:save`.
