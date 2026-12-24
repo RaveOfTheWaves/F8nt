@@ -877,7 +877,11 @@ impl App {
     }
 
     /// Write a completed QSO to the ADIF log, mark it worked, announce it, and upload to QRZ.
-    fn record_logged_qso(&mut self, rec: AdifRecord) {
+    fn record_logged_qso(&mut self, mut rec: AdifRecord) {
+        // Note the radio drive setting in the log comment (also goes to QRZ).
+        if let Some(p) = self.radio_state.tx_drive_pct {
+            rec.comment = format!("{} | PWR {p}%", rec.comment);
+        }
         match append_adif_record(&self.cfg.adif, &rec) {
             Ok(()) => {
                 self.session_qsos += 1;
@@ -2646,6 +2650,19 @@ mod safety_tests {
         assert!(a.tx_lockout.as_deref().unwrap().contains("3 drive cut"));
         assert_eq!(a.radio_state.tx_drive_pct, Some(35));
         assert!(a.snapshot().safety_alert.is_some());
+    }
+
+    #[test]
+    fn logged_qso_comment_carries_radio_power_percent() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        a.radio_state.tx_drive_pct = Some(42);
+        a.qso.dx_call = "K1ABC".into();
+        a.qso.rst_rcvd = Some(-10);
+        let rec = a.qso.log_if_reports_exchanged(14_074_000, Mode::Ft8).unwrap();
+        a.record_logged_qso(rec);
+        let log = std::fs::read_to_string(&a.cfg.adif).unwrap();
+        assert!(log.contains("| F8NT | PWR 42%"), "{log}");
     }
 
     #[test]
