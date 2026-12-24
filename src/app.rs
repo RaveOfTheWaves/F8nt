@@ -1237,6 +1237,10 @@ impl App {
             ']' | 'J' => self.move_selected_entry(1),
             'x' if matches!(self.focused, Pane::Queue | Pane::Answering) => self.remove_selected(),
             'a' => self.open_add_modal(),
+            '+' if self.focused == Pane::RecentCqs => {
+                let r = self.add_all_cqs();
+                self.status_msg = Some(r);
+            }
             'A' => {
                 self.queue.armed = !self.queue.armed;
                 let s = if self.queue.armed { "ARMED" } else { "DISARMED" };
@@ -1576,6 +1580,33 @@ impl App {
         self.status_msg = Some(r);
     }
 
+    /// Queue every station currently listed in Recent CQs (as shown: respects the
+    /// hide-worked filter), skipping our own call and anything already queued.
+    fn add_all_cqs(&mut self) -> String {
+        let my = self.cfg.normalized_call();
+        let calls: Vec<String> = self
+            .queue
+            .sorted_recent_cqs(Instant::now())
+            .iter()
+            .map(|c| c.call.clone())
+            .collect();
+        let (mut added, mut skipped) = (0usize, 0usize);
+        for c in calls {
+            if c == my || c.contains('<') || self.is_queued(&c) {
+                skipped += 1;
+                continue;
+            }
+            self.queue.add(&c, "", QueueKey::any());
+            added += 1;
+        }
+        if added > 0 {
+            self.state_dirty = true;
+        }
+        let r = format!("queued {added} from Recent CQs ({skipped} skipped)");
+        self.log(format!("QUEUE: {r}"));
+        r
+    }
+
     /// Right/Left arrows.
     /// - Recent CQs: Right adds the highlighted station to the queue, Left removes it.
     /// - Band Activity: Right adds the station that sent the message (the caller),
@@ -1802,6 +1833,7 @@ impl App {
                 ),
                 _ => "usage: am [on|off|clear]".into(),
             },
+            "add-cqs" | "add-all" => self.add_all_cqs(),
             "clear-activity" | "clear-decodes" => {
                 let n = self.decodes.len();
                 self.decodes.clear();

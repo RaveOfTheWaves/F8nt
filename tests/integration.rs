@@ -392,6 +392,27 @@ fn a_on_recent_cq_unadds_and_x_removes_queue_entry() {
 }
 
 #[test]
+fn plus_in_recent_cqs_adds_all() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use f8nt::view::Pane;
+
+    let dir = TempDir::new().unwrap();
+    let mut app = make_app(&dir, &[]);
+    app.process_batch(batch(
+        &[("CQ K1ABC FN42", -8, 1200.0), ("CQ W2XYZ FN20", -12, 1500.0), ("CQ N3AAA FM19", -5, 900.0)],
+        true,
+    ));
+    app.apply_command("add K1ABC");
+    app.focused = Pane::RecentCqs;
+    app.handle_key(KeyEvent::new(KeyCode::Char('+'), KeyModifiers::NONE));
+    assert_eq!(app.queue.flat_entries().len(), 3);
+    // Idempotent.
+    assert!(app.apply_command("add-cqs").contains("queued 0"));
+    assert_eq!(app.queue.flat_entries().len(), 3);
+    app.shutdown();
+}
+
+#[test]
 fn stray_finals_do_not_log() {
     let dir = TempDir::new().unwrap();
     let mut app = make_app(&dir, &[]);

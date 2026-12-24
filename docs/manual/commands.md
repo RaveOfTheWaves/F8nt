@@ -5,6 +5,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | Command | Description |
 |---------|-------------|
 | `:add <CALL> [--band B] [--mode M] [note]` | Add a callsign to a queue (defaults to `ANY/ANY` if omitted) |
+| `:add-cqs` | Add every station listed in Recent CQs to the `ANY/ANY` queue (key `+` in that pane) |
 | `:del <CALL>` (aliases `rm`, `remove`) | Remove a callsign from the queue |
 | `:up <CALL>` / `:down <CALL>` | Move a queued callsign up or down in priority |
 | `:am [on\|off\|clear]` (aliases `:answering`, `:answering-machine`) | Answering machine: status, on, off, or clear |

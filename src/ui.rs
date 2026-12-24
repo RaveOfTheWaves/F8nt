@@ -1340,7 +1340,7 @@ fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot, sli
             Style::default().fg(Color::Gray),
         ),
         Span::raw("  "),
-        Span::styled("\u{2192}:Add \u{2190}:Del", Style::default().fg(Color::Yellow)),
+        Span::styled("\u{2192}:Add \u{2190}:Del +:All", Style::default().fg(Color::Yellow)),
         Span::raw("  "),
         Span::styled("a:Manual", Style::default().fg(Color::Gray)),
     ]);

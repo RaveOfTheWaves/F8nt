@@ -70,6 +70,7 @@ Visible only while callers are waiting (see [Answering machine](call-queue.md#an
 |-----|--------|
 | `Right` | Add the highlighted CQ to the queue (no dialog) |
 | `Left` | Remove the highlighted CQ from the queue |
+| `+` | Add **all** listed CQs to the queue (also `:add-cqs`); skips queued and your own call, honors the hide-worked filter |
 | `a` | Manual add dialog (as in every pane) |
 | `h` | Hide / show stations already logged today (UTC day, per band) |
 | `[` / `]` | Shorter / longer retention (1m, 2m, 5m, 10m, 15m, 30m, 1h, unlimited) |
