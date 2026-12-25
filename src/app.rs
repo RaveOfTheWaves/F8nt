@@ -763,7 +763,7 @@ impl App {
             match &parsed {
                 ParsedMessage::Cq { call: c, grid: g, .. } if *c != my => {
                     self.queue.observe(c, d.snr_db, g.as_deref());
-                    self.queue.note_stage(c, 0, now);
+                    self.queue.note_stage(c, 5, now); // calling CQ: free right now
                 }
                 ParsedMessage::Directed { from, payload, .. } if *from != my => {
                     let g = match payload {

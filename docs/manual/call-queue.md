@@ -28,7 +28,7 @@ flowchart TD
 
     subgraph ORD [1. Build the calling order]
         direction TB
-        S1["All queues, ordered by the active sort<br/>0 Manual, 1 Called up, 2 Called down,<br/>3 Loud, 4 Soft, 5 Near, 6 Far,<br/>7 Lever = lever weight, highest first,<br/>8 Recent, 9 Oldest,<br/>f Final = QSO wrapping up, r Random"] --> S2["Keep entries whose queue matches<br/>the current band and mode"]
+        S1["All queues, ordered by the active sort<br/>0 Manual, 1 Called up, 2 Called down,<br/>3 Loud, 4 Soft, 5 Near, 6 Far,<br/>7 Lever = lever weight, highest first,<br/>8 Recent, 9 Oldest,<br/>f Final = CQ or QSO wrapping up, r Random"] --> S2["Keep entries whose queue matches<br/>the current band and mode"]
         S2 --> S3["Rank = position in that list<br/>top row = rank 1"]
     end
 
@@ -91,7 +91,7 @@ The sort is saved in your config by `:save`, and on exit if the config file alre
 | `7` | **Lever**: highest CQ-directive lever weight first (`:lever DX 50`), ties in queue order. A station's weight comes from the directive on its latest CQ (`CQ DX K1ABC` is `DX`); stations with no lever count as 0. In this sort, CQs that match a lever are also called when the station is **not** queued |
 | `8` | **Recent**: last heard soonest first |
 | `9` | **Oldest**: last heard longest ago first |
-| `f` (sort window) | **Final**: stations whose QSO is wrapping up first: `73`, then `RR73`, `RRR`, R-report |
+| `f` (sort window) | **Final**: stations calling CQ first, then those whose QSO is wrapping up: `73`, `RR73`, `RRR`, R-report |
 | `r` (sort window) | **Random**: shuffled order, worked top down, reshuffled after each pick |
 
 Stations with no known SNR or grid always sort last (in the sorts that use them). While levers are set but the sort is not `7:Lever`, the pane title shows `(inactive: sort 7)`. The sort **is** the calling order (see Top-down priority above); only stations that are actually heard CQing on your band and mode are eligible at that moment, so a station lower down is called when those above it are not on the air.
@@ -99,7 +99,7 @@ Stations with no known SNR or grid always sort last (in the sorts that use them)
 Notes on the last four sorts:
 
 - **Recent / Oldest** use the time F8nt last decoded the station. A station you added but have not heard yet counts as heard when you added it. These matter most in Hunt mode, since in Pounce all CQs from one slot were heard at the same time.
-- **Final** looks only at a station's latest message, so calling CQ again drops it out of the top group, and the status expires after 2 minutes. It matters most in Hunt mode, because Pounce only answers fresh CQs.
+- **Final** looks only at a station's latest message, and the status expires after 2 minutes. It matters most in Hunt mode, because Pounce only answers fresh CQs.
 - **Random** shows the order that will be used for the next pick and reshuffles right after it. Your highlighted entry stays selected when it moves.
 
 ## Removing entries

@@ -97,7 +97,7 @@ pub enum QueueSort {
     HeardNewest,
     /// Longest since heard first.
     HeardOldest,
-    /// Stations whose QSO is wrapping up (73 / RR73 / RRR / R-report) first.
+    /// Stations calling CQ, then those wrapping up a QSO (73 / RR73 / RRR / R-report).
     Finishing,
     /// Shuffled order, reshuffled after every pick.
     Random,
@@ -149,7 +149,7 @@ impl QueueSort {
             QueueSort::Lever => "CQ lever weight",
             QueueSort::HeardNewest => "last heard soonest",
             QueueSort::HeardOldest => "last heard longest ago",
-            QueueSort::Finishing => "QSO wrapping up first",
+            QueueSort::Finishing => "CQ, then QSOs wrapping up",
             QueueSort::Random => "shuffled after each pick",
         }
     }
