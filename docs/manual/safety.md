@@ -4,6 +4,12 @@
 
 With a radio that reports them (FlexRadio, Hamlib, the simulator), the top bar shows live output power and SWR while transmitting, and `DRV:<n>%` for drive. While idle on receive, when there is no output to measure, the output reading shows the drive setting instead (`OUT:45%` rather than `OUT:0.0W`), and the separate `DRV` item is hidden. This also works in the slim layout. It is the drive level, not measured power. After each transmission the event log records `TX meter: 28.7W SWR 1.27:1`. Soundcard-only (VOX) setups have no meters.
 
+## PA temperature and supply voltage
+
+FlexRadio and TCI radios can also report the power amplifier temperature and the DC supply voltage, shown as `PA:38C 13.8V`. On wide screens they follow the limits in the top bar; in the slim layout they sit beside the slot timer. Run `:temp` to see both readings and the temperature limit. Temperature is always in °C, whichever distance units you use. Over TCI the server needs to support TCI 2.0 or later. A radio that does not report a value shows nothing for it, and `:temp` says `not reported`.
+
+The voltage is for information only: there is no voltage limit.
+
 **Hamlib:** if the rig does not report watts and `rigctld` cannot convert its power meter, no power reading is shown, the log says once that the power limit **cannot be enforced**, and only the SWR limit applies.
 
 ## Safety limits
@@ -12,10 +18,11 @@ With a radio that reports them (FlexRadio, Hamlib, the simulator), the top bar s
 |---------|---------|--------------|
 | `--max-tx-watts <W>` / `:max-watts <W>` | `35` | Abort TX if measured output goes above W watts |
 | `--max-swr <X>` / `:max-swr <X>` | `2.0` | Abort TX if measured SWR goes above X |
+| `--max-pa-temp <C>` / `:temp <C>` | off | Lock out TX if the PA is hotter than C °C ([details](#temperature-limit)) |
 
-Set either to `0` to turn that limit off (not recommended). `:save` stores them in your config. The current limits show in the top bar as `LIM:35W/2.0`.
+Set any of them to `0` to turn that limit off (`:temp off` also works). Turning off the power or SWR limit is not recommended. `:save` stores them in your config. The current limits show in the top bar as `LIM:35W/2.0`.
 
-When a limit is exceeded F8nt first tries to fix it by backing off. It aborts that transmission, cuts the radio drive by **5%**, and leaves TX enabled so the next slot retries at the lower power. It does this up to **three times (15% in total)**, and a transmission that finishes within the limits resets the count. If the radio still reports an overage after the third cut, or the drive level isn't known, F8nt does the full stop:
+When the power or SWR limit is exceeded F8nt first tries to fix it by backing off. It aborts that transmission, cuts the radio drive by **5%**, and leaves TX enabled so the next slot retries at the lower power. It does this up to **three times (15% in total)**, and a transmission that finishes within the limits resets the count. If the radio still reports an overage after the third cut, or the drive level isn't known, F8nt does the full stop:
 
 1. aborts the transmission and drops PTT,
 2. disables TX, disarms the queue, and drops the active QSO,
@@ -29,6 +36,19 @@ Notes:
 - Readings in the first 400 ms of a transmission are ignored so the key-down ramp does not cause false trips.
 - `+` will not raise drive while the last measured output is already at the watt limit.
 - Checks run on the UI tick (about 30 times a second). They are a backstop, not a replacement for your radio's own protection.
+
+## Temperature limit
+
+The temperature halt is **off** until you set it, with `:temp 70` or `--max-pa-temp 70` (30 to 120 °C from `:temp`). Watch what your radio reads during a busy stretch before choosing a value. `:save` keeps it.
+
+It differs from the power and SWR limits:
+
+- It is checked whenever F8nt is transmitting, TX is enabled or the queue is armed, not only during a transmission. Plain receiving with TX off is left alone.
+- There is no drive back-off and no 400 ms key-down allowance: going over the limit does the full stop and lockout straight away.
+- F8nt does not resume by itself when the radio cools. Press `T` or run `:safety reset`; if the radio is still too hot, enabling TX or arming the queue trips it again.
+- It only works while the radio reports a temperature. Check with `:temp` before relying on it.
+
+The reading turns yellow within 5 °C of the limit and red above it.
 
 ## Adjusting the SWR limit
 

@@ -44,6 +44,8 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:swr [LIMIT]` | Show the SWR limit and step, or set the limit (same as `:max-swr`) |
 | `:swr +` / `:swr -` | Raise or lower the SWR limit by the SWR step; `:swr +2` / `-02` change it by 0.2 / 0.02 ([details](safety.md#adjusting-the-swr-limit)) |
 | `:swr-step <STEP>` | Set the SWR step: `2` or `.2` is 0.2, `02` or `.02` is 0.02 (default 0.1) |
+| `:temp` | Show PA temperature, supply voltage and the temperature limit |
+| `:temp <C>` / `:temp off` (alias `:max-temp`) | Set or clear the [temperature limit](safety.md#temperature-limit) (30–120 °C, off by default) |
 | `:safety [reset]` | Show limits/lockout; `reset` (or key `T`) clears a safety lockout |
 | `:hide-logged [on\|off]` | Hide stations already logged today (UTC day, per band) from Recent CQs; key `h` in that pane; `--hide-logged` / saved by `:save` |
 | `:log` (alias `:logbook`) | Open the [logbook](logbook.md) |

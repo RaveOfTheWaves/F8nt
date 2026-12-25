@@ -30,6 +30,7 @@
 - **Radio backends**: TCI (ExpertSDR3 / SunSDR2 / Thetis), native FlexRadio SmartSDR, Hamlib `rigctld` + soundcard, direct soundcard with VOX, and a built-in RF simulator.
 - **Step adjustments**: `:power +`/`-` (and the `-`/`+` keys) change drive by a configurable step (`:power-step`, default 5%), and `:swr +`/`-` moves the SWR limit by a decimal step (`:swr-step`, default 0.1; `2` = 0.2, `02` = 0.02). Both are saved in the config.
 - **TX safety**: live power and SWR telemetry with configurable limits (35 W and 2.0 SWR by default). On an overage F8nt first cuts the drive by 5% and retries, up to three times (15% in total). If it is still over, or the drive level isn't known, it aborts and locks out TX with a full-screen **TX SAFETY TRIP** pop-up and a terminal bell. A halt stays in force until you resume, F8nt will not transmit out of band, and it unkeys the radio if a transmission stalls or overruns ([details](docs/manual/safety.md)).
+- **Radio health**: on FlexRadio and TCI radios, PA temperature and supply voltage show in the header. An optional temperature limit (`:temp 70`, off by default) locks out TX if the PA runs hot ([details](docs/manual/safety.md#temperature-limit)).
 - **No runaway repeats**: `RR73`/`73` is sent at most three times, and a station F8nt has given up on twice is not auto-answered for 10 minutes. Refused or cut-off transmissions are never counted or logged.
 - **Integrations**: ADIF log, background QRZ Logbook upload with retries, and opt-in PSK Reporter spotting and [Heard Me](docs/manual/heard-me.md) (see [Integrations](#integrations)).
 - **Persistent config**: first-run Quick Start wizard, saved preferences, and restored queue state.
@@ -165,7 +166,7 @@ The full manual lives in [`docs/manual/`](docs/manual/README.md):
 | [Command bar](docs/manual/commands.md) | Every `:` command |
 | [CLI reference](docs/manual/cli-reference.md) | Every command-line flag |
 | [Logbook](docs/manual/logbook.md) | View, rename and rotate your logs; record of previous ones |
-| [TX safety and telemetry](docs/manual/safety.md) | Power/SWR limits, lockout, live meters |
+| [TX safety and telemetry](docs/manual/safety.md) | Power/SWR/temperature limits, lockout, live meters |
 | [Logging and integrations](docs/manual/integrations.md) | ADIF, QRZ Logbook, PSK Reporter |
 | [FlexRadio API notes](docs/FLEXRADIO-API.md) | SmartSDR protocol details |
 

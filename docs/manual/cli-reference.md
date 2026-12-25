@@ -34,6 +34,7 @@ Every flag below can also be saved in `~/.config/f8nt/config.json` (use `:save`,
 | `--adif <PATH>` | `f8nt.adi` | ADIF log file path (loaded for B4 + appended on QSO log) |
 | `--max-tx-watts <W>` | `35` | Safety: abort TX and lock out if measured output exceeds W watts (`0` = off) |
 | `--max-swr <X>` | `2.0` | Safety: abort TX and lock out if SWR exceeds X (`0` = off) |
+| `--max-pa-temp <C>` | `0` | Safety: lock out TX if the PA is hotter than C °C (`0` = off; FlexRadio and TCI) |
 | `--qrz-api-key <KEY>` (alias `--qrz-key`) | *(none)* | QRZ.com Logbook API key for automatic QSO upload on completion |
 | `--no-event-log` | off | Don't write the persistent event log |
 | `--view <auto\|slim\|full>` | `auto` | Layout: `auto` uses the slim phone view below 80 columns, `slim` forces it, `full` forces the two-column view |
