@@ -62,7 +62,7 @@ Reading it:
 
 ## What the pane shows
 
-Each row: `[band/mode] CALL (note) [calls] SNR distance`. The calls count `[n]` is how many times you've called that station. SNR and grid come from the last time F8nt decoded it; distance is measured from your `--grid`.
+Each row: `[band/mode] CALL (note) state-or-country [calls] SNR distance`. The calls count `[n]` is how many times you've called that station. SNR and grid come from the last time F8nt decoded it; distance is measured from your `--grid`. The [state or country](#state-or-country) comes from the grid.
 
 The bottom rows show the current sort (`s` opens the sort window), the removal rules, and the remove/clear keys.
 
@@ -113,7 +113,7 @@ Notes on the last four sorts:
 
 ## Recent CQs pane (Heard in hunt mode)
 
-Lists the CQs heard recently on this band and mode, newest first. The columns are call, **CQ directive** (POTA, DX, SOTA…), grid, SNR, audio frequency and age. Markers: `[Q]` already in your queue, `[B4]` already logged today.
+Lists the CQs heard recently on this band and mode, newest first. The columns are call, [state or country](#state-or-country), **CQ directive** (POTA, DX, SOTA…), grid, SNR, audio frequency and age. Markers: `[Q]` already in your queue, `[B4]` already logged today.
 
 - **Heard roster (hunt mode)**: the pane is titled `Heard (n)` and lists every station decoded *transmitting* on this band and mode: CQs, and the sender of any directed message (grid, report, R-report, RR73, 73). The addressee of a message is not added, because we did not hear it transmit. A station first heard on a CQ keeps its directive (POTA, DX…); later messages only refresh its SNR, audio frequency, slot parity and age. Hunt uses this slot parity and frequency to call stations that never sent a CQ.
 - **Clears on mode switch**: changing between pounce and hunt (`P`, `:hunt`, `:pounce`, `:queue-mode`) empties the roster so it rebuilds fresh from the next decodes. Repeating the current mode does nothing. Starting a session already in hunt mode begins empty anyway.
@@ -122,6 +122,14 @@ Lists the CQs heard recently on this band and mode, newest first. The columns ar
 - `Enter` calls the highlighted station immediately.
 - `h` hides stations already logged today. "Today" is the UTC day and resets at 00:00 UTC.
 - `[` / `]` change how long CQs stay in the list (also `:cq-ttl SEC`, `--cq-ttl`).
+
+## State or country
+
+The queue and the Recent CQs / Heard panes show where each station is: the two-letter **state** for US stations, otherwise the **country** name. It is worked out on your computer from the station's grid square, with the same outlines as [Heard Me](heard-me.md).
+
+- It is blank until F8nt knows a grid for the station, for example a call you added by hand and haven't heard, or a station heard only in the middle of a contact. The Recent CQs / Heard pane borrows the grid from your queue entry when there is one.
+- In narrow panes the column is cut to 6 characters, so longer country names are shortened.
+- A grid square that straddles a border, especially a 4-character one, can show the neighbour.
 
 ## Watchdogs
 
