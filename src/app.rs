@@ -18,7 +18,7 @@ use crate::dsp::{
 use crate::pskreporter::{unix_now, PskReporter, Spot};
 use crate::qrz::{mask_api_key, QrzWorker};
 use crate::qso::{parse_ft8_message, DirectedPayload, ParsedMessage, QsoSequencer, QsoStage, TxSlot};
-use crate::queue::{CallQueue, QueueAction, QueueKey, QueueSort, RecentCq};
+use crate::queue::{CallQueue, QueueAction, QueueEntry, QueueKey, QueueSort, RecentCq};
 use crate::radio::{spawn_radio, RadioCommand, RadioEvent, RadioHandle, RadioState};
 use crate::settings::{resolve_config_path, UserSettings};
 use crate::ui::{fmt_expire, fmt_max_calls, fmt_retention};
@@ -114,6 +114,8 @@ pub struct App {
     safety_alert_dismissed: bool,
     /// Drive back-offs applied since the last clean transmission (max `SAFETY_BACKOFF_TRIES`).
     safety_backoffs: u8,
+    /// Queue pane shows only the current band/mode, without the band/mode tags.
+    single_band: bool,
     /// When the current transmission began (for the key-down grace period).
     tx_active_since: Option<Instant>,
     /// Last logged QSO + when, for the banner/flash.
@@ -218,6 +220,7 @@ impl App {
             safety_alert_at: None,
             safety_alert_dismissed: false,
             safety_backoffs: 0,
+            single_band: cfg.single_band,
             tx_active_since: None,
             logged: None,
             started: Instant::now(),
@@ -665,9 +668,7 @@ impl App {
             self.log(format!("QUEUE: replying to {} ({reason})", cq.call));
             self.start_reply(&cq);
             if let Some(sel) = selected {
-                let pos = self
-                    .queue
-                    .flat_entries()
+                let pos = self.queue_rows()
                     .iter()
                     .position(|(k, e)| *k == sel.0 && e.call == sel.1);
                 if let Some(i) = pos {
@@ -1083,7 +1084,7 @@ impl App {
     fn pane_len(&self) -> usize {
         match self.focused {
             Pane::BandActivity => self.decodes.len(),
-            Pane::Queue => self.queue.flat_entries().len(),
+            Pane::Queue => self.queue_rows().len(),
             Pane::Answering => self.am.len(),
             Pane::RecentCqs => self.queue.sorted_recent_cqs(Instant::now()).len(),
             Pane::TxMessages => 6,
@@ -1093,7 +1094,7 @@ impl App {
     fn clamp_selections(&mut self) {
         let max = |n: usize| n.saturating_sub(1);
         self.decode_sel = self.decode_sel.min(max(self.decodes.len()));
-        self.queue_sel = self.queue_sel.min(max(self.queue.flat_entries().len()));
+        self.queue_sel = self.queue_sel.min(max(self.queue_rows().len()));
         self.cq_sel = self.cq_sel.min(max(self.queue.sorted_recent_cqs(Instant::now()).len()));
         self.tx_sel = self.tx_sel.min(5);
         self.am_sel = self.am_sel.min(self.am.len().saturating_sub(1));
@@ -1146,9 +1147,33 @@ impl App {
         }
     }
 
+    /// Queue rows as the pane lists them: everything, or in single-band view only the entries
+    /// for the current band and mode (including ANY).
+    fn queue_rows(&self) -> Vec<(QueueKey, QueueEntry)> {
+        let mut rows = self.queue.flat_entries();
+        if self.single_band {
+            let (band, mode) = (self.cur_band(), mode_name(self.mode));
+            rows.retain(|(k, _)| k.matches(band, mode));
+        }
+        rows
+    }
+
+    fn set_single_band(&mut self, on: bool) -> String {
+        let selected = self.selected_queue_call();
+        self.single_band = on;
+        let rows = self.queue_rows();
+        self.queue_sel = selected
+            .and_then(|(k, c)| rows.iter().position(|(rk, e)| *rk == k && e.call == c))
+            .unwrap_or(0);
+        if on {
+            "Queue view: SINGLE band (current band/mode only)".into()
+        } else {
+            "Queue view: MULTI band (all queues)".into()
+        }
+    }
+
     fn selected_queue_call(&self) -> Option<(QueueKey, String)> {
-        self.queue
-            .flat_entries()
+        self.queue_rows()
             .get(self.queue_sel)
             .map(|(k, e)| (k.clone(), e.call.clone()))
     }
@@ -1331,6 +1356,10 @@ impl App {
                 let s = self.queue.cycle_expire();
                 self.status_msg = Some(format!("Queue: remove if unheard {}", fmt_expire(s)));
             }
+            'b' if self.focused == Pane::Queue => {
+                let r = self.set_single_band(!self.single_band);
+                self.status_msg = Some(r);
+            }
             '[' | 'K' => self.move_selected_entry(-1),
             ']' | 'J' => self.move_selected_entry(1),
             'x' if matches!(self.focused, Pane::Queue | Pane::Answering) => self.remove_selected(),
@@ -1506,12 +1535,22 @@ impl App {
             self.clear_armed = false;
             self.state_dirty = true;
             self.queue_sel = 0;
-            let msg = self.queue.clear(None);
+            // Single-band view never deletes entries you can't see.
+            let msg = if self.single_band {
+                let rows = self.queue_rows();
+                for (k, e) in &rows {
+                    self.queue.remove(&e.call, Some(k.clone()));
+                }
+                format!("cleared {} on this band", rows.len())
+            } else {
+                self.queue.clear(None)
+            };
             self.log(format!("Queue: {msg}"));
             self.status_msg = Some(format!("Queue {msg}"));
         } else {
             self.clear_armed = true;
-            self.status_msg = Some("Press X again to clear the entire call queue (any other key cancels)".into());
+            let what = if self.single_band { "this band's queue" } else { "the entire call queue" };
+            self.status_msg = Some(format!("Press X again to clear {what} (any other key cancels)"));
         }
     }
 
@@ -1681,7 +1720,7 @@ impl App {
             self.log(format!("QUEUE: {r}"));
             self.status_msg = Some(r);
             // Keep the highlight on the next line instead of jumping.
-            let len = self.queue.flat_entries().len();
+            let len = self.queue_rows().len();
             self.queue_sel = self.queue_sel.min(len.saturating_sub(1));
         }
     }
@@ -1698,7 +1737,7 @@ impl App {
             let r = self.queue.move_entry(&call, delta, Some(k));
             self.state_dirty = true;
             self.status_msg = Some(r);
-            let len = self.queue.flat_entries().len();
+            let len = self.queue_rows().len();
             if len > 0 {
                 self.queue_sel = (self.queue_sel as isize + delta).clamp(0, len as isize - 1) as usize;
             }
@@ -2087,6 +2126,12 @@ impl App {
                     self.queue.move_entry(c, if cmd == "up" { -1 } else { 1 }, None)
                 }
                 None => format!("usage: {cmd} CALL"),
+            },
+            "bands" => match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+                Some("single" | "one") => self.set_single_band(true),
+                Some("multi" | "all") => self.set_single_band(false),
+                None => self.set_single_band(!self.single_band),
+                _ => "usage: bands [single|multi]".into(),
             },
             "sort" => match args.first() {
                 None => format!("Queue sort: {} (usage: :sort manual|called-low|called-high|loud|soft|near|far|lever|recent|oldest|final|random; key s opens the list)", self.queue.sort.label()),
@@ -2505,7 +2550,9 @@ impl App {
             active_tx_turns: self.queue.active_tx_turns,
             tx_turn_limit: self.queue.tx_turn_limit,
             silence_timeout_s: self.queue.silence_timeout_s,
-            queue_entries: self.queue.flat_entries(),
+            queue_entries: self.queue_rows(),
+            single_band: self.single_band,
+            queue_hidden: self.queue.flat_entries().len() - self.queue_rows().len(),
             levers: self.queue.levers.iter().map(|(k, v)| (k.clone(), *v)).collect(),
             recent_cqs: self.queue.sorted_recent_cqs(Instant::now()),
             decodes: if self.cfg.invert_band_activity {
@@ -2559,9 +2606,7 @@ impl App {
             am_enabled: !self.am.disabled,
             view_mode: self.view_mode,
             cq_ttl_s: self.queue.cq_ttl_s,
-            queue_dist_km: self
-                .queue
-                .flat_entries()
+            queue_dist_km: self.queue_rows()
                 .iter()
                 .map(|(_, e)| self.queue.entry_distance_km(e))
                 .collect(),
@@ -2594,6 +2639,7 @@ impl App {
         s.hide_logged = self.queue.hide_logged;
         s.hide_helpers = !self.show_helpers;
         s.no_answering_machine = self.am.disabled;
+        s.single_band = self.single_band;
         s.heard_me = self.heard_client.is_some();
         s.view = self.view_mode.label().into();
         s.queue_mode = if self.queue.hunt { "hunt" } else { "pounce" }.into();

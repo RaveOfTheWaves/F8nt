@@ -633,3 +633,28 @@ fn s_opens_sort_window_and_picks_an_option() {
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.snapshot().queue_sort, QueueSort::HeardNewest);
 }
+
+#[test]
+fn b_toggles_single_band_view_and_clear_spares_hidden_entries() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use f8nt::view::Pane;
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut app = make_app(&dir, &["--band", "20m"]);
+    let press = |app: &mut App, c: char| app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    app.apply_command("add K1ABC");
+    app.apply_command("add K2DEF --band 40m --mode ft8");
+    assert_eq!(app.snapshot().queue_entries.len(), 2);
+    while app.snapshot().focused != Pane::Queue {
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    }
+    press(&mut app, 'b');
+    let snap = app.snapshot();
+    assert!(snap.single_band);
+    assert_eq!((snap.queue_entries.len(), snap.queue_hidden), (1, 1));
+    press(&mut app, 'X');
+    press(&mut app, 'X');
+    press(&mut app, 'b');
+    let snap = app.snapshot();
+    assert_eq!(snap.queue_entries.len(), 1);
+    assert_eq!(snap.queue_entries[0].1.call, "K2DEF");
+}

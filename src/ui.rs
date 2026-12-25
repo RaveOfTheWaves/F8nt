@@ -1209,6 +1209,9 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             title.push_str(&format!(" | Active: {}", active));
         }
     }
+    if snap.queue_hidden > 0 {
+        title.push_str(&format!(" | {} on other bands", snap.queue_hidden));
+    }
     if !snap.levers.is_empty() {
         let levers_str: Vec<String> = snap
             .levers
@@ -1252,6 +1255,11 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             ),
             Span::raw("  "),
             Span::styled("x:Remove selected", Style::default().fg(Color::Red)),
+            Span::raw("  "),
+            Span::styled(
+                format!("b:{}", if snap.single_band { "Single" } else { "Multi" }),
+                Style::default().fg(Color::Gray),
+            ),
         ]);
         frame.render_widget(Paragraph::new(rules), rules_area);
     }
@@ -1298,8 +1306,9 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                     .add_modifier(Modifier::BOLD)
             };
             ListItem::new(Line::from(vec![
+                // Single-band view drops the tag to save room.
                 Span::styled(
-                    format!("[{}] ", key.label()),
+                    if snap.single_band { String::new() } else { format!("[{}] ", key.label()) },
                     Style::default().fg(Color::Cyan),
                 ),
                 Span::styled(entry.call.clone(), call_style),
@@ -1753,7 +1762,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  C / S             Call CQ (Tx6)     |  Skip active queued target"),
         Line::from("  a / d (or Del)    Add call modal    |  Drop QSO (or del queue item)"),
         Line::from("  s or 0-9 / :sort  Queue: sort window / pick sort (= calling order)"),
-        Line::from("  x / X x2 / m / t  Queue: remove | clear all | max calls | unheard"),
+        Line::from("  x/X x2/m/t/b  Queue: remove | clear | max | unheard | 1 band"),
         Line::from("  h / [ ] / a       Recent CQs: hide logged | retention | queue +/-"),
         Line::from("  [ or K / ] or J   Move selected queue entry up / down"),
         Line::from("  M / E / f / n     FT8/FT4 | Even/Odd | Hold TX freq | Cycle TX turns"),
@@ -1848,6 +1857,8 @@ mod tests {
             active_tx_turns: 1,
             tx_turn_limit: 3,
             silence_timeout_s: 90,
+            single_band: false,
+            queue_hidden: 0,
             queue_entries: vec![(
                 QueueKey::new("20M", "FT8"),
                 QueueEntry {

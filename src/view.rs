@@ -215,6 +215,9 @@ pub struct UiSnapshot {
     pub tx_turn_limit: u32,
     pub silence_timeout_s: u64,
     pub queue_entries: Vec<(QueueKey, QueueEntry)>,
+    /// Single-band queue view, and how many entries it is hiding.
+    pub single_band: bool,
+    pub queue_hidden: usize,
     /// Seconds since program launch.
     pub max_tx_watts: f32,
     pub max_swr: f32,

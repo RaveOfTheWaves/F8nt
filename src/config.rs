@@ -204,6 +204,10 @@ pub struct Config {
     #[arg(long)]
     pub no_answering_machine: bool,
 
+    /// Show only the current band/mode in the queue pane, without the [band/mode] tags (toggle with `b`)
+    #[arg(long)]
+    pub single_band: bool,
+
     /// Show who is hearing me from the PSK Reporter MQTT feed (sends your callsign to
     /// mqtt.pskreporter.info; off by default)
     #[arg(long)]

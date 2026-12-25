@@ -58,6 +58,8 @@ pub struct UserSettings {
     #[serde(default)]
     pub no_answering_machine: bool,
     #[serde(default)]
+    pub single_band: bool,
+    #[serde(default)]
     pub heard_me: bool,
     #[serde(default = "default_view")]
     pub view: String,
@@ -116,6 +118,7 @@ impl Default for UserSettings {
             hide_logged: false,
             hide_helpers: false,
             no_answering_machine: false,
+            single_band: false,
             heard_me: false,
             view: default_view(),
             queue_mode: default_queue_mode(),
@@ -218,6 +221,7 @@ impl UserSettings {
             hide_logged: cfg.hide_logged,
             hide_helpers: cfg.hide_helpers,
             no_answering_machine: cfg.no_answering_machine,
+            single_band: cfg.single_band,
             heard_me: cfg.heard_me,
             view: cfg.view.clone(),
             queue_mode: cfg.queue_mode.clone(),
@@ -339,6 +343,9 @@ impl UserSettings {
         }
         if !cli.has("heard_me") {
             cfg.heard_me = self.heard_me;
+        }
+        if !cli.has("single_band") {
+            cfg.single_band = self.single_band;
         }
         if !cli.has("no_answering_machine") {
             cfg.no_answering_machine = self.no_answering_machine;
