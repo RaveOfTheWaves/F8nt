@@ -131,6 +131,8 @@ fn run_flex_loop(
         tx_drive_pct: None,
         tx_power_w: None,
         tx_swr: None,
+        pa_temp_c: None,
+        supply_volts: None,
         audio_sample_rate: DAX_SAMPLE_RATE,
         last_error: None,
     };
@@ -201,6 +203,8 @@ fn run_flex_loop(
                 }
 
                 state.connected = false;
+                state.pa_temp_c = None;
+                state.supply_volts = None;
                 state.ptt = false;
                 state.device_info = "Disconnected".to_string();
                 let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
@@ -210,6 +214,8 @@ fn run_flex_loop(
             }
             Err(e) => {
                 state.connected = false;
+                state.pa_temp_c = None;
+                state.supply_volts = None;
                 state.last_error = Some(e.to_string());
                 state.device_info = "Offline".to_string();
                 let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
@@ -410,6 +416,7 @@ fn run_connected_session(
     let mut fwd_meter_id: Option<u16> = None;
     let mut swr_meter_id: Option<u16> = None;
     let mut s_meter_id: Option<u16> = None;
+    let mut health_ids = HealthMeterIds::default();
     let mut dax_rx_stream_id: Option<u32> = None;
     let mut dax_tx_stream_id: Option<u32> = None;
 
@@ -657,6 +664,28 @@ fn run_connected_session(
                                         state.tx_swr = Some(swr);
                                         changed = true;
                                     }
+                                } else if Some(id) == health_ids.pa_temp {
+                                    if let Some(def) = meters.get(&id) {
+                                        let mut c = scale_meter_raw(raw, &def.unit);
+                                        if def.unit.eq_ignore_ascii_case("degf") {
+                                            c = (c - 32.0) / 1.8;
+                                        }
+                                        // Only report real changes: these arrive continuously.
+                                        let c = Some((c * 10.0).round() / 10.0);
+                                        if state.pa_temp_c != c {
+                                            state.pa_temp_c = c;
+                                            changed = true;
+                                        }
+                                    }
+                                } else if Some(id) == health_ids.volts_a.or(health_ids.volts_b) {
+                                    if let Some(def) = meters.get(&id) {
+                                        let v = scale_meter_raw(raw, &def.unit);
+                                        let v = Some((v * 10.0).round() / 10.0);
+                                        if state.supply_volts != v {
+                                            state.supply_volts = v;
+                                            changed = true;
+                                        }
+                                    }
                                 } else if Some(id) == s_meter_id {
                                     if let Some(def) = meters.get(&id) {
                                         state.s_meter_dbm = Some(scale_meter_raw(raw, &def.unit));
@@ -728,6 +757,7 @@ fn run_connected_session(
                                 match kind {
                                     PendingCmd::MeterList if err_code == 0 => {
                                         parse_meter_list(&message, &mut meters);
+                                        health_ids.resolve(&meters);
                                         resolve_meter_ids(
                                             &meters,
                                             active_slice,
@@ -1083,6 +1113,7 @@ fn run_connected_session(
                             }
                             "meter" => {
                                 parse_meter_list(&rest, &mut meters);
+                                health_ids.resolve(&meters);
                                 resolve_meter_ids(
                                     &meters,
                                     active_slice,
@@ -1108,6 +1139,27 @@ fn run_connected_session(
                     break;
                 }
                 Err(_) => return false,
+            }
+        }
+    }
+}
+
+/// Radio hardware meters. `+13.8A` is the supply before the fuse, `+13.8B` after it.
+#[derive(Default)]
+struct HealthMeterIds {
+    pa_temp: Option<u16>,
+    volts_a: Option<u16>,
+    volts_b: Option<u16>,
+}
+
+impl HealthMeterIds {
+    fn resolve(&mut self, meters: &HashMap<u16, MeterDef>) {
+        for def in meters.values() {
+            match def.nam.as_str() {
+                "PATEMP" => self.pa_temp = Some(def.id),
+                "+13.8A" => self.volts_a = Some(def.id),
+                "+13.8B" => self.volts_b = Some(def.id),
+                _ => {}
             }
         }
     }
@@ -1178,7 +1230,7 @@ mod tests {
                 } else if cmd == "meter list" {
                     writeln!(
                         writer,
-                        "R{seq_s}|0|16.src=TX-#16.num=1#16.nam=FWDPWR#16.unit=dBm#18.src=TX-#18.num=3#18.nam=SWR#18.unit=SWR#"
+                        "R{seq_s}|0|16.src=TX-#16.num=1#16.nam=FWDPWR#16.unit=dBm#18.src=TX-#18.num=3#18.nam=SWR#18.unit=SWR#20.src=RAD#20.num=1#20.nam=PATEMP#20.unit=degC#21.src=RAD#21.num=2#21.nam=+13.8A#21.unit=Volts#"
                     )
                     .unwrap();
                 } else if cmd.starts_with("stream create type=dax_rx") {
@@ -1203,7 +1255,7 @@ mod tests {
                     writeln!(writer, "S0|interlock state=TRANSMITTING").unwrap();
                     if let Some(cp) = client_udp_port {
                         // Send live TX FWDPWR (46.99 dBm ~ 50W) + SWR (1.50) meter packet
-                        let mpkt = encode_meter_packet(&[(16, 6015), (18, 192)], 1);
+                        let mpkt = encode_meter_packet(&[(16, 6015), (18, 192), (20, 2720), (21, 3533)], 1);
                         let _ = radio_udp.send_to(&mpkt, format!("127.0.0.1:{cp}"));
                     }
                 } else if cmd == "xmit 0" {
@@ -1278,7 +1330,11 @@ mod tests {
             if let Ok(RadioEvent::StateChanged(st)) =
                 handle.evt_rx.recv_timeout(Duration::from_millis(50))
             {
-                if st.tx_power_w.unwrap_or(0.0) > 40.0 && st.tx_swr == Some(1.5) {
+                if st.tx_power_w.unwrap_or(0.0) > 40.0
+                    && st.tx_swr == Some(1.5)
+                    && st.pa_temp_c == Some(42.5)
+                    && st.supply_volts == Some(13.8)
+                {
                     saw_tx_meters = true;
                 }
             }

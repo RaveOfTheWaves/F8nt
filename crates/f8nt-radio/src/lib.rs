@@ -56,6 +56,10 @@ pub struct RadioState {
     pub tx_drive_pct: Option<u8>,
     pub tx_power_w: Option<f32>,
     pub tx_swr: Option<f32>,
+    /// Power amplifier temperature in °C, where the radio reports it.
+    pub pa_temp_c: Option<f32>,
+    /// DC supply voltage, where the radio reports it.
+    pub supply_volts: Option<f32>,
     pub audio_sample_rate: u32,
     pub last_error: Option<String>,
 }
@@ -73,6 +77,8 @@ impl Default for RadioState {
             tx_drive_pct: None,
             tx_power_w: None,
             tx_swr: None,
+            pa_temp_c: None,
+            supply_volts: None,
             audio_sample_rate: 48_000,
             last_error: None,
         }

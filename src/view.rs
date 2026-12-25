@@ -244,6 +244,8 @@ pub struct UiSnapshot {
     /// Seconds since program launch.
     pub max_tx_watts: f32,
     pub max_swr: f32,
+    /// PA temperature limit in °C (0 = off).
+    pub max_pa_temp: f32,
     pub tx_lockout: Option<String>,
     /// Pop-up shown after a power/SWR safety trip until dismissed (or lockout cleared).
     pub safety_alert: Option<SafetyAlert>,

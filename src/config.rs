@@ -245,6 +245,10 @@ pub struct Config {
     #[arg(long, default_value_t = 2.0)]
     pub max_swr: f32,
 
+    /// Safety: stop transmitting if the PA is hotter than this many °C (0 = off)
+    #[arg(long, default_value_t = 0.0)]
+    pub max_pa_temp: f32,
+
     /// Hide stations already logged today (UTC) from the Recent CQs pane
     #[arg(long)]
     pub hide_logged: bool,

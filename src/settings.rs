@@ -76,6 +76,8 @@ pub struct UserSettings {
     pub max_tx_watts: f32,
     pub max_swr: f32,
     #[serde(default)]
+    pub max_pa_temp: f32,
+    #[serde(default)]
     pub queue_max_calls: u32,
     #[serde(default)]
     pub queue_expire: u64,
@@ -136,6 +138,7 @@ impl Default for UserSettings {
             queue_mode: default_queue_mode(),
             max_tx_watts: 35.0,
             max_swr: 2.0,
+            max_pa_temp: 0.0,
             queue_max_calls: 0,
             queue_expire: 0,
             bands: None,
@@ -238,6 +241,7 @@ impl UserSettings {
             queue_mode: cfg.queue_mode.clone(),
             max_tx_watts: cfg.max_tx_watts,
             max_swr: cfg.max_swr,
+            max_pa_temp: cfg.max_pa_temp,
             queue_max_calls: cfg.queue_max_calls,
             queue_expire: cfg.queue_expire,
             bands: cfg.bands.clone(),
@@ -345,6 +349,9 @@ impl UserSettings {
         }
         if !cli.has("max_swr") {
             cfg.max_swr = self.max_swr;
+        }
+        if !cli.has("max_pa_temp") {
+            cfg.max_pa_temp = self.max_pa_temp;
         }
         if !cli.has("queue_mode") {
             cfg.queue_mode = self.queue_mode.clone();

@@ -437,6 +437,8 @@ fn run_tci_loop(
         tx_drive_pct: None,
         tx_power_w: None,
         tx_swr: None,
+        pa_temp_c: None,
+        supply_volts: None,
         audio_sample_rate: desired_sample_rate,
         last_error: None,
     };
@@ -479,6 +481,8 @@ fn run_tci_loop(
                 }
 
                 state.connected = false;
+                state.pa_temp_c = None;
+                state.supply_volts = None;
                 state.ptt = false;
                 state.device_info = "Disconnected".to_string();
                 let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
@@ -486,6 +490,8 @@ fn run_tci_loop(
             }
             Err(e) => {
                 state.connected = false;
+                state.pa_temp_c = None;
+                state.supply_volts = None;
                 state.last_error = Some(e.to_string());
                 state.device_info = "Offline".to_string();
                 let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
@@ -546,6 +552,7 @@ fn run_connected_session(
             "audio_stream_samples:1024;".to_string(),
             format!("audio_start:{trx};"),
             "tx_sensors_enable:true,200;".to_string(),
+            "hw_sensors_enable:true,1000;".to_string(),
             format!("drive:{trx};"),
             format!("vfo:{trx},0;"),
             format!("modulation:{trx};"),
@@ -856,6 +863,21 @@ fn run_connected_session(
                                 }
                             }
                         }
+                        "hw_sensors" => {
+                            // TCI 2.x: hw_sensors:supply_v,current_a,temp_c; (zero = not measured)
+                            let reading = |i: usize| {
+                                cmd.args
+                                    .get(i)
+                                    .and_then(|s| s.parse::<f32>().ok())
+                                    .filter(|x| x.is_finite() && *x > 0.0)
+                            };
+                            let (volts, temp) = (reading(0), reading(2));
+                            if state.supply_volts != volts || state.pa_temp_c != temp {
+                                state.supply_volts = volts;
+                                state.pa_temp_c = temp;
+                                changed = true;
+                            }
+                        }
                         "tx_power" => {
                             // TCI 1.x / Thetis: tx_power:watts or tx_power:trx,watts
                             let parsed = if cmd.args.len() >= 2 {
@@ -1049,7 +1071,7 @@ mod tests {
             let (stream, _) = listener.accept().unwrap();
             let mut ws = accept(stream).unwrap();
             ws.send(Message::Text(
-                "protocol:ExpertSDR3,1.11;device:SunSDR2DX;vfo:0,0,7074000;modulation:0,DIGU;drive:0,50;tx_sensors:0,-27.2,47.4,67.5,1.7;audio_samplerate:12000;audio_stream_channels:1;ready;".into(),
+                "protocol:ExpertSDR3,1.11;device:SunSDR2DX;vfo:0,0,7074000;modulation:0,DIGU;drive:0,50;tx_sensors:0,-27.2,47.4,67.5,1.7;hw_sensors:13.8,4.5,42.0;audio_samplerate:12000;audio_stream_channels:1;ready;".into(),
             ))
             .unwrap();
 
@@ -1143,6 +1165,8 @@ mod tests {
                         assert_eq!(st.tx_drive_pct, Some(50));
                         assert!((st.tx_power_w.unwrap_or(0.0) - 47.4).abs() < 0.01);
                         assert!((st.tx_swr.unwrap_or(0.0) - 1.7).abs() < 0.01);
+                        assert_eq!(st.supply_volts, Some(13.8));
+                        assert_eq!(st.pa_temp_c, Some(42.0));
                         saw_connected = true;
                     }
                     RadioEvent::RxAudio { samples, .. } if samples.len() == 4 => {

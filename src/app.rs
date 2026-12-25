@@ -627,7 +627,12 @@ impl App {
             } else {
                 ""
             };
-            self.log(format!("TX meter: {pwr}  {swr}{warn}"));
+            let temp = self
+                .radio_state
+                .pa_temp_c
+                .map(|t| format!("  PA {t:.0}°C"))
+                .unwrap_or_default();
+            self.log(format!("TX meter: {pwr}  {swr}{temp}{warn}"));
         }
         let sent = self.tx_sent.take();
         if std::mem::take(&mut self.tx_is_courtesy_73) {
@@ -721,8 +726,22 @@ impl App {
         self.queue.armed = true;
     }
 
+    /// Lock out TX if the PA is over its temperature limit. Checked whenever we are
+    /// transmitting or about to, with no key-down grace and no drive back-off: a hot PA
+    /// needs rest, not a lower setting.
+    fn check_pa_temp(&mut self) {
+        let max = self.cfg.max_pa_temp;
+        if max <= 0.0 || !(self.tx_in_progress || self.qso.tx_enabled || self.queue.armed) {
+            return;
+        }
+        if let Some(t) = self.radio_state.pa_temp_c.filter(|t| *t > max) {
+            self.trip_tx_safety(format!("PA temperature {t:.0}°C exceeds limit {max:.0}°C"));
+        }
+    }
+
     /// Abort and lock out TX if measured power/SWR exceed the configured limits.
     fn check_tx_safety(&mut self) {
+        self.check_pa_temp();
         if !self.tx_in_progress {
             self.tx_active_since = None;
             return;
@@ -2991,6 +3010,33 @@ impl App {
                     }
                 }
             },
+            "temp" | "max-temp" => match args.first().map(|a| a.to_ascii_lowercase()) {
+                None => {
+                    let read = |v: Option<f32>, unit: &str| {
+                        v.map_or_else(|| "not reported".to_string(), |v| format!("{v:.1}{unit}"))
+                    };
+                    let limit = match self.cfg.max_pa_temp {
+                        m if m > 0.0 => format!("{m:.0}°C"),
+                        _ => "off".to_string(),
+                    };
+                    format!(
+                        "PA {}, supply {}, temp limit {limit}",
+                        read(self.radio_state.pa_temp_c, "°C"),
+                        read(self.radio_state.supply_volts, "V")
+                    )
+                }
+                Some(a) => match if a == "off" { Ok(0.0) } else { a.parse::<f32>() } {
+                    Ok(c) if c == 0.0 => {
+                        self.cfg.max_pa_temp = 0.0;
+                        "PA temperature limit: OFF — :save to persist".into()
+                    }
+                    Ok(c) if (30.0..=120.0).contains(&c) => {
+                        self.cfg.max_pa_temp = c;
+                        format!("PA temperature limit {c:.0}°C — :save to persist")
+                    }
+                    _ => format!("usage: {cmd} <30..120 °C> | off"),
+                },
+            },
             "swr-step" => match args.first().map(|a| parse_swr_step(a)) {
                 None => format!("SWR step {:.2}", self.cfg.swr_step),
                 Some(Ok(n)) => {
@@ -3008,9 +3054,10 @@ impl App {
                     None => "no TX lockout active".into(),
                 },
                 _ => format!(
-                    "safety: max {:.1}W, max SWR {:.2}:1, lockout: {}",
+                    "safety: max {:.1}W, max SWR {:.2}:1, max PA {:.0}°C (0 = off), lockout: {}",
                     self.cfg.max_tx_watts,
                     self.cfg.max_swr,
+                    self.cfg.max_pa_temp,
                     self.tx_lockout.as_deref().unwrap_or("none")
                 ),
             },
@@ -3249,6 +3296,7 @@ impl App {
             }),
             max_tx_watts: self.cfg.max_tx_watts,
             max_swr: self.cfg.max_swr,
+            max_pa_temp: self.cfg.max_pa_temp,
             tx_lockout: self.tx_lockout.clone(),
             safety_alert: if self.safety_popup_visible() {
                 Some(crate::view::SafetyAlert {
@@ -4014,6 +4062,38 @@ mod safety_tests {
         // Clearing the lockout removes it too.
         a.apply_command("safety reset");
         assert!(a.snapshot().safety_alert.is_none());
+    }
+
+    #[test]
+    fn hot_pa_locks_out_only_when_a_limit_is_set() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        a.radio_state.pa_temp_c = Some(90.0);
+        a.qso.tx_enabled = true;
+        a.check_tx_safety();
+        assert!(a.tx_lockout.is_none(), "off by default");
+
+        assert!(a.apply_command("temp 20").starts_with("usage"));
+        a.apply_command("temp 70");
+        a.check_tx_safety();
+        assert!(a.tx_lockout.as_deref().unwrap().contains("PA temperature 90"));
+        assert!(!a.qso.tx_enabled);
+
+        // Clearing the lockout while still hot trips again as soon as TX is enabled.
+        a.apply_command("safety reset");
+        a.check_tx_safety();
+        assert!(a.tx_lockout.is_none(), "idle RX is left alone");
+        a.queue.armed = true;
+        a.check_tx_safety();
+        assert!(a.tx_lockout.is_some() && !a.queue.armed);
+
+        a.apply_command("safety reset");
+        a.radio_state.pa_temp_c = Some(70.0);
+        a.qso.tx_enabled = true;
+        a.check_tx_safety();
+        assert!(a.tx_lockout.is_none(), "at the limit is allowed");
+        a.apply_command("temp off");
+        assert_eq!(a.cfg.max_pa_temp, 0.0);
     }
 
     #[test]

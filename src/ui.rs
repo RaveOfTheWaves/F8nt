@@ -126,7 +126,12 @@ fn render_safety_popup(frame: &mut Frame, area: Rect, alert: &crate::view::Safet
         Line::from(Span::styled(alert.reason.clone(), bold(Color::Yellow))).alignment(Alignment::Center),
         Line::raw(""),
         Line::from("TX disabled, call queue disarmed, QSO aborted.").alignment(Alignment::Center),
-        Line::from("Check antenna, tuner and drive level first.").alignment(Alignment::Center),
+        Line::from(if alert.reason.starts_with("PA temperature") {
+            "Let the radio cool; check its fan and airflow."
+        } else {
+            "Check antenna, tuner and drive level first."
+        })
+        .alignment(Alignment::Center),
         Line::raw(""),
         Line::from(vec![
             Span::styled("T", bold(Color::Green)),
@@ -160,6 +165,27 @@ fn format_age(secs: u64) -> String {
     } else {
         format!("{}m{:02}s", secs / 60, secs % 60)
     }
+}
+
+/// PA temperature and supply voltage, for the radios that report them. The temperature
+/// turns yellow within 5°C of its limit and red over it.
+fn health_spans(snap: &UiSnapshot) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    if let Some(t) = snap.radio.pa_temp_c {
+        let max = snap.max_pa_temp;
+        let color = if max > 0.0 && t > max {
+            Color::Red
+        } else if max > 0.0 && t > max - 5.0 {
+            Color::Yellow
+        } else {
+            Color::Gray
+        };
+        spans.push(Span::styled(format!(" PA:{t:.0}C"), Style::default().fg(color)));
+    }
+    if let Some(v) = snap.radio.supply_volts {
+        spans.push(Span::styled(format!(" {v:.1}V"), Style::default().fg(Color::Gray)));
+    }
+    spans
 }
 
 fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool) {
@@ -420,6 +446,11 @@ fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool) 
             Style::default().fg(Color::DarkGray),
         ));
     }
+    // Slim puts these on the timer line: this one is already full there.
+    if !slim {
+        pills.push(Span::raw(" "));
+        pills.extend(health_spans(snap));
+    }
     if snap.tx_lockout.is_some() {
         pills.push(Span::raw(" "));
         pills.push(Span::styled(
@@ -451,10 +482,17 @@ fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool) 
     );
 
     // Line 2: Live UTC clock + EVEN/ODD badge + Slot progress Gauge
+    let health = if slim { health_spans(snap) } else { Vec::new() };
+    let health_width: usize = health.iter().map(Span::width).sum();
     let clock_cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(22), Constraint::Min(10)])
+        .constraints([
+            Constraint::Length(22),
+            Constraint::Min(10),
+            Constraint::Length(health_width as u16),
+        ])
         .split(rows[2]);
+    frame.render_widget(Paragraph::new(Line::from(health)), clock_cols[2]);
 
     let parity_str = if snap.clock.is_even { "EVEN" } else { "ODD " };
     let parity_style = if snap.clock.is_even {
@@ -1856,6 +1894,8 @@ mod tests {
                 tx_drive_pct: Some(50),
                 tx_power_w: Some(25.0),
                 tx_swr: Some(1.2),
+                pa_temp_c: None,
+                supply_volts: None,
                 audio_sample_rate: 48_000,
                 last_error: None,
             },
@@ -1909,6 +1949,7 @@ mod tests {
             logbook: None,
             max_tx_watts: 35.0,
             max_swr: 2.0,
+            max_pa_temp: 0.0,
             tx_lockout: None,
             safety_alert: None,
             session_secs: 3725,

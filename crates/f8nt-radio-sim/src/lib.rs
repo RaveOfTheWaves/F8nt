@@ -110,6 +110,8 @@ fn run_sim_loop(
         tx_drive_pct: Some(25),
         tx_power_w: Some(25.0),
         tx_swr: Some(1.1),
+        pa_temp_c: Some(38.0),
+        supply_volts: Some(13.8),
         audio_sample_rate: NATIVE_SAMPLE_RATE,
         last_error: None,
     };

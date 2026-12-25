@@ -389,6 +389,8 @@ fn run_hamlib_loop(
         tx_drive_pct: None,
         tx_power_w: None,
         tx_swr: None,
+        pa_temp_c: None,
+        supply_volts: None,
         audio_sample_rate: audio.rx_sample_rate,
         last_error: None,
     };
