@@ -25,6 +25,7 @@
 - **Answering machine**: stations that call you while you're busy or locked out are parked in a `☎ Answering Machine` pane and take priority over the call queue (most recent caller first). If F8nt is calling a queued station that hasn't answered, it leaves that call after the current turn to answer the caller; a QSO already under way is finished first. A caller who doesn't reply within your TX turn limit stays listed as `tried` and is answered again when they call back; anyone silent for 5 minutes is dropped. `Enter` answers one now, `W` or `:am on|off|clear` controls it, the top bar shows `[AM]`/`[AM OFF]`, and `:save` remembers on/off. The pane appears only while someone is waiting, and in the slim view it sits beside the Active QSO block.
 - **Where they are**: the call queue and the Recent CQs / Heard pane show each station's US state, or its country outside the US, worked out on your computer from the grid square ([details](docs/manual/call-queue.md#state-or-country)).
 - **Recent CQs**: see CQ directives at a glance, hide stations already logged today (UTC day), and add or remove them from the queue with `→` / `←`. `a` opens the manual add dialog from any pane, and `Enter` calls the highlighted station immediately.
+- **Logbook**: press `L` to see your logged QSOs, rename the log (suggested name prefixed with the date it was created) or start a new one. Previous logs move to `logbooks/`, and F8nt records where each was last put. See [Logbook](docs/manual/logbook.md).
 - **Radio backends**: TCI (ExpertSDR3 / SunSDR2 / Thetis), native FlexRadio SmartSDR, Hamlib `rigctld` + soundcard, direct soundcard with VOX, and a built-in RF simulator.
 - **TX safety**: live power and SWR telemetry with configurable limits (35 W and 2.0 SWR by default). On an overage F8nt first cuts the drive by 5% and retries, up to three times (15% in total). If it is still over, or the drive level isn't known, it aborts and locks out TX with a full-screen **TX SAFETY TRIP** pop-up and a terminal bell. A halt stays in force until you resume, F8nt will not transmit out of band, and it unkeys the radio if a transmission stalls or overruns ([details](docs/manual/safety.md)).
 - **No runaway repeats**: `RR73`/`73` is sent at most three times, and a station F8nt has given up on twice is not auto-answered for 10 minutes. Refused or cut-off transmissions are never counted or logged.
@@ -114,6 +115,7 @@ Inside the TUI, press `?` for the key list, `:` for the command bar, and `H` or 
 | `C` | Call CQ |
 | `S` | Skip the current queue target |
 | `B` | Heard Me: who is hearing you, list + map |
+| `L` | Logbook: view, rename, start a new one |
 | `W` | Answering machine on / off |
 | `V` | Layout: auto / slim / full |
 | `F` | Show / hide the per-pane helper footers |
@@ -159,6 +161,7 @@ The full manual lives in [`docs/manual/`](docs/manual/README.md):
 | [Keybindings](docs/manual/keybindings.md) | Every key, by pane |
 | [Command bar](docs/manual/commands.md) | Every `:` command |
 | [CLI reference](docs/manual/cli-reference.md) | Every command-line flag |
+| [Logbook](docs/manual/logbook.md) | View, rename and rotate your logs; record of previous ones |
 | [TX safety and telemetry](docs/manual/safety.md) | Power/SWR limits, lockout, live meters |
 | [Logging and integrations](docs/manual/integrations.md) | ADIF, QRZ Logbook, PSK Reporter |
 | [FlexRadio API notes](docs/FLEXRADIO-API.md) | SmartSDR protocol details |

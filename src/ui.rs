@@ -79,6 +79,11 @@ pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
         ModalState::Help => render_help_modal(frame, area),
         ModalState::Sort { sel } => render_sort_modal(frame, area, snap.queue_sort, *sel),
         ModalState::HeardMe { sel } => crate::heard_ui::render_heard_screen(frame, area, snap, *sel),
+        ModalState::Logbook { log_sel, qso_sel, on_logs, prompt } => {
+            if let Some(view) = &snap.logbook {
+                crate::logbook_ui::render(frame, area, view, *log_sel, *qso_sel, *on_logs, prompt.as_ref());
+            }
+        }
     }
 
     // Whole-screen green pulse (3 blinks) right after a QSO is logged.
@@ -1589,16 +1594,14 @@ fn render_footer(frame: &mut Frame, full: Rect, snap: &UiSnapshot, slim: bool) {
         _ if slim => {
             let k = |s: &'static str, c: Color| Span::styled(s, Style::default().fg(c).add_modifier(Modifier::BOLD));
             let hints = Line::from(vec![
-                k("Tab", Color::Cyan),
-                Span::raw(" "),
                 k("A", Color::Green),
                 Span::raw(":Arm "),
                 k("T", Color::Yellow),
                 Span::raw(":Tx "),
                 k("H", Color::Red),
                 Span::raw(":Halt "),
-                k("C", Color::Cyan),
-                Span::raw(":CQ "),
+                k("L", Color::Cyan),
+                Span::raw(":Log "),
                 k("F", Color::Cyan),
                 Span::raw(":Hlp "),
                 k("?", Color::Cyan),
@@ -1623,6 +1626,8 @@ fn render_footer(frame: &mut Frame, full: Rect, snap: &UiSnapshot, slim: bool) {
                 Span::raw(":Halt "),
                 Span::styled("C", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
                 Span::raw(":CQ "),
+                Span::styled("L", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                Span::raw(":Log "),
                 Span::styled("a", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
                 Span::raw(":Add "),
                 Span::styled("S", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
@@ -1794,6 +1799,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  M / E / f / n     FT8/FT4 | Even/Odd | Hold TX freq | Cycle TX turns"),
         Line::from("  < > r / - +       TX offset -/+50 Hz | clear TX freq | RF power -/+5%"),
         Line::from("  W / P / B         Answering machine | Pounce/Hunt | Heard Me map"),
+        Line::from("  L / :log          Logbook: view | r rename | n new log"),
         Line::from("  : / ? / Q         Command bar       |  Toggle help   | Quit"),
         Line::from(""),
         Line::from(Span::styled(
@@ -1897,6 +1903,7 @@ mod tests {
                 },
             )],
             logged_banner: None,
+            logbook: None,
             max_tx_watts: 35.0,
             max_swr: 2.0,
             tx_lockout: None,
@@ -2394,4 +2401,59 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn logbook_screen_renders_logs_and_qsos() {
+        let mut snap = sample_snapshot(ModalState::Logbook {
+            log_sel: 1,
+            qso_sel: 0,
+            on_logs: true,
+            prompt: Some(crate::view::LogPrompt { new_log: false, input: "2026-12-24-f8nt".into() }),
+        });
+        let log = |name: &str, rotated: Option<&str>, missing| crate::logbook::LogInfo {
+            path: format!("/logs/{name}.adi").into(),
+            name: name.into(),
+            created: "2026-12-24".into(),
+            rotated: rotated.map(String::from),
+            qsos: 1,
+            missing,
+        };
+        snap.logbook = Some(std::sync::Arc::new(crate::view::LogbookView {
+            logs: vec![log("f8nt", None, false), log("old-log", Some("2026-12-25"), true)],
+            qsos: vec![crate::logbook::QsoRow {
+                date: "20261224".into(),
+                time: "172000".into(),
+                call: "K9XYZ".into(),
+                grid: "EN70".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        for (w, h) in [(100, 30), (48, 30), (20, 10)] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| render(f, &snap)).unwrap();
+            if w < 48 {
+                continue;
+            }
+            let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+            for want in ["MISSING", "K9XYZ", "2026-12-24 1720", "Last known location", "Rename to"] {
+                assert!(text.contains(want), "{w}x{h}: {want}");
+            }
+        }
+    }
+
+
+    #[test]
+    fn footer_shows_the_logbook_key_at_every_size() {
+        for (w, h) in [(48, 30), (80, 24), (160, 40)] {
+            let mut snap = sample_snapshot(ModalState::None);
+            snap.log_total = 12345;
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| render(f, &snap)).unwrap();
+            let cells = term.backend().buffer().content();
+            let footer: String = cells[cells.len() - w as usize..].iter().map(|c| c.symbol()).collect();
+            assert!(footer.contains("L:Log"), "{w}x{h}: {footer}");
+        }
+    }
+
 }

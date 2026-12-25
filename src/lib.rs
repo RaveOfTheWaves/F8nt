@@ -8,6 +8,8 @@ pub mod band;
 pub mod config;
 pub mod dsp;
 pub mod heard_ui;
+pub mod logbook;
+pub mod logbook_ui;
 pub mod heardme;
 pub mod region;
 pub mod fsutil;

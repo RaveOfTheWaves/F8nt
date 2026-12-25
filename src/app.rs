@@ -22,7 +22,7 @@ use crate::queue::{CallQueue, QueueAction, QueueEntry, QueueKey, QueueSort, Rece
 use crate::radio::{spawn_radio, RadioCommand, RadioEvent, RadioHandle, RadioState};
 use crate::settings::{resolve_config_path, UserSettings};
 use crate::ui::{fmt_expire, fmt_max_calls, fmt_retention};
-use crate::view::{HeardView, LoggedBanner, QrzStatus, LOGGED_BANNER_MS, DecodeKind, DecodeRow, ModalState, Pane, UiSnapshot};
+use crate::view::{LogPrompt, LogbookView, HeardView, LoggedBanner, QrzStatus, LOGGED_BANNER_MS, DecodeKind, DecodeRow, ModalState, Pane, UiSnapshot};
 
 pub const MAX_DECODES: usize = 300;
 pub const MAX_LOG: usize = 200;
@@ -131,6 +131,10 @@ pub struct App {
     qsy: Option<(u64, Instant)>,
     /// Set when the config file could not be read: don't auto-save over it.
     pub keep_config_on_exit: bool,
+    /// `--adif` was given, so it wins over the saved log path at the next start.
+    pub adif_from_cli: bool,
+    /// Logbook screen data, held while it is open.
+    logbook: Option<std::sync::Arc<LogbookView>>,
     /// Stations we gave up on, how often and when, so a repeating caller can't hold the radio.
     gave_up: std::collections::HashMap<String, (u8, Instant)>,
     /// The operator stopped transmitting (H, Esc, TX off): nothing keys until they resume.
@@ -269,6 +273,8 @@ impl App {
             reply_due: None,
             gave_up: Default::default(),
             keep_config_on_exit: false,
+            adif_from_cli: false,
+            logbook: None,
             qsy: None,
             single_band: cfg.single_band,
             last_band: "ANY",
@@ -1219,6 +1225,9 @@ impl App {
         self.queue.mark_worked(&rec.call, &rec.band, None);
         self.state_dirty = true;
         self.log(format!("QSO! {} {} {} logged", rec.call, rec.band, rec.mode));
+        if let ModalState::Logbook { log_sel, .. } = self.modal {
+            self.load_logbook(log_sel, None);
+        }
         if let Some(key) = self
             .cfg
             .qrz_api_key
@@ -1561,6 +1570,9 @@ impl App {
             }
             ModalState::HeardMe { sel } => self.handle_heard_key(key, sel),
             ModalState::Sort { sel } => self.handle_sort_key(key, sel),
+            ModalState::Logbook { log_sel, qso_sel, on_logs, prompt } => {
+                self.handle_logbook_key(key, log_sel, qso_sel, on_logs, prompt)
+            }
             ModalState::Command { input } => self.handle_command_key(key, input),
             ModalState::AddCall { call, note, band, mode, field_idx } => {
                 self.handle_add_key(key, call, note, band, mode, field_idx)
@@ -1779,6 +1791,7 @@ impl App {
                 self.status_msg = Some(format!("TX {} slots", if self.qso.tx_even { "even" } else { "odd" }));
             }
             'B' => self.modal = ModalState::HeardMe { sel: 0 },
+            'L' => self.open_logbook(),
             'W' => {
                 let r = self.toggle_am();
                 self.status_msg = Some(r);
@@ -2398,6 +2411,173 @@ impl App {
         }
     }
 
+    // ------------------------------------------------------------- logbook
+
+    fn open_logbook(&mut self) {
+        self.load_logbook(0, None);
+        self.modal = ModalState::Logbook { log_sel: 0, qso_sel: 0, on_logs: false, prompt: None };
+    }
+
+    /// Re-read the log list and the QSOs of log `sel`.
+    fn load_logbook(&mut self, sel: usize, message: Option<String>) {
+        let (logs, mut error) = crate::logbook::list(&self.cfg.adif);
+        let mut qsos = Vec::new();
+        if let Some(log) = logs.get(sel).filter(|l| !l.missing) {
+            match crate::logbook::read_qsos(&log.path) {
+                Ok(q) => qsos = q,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => error = Some(format!("cannot read {}: {e}", log.path.display())),
+            }
+        }
+        self.logbook = Some(std::sync::Arc::new(LogbookView { logs, qsos, error, message }));
+    }
+
+    fn handle_logbook_key(
+        &mut self,
+        key: KeyEvent,
+        mut log_sel: usize,
+        mut qso_sel: usize,
+        mut on_logs: bool,
+        mut prompt: Option<LogPrompt>,
+    ) {
+        let Some(view) = self.logbook.clone() else {
+            self.modal = ModalState::None;
+            return;
+        };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if let Some(p) = prompt.as_mut() {
+            match key.code {
+                KeyCode::Esc => prompt = None,
+                KeyCode::Backspace => {
+                    p.input.pop();
+                }
+                KeyCode::Char('u') if ctrl => p.input.clear(),
+                KeyCode::Char(c) if !ctrl => p.input.push(c),
+                KeyCode::Enter => {
+                    let result = if p.new_log {
+                        self.new_log(&p.input)
+                    } else {
+                        match view.logs.get(log_sel) {
+                            Some(l) => self.rename_log(&l.path.clone(), &p.input),
+                            None => Err("no log selected".into()),
+                        }
+                    };
+                    let message = match result {
+                        Ok(m) => {
+                            if p.new_log {
+                                (log_sel, qso_sel) = (0, 0);
+                            }
+                            prompt = None;
+                            m
+                        }
+                        // Keep the prompt so the name can be fixed.
+                        Err(e) => format!("failed: {e}"),
+                    };
+                    self.log(format!("logbook: {message}"));
+                    self.status_msg = Some(message.clone());
+                    self.load_logbook(log_sel, Some(message));
+                }
+                _ => {}
+            }
+        } else {
+            let len = if on_logs { view.logs.len() } else { view.qsos.len() };
+            let sel = if on_logs { log_sel } else { qso_sel };
+            let last = len.saturating_sub(1);
+            let moved = match key.code {
+                KeyCode::Down | KeyCode::Char('j') => Some((sel + 1).min(last)),
+                KeyCode::Up | KeyCode::Char('k') => Some(sel.saturating_sub(1)),
+                KeyCode::Home | KeyCode::Char('g') => Some(0),
+                KeyCode::End | KeyCode::Char('G') => Some(last),
+                _ => None,
+            };
+            match (moved, key.code) {
+                (Some(new), _) if on_logs => {
+                    if new != log_sel {
+                        (log_sel, qso_sel) = (new, 0);
+                        self.load_logbook(log_sel, None);
+                    }
+                }
+                (Some(new), _) => qso_sel = new,
+                (None, KeyCode::Tab | KeyCode::BackTab) => on_logs = !on_logs,
+                (None, KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('L')) => {
+                    self.modal = ModalState::None;
+                    self.logbook = None;
+                    return;
+                }
+                // Halting must work from here too.
+                (None, KeyCode::Char('H')) => self.handle_char('H'),
+                (None, KeyCode::Char('r')) => {
+                    if let Some(l) = view.logs.get(log_sel) {
+                        on_logs = true;
+                        prompt = Some(LogPrompt { new_log: false, input: crate::logbook::dated_name(&l.path) });
+                    }
+                }
+                (None, KeyCode::Char('n')) => {
+                    prompt = Some(LogPrompt {
+                        new_log: true,
+                        input: crate::logbook::new_log_name(&self.cfg.adif),
+                    });
+                }
+                _ => {}
+            }
+        }
+        self.modal = ModalState::Logbook { log_sel, qso_sel, on_logs, prompt };
+    }
+
+    /// Rename a log file; renaming the active one moves logging to the new name.
+    fn rename_log(&mut self, target: &std::path::Path, name: &str) -> Result<String, String> {
+        let active = std::path::absolute(&self.cfg.adif).unwrap_or_else(|_| self.cfg.adif.clone());
+        let new = crate::logbook::rename(&self.cfg.adif, target, name)?;
+        let shown = new.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if active == std::path::absolute(target).unwrap_or_else(|_| target.to_path_buf()) {
+            let warning = self.use_log(new);
+            return Ok(format!("log renamed to {shown}{warning}"));
+        }
+        Ok(format!("log renamed to {shown}"))
+    }
+
+    /// Close the active log into `logbooks/` and start a new one.
+    fn new_log(&mut self, name: &str) -> Result<String, String> {
+        let (archived, new) = crate::logbook::rotate(&self.cfg.adif, name)?;
+        let shown = new.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let warning = self.use_log(new);
+        self.log_total = 0;
+        Ok(format!("new log {shown}; previous one moved to {}{warning}", archived.display()))
+    }
+
+    /// Log to `path` from now on, and remember it in the config. Returns any warning.
+    fn use_log(&mut self, path: std::path::PathBuf) -> String {
+        self.cfg.adif = path;
+        let mut warning = String::new();
+        if let Err(e) = self.qrz.set_pending_file(pending_path(&self.cfg.adif)) {
+            warning = format!(" — could not move the pending QRZ uploads: {e}");
+        }
+        if self.adif_from_cli {
+            warning.push_str(" — --adif will override this at the next start");
+        }
+        // `main` always sets the config path; without one there is nothing to update.
+        let Some(config) = self.cfg.config.clone() else {
+            return warning;
+        };
+        if self.keep_config_on_exit {
+            warning.push_str(" — config unreadable, so the new log path is not saved");
+            return warning;
+        }
+        // Change only the log path, so unsaved session settings stay unsaved.
+        let saved = match UserSettings::load(&config) {
+            Ok(mut s) => {
+                s.adif = std::path::absolute(&self.cfg.adif).unwrap_or_else(|_| self.cfg.adif.clone());
+                s.save(&config)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.save_user_settings().map(|_| ()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = saved {
+            warning.push_str(&format!(" — could not save the log path to the config: {e}"));
+        }
+        warning
+    }
+
     /// Keys inside the Heard Me screen.
     fn handle_heard_key(&mut self, key: KeyEvent, sel: usize) {
         let n = self.heard.len();
@@ -2855,6 +3035,30 @@ impl App {
                     format!("QRZ API key set ({masked}) — run :save to persist")
                 }
             },
+            "log" | "logbook" => match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+                None => {
+                    self.open_logbook();
+                    "logbook".into()
+                }
+                Some("new" | "rotate") => {
+                    let name = if args.len() > 1 {
+                        args[1..].join(" ")
+                    } else {
+                        crate::logbook::new_log_name(&self.cfg.adif)
+                    };
+                    self.new_log(&name).unwrap_or_else(|e| format!("failed: {e}"))
+                }
+                Some("rename") => {
+                    let name = if args.len() > 1 {
+                        args[1..].join(" ")
+                    } else {
+                        crate::logbook::dated_name(&self.cfg.adif)
+                    };
+                    let active = self.cfg.adif.clone();
+                    self.rename_log(&active, &name).unwrap_or_else(|e| format!("failed: {e}"))
+                }
+                Some(_) => format!("usage: {cmd} [new [NAME] | rename [NAME]]"),
+            },
             "psk" | "pskreporter" | "psk-reporter" => {
                 match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
                     Some("on" | "1" | "true") => self.cfg.psk_reporter = true,
@@ -3004,6 +3208,7 @@ impl App {
             cq_sel: self.cq_sel,
             tx_sel: self.tx_sel,
             modal: self.modal.clone(),
+            logbook: self.logbook.clone(),
             heard: matches!(self.modal, ModalState::HeardMe { .. }).then(|| self.heard_view()),
             status_msg: self.status_msg.clone(),
         }
@@ -3086,6 +3291,76 @@ mod safety_tests {
         std::mem::replace(&mut a.radio, RadioHandle::new(cmd_tx, evt_rx, std::thread::spawn(|| {})))
             .shutdown();
         cmd_rx
+    }
+
+    fn press(a: &mut App, code: KeyCode) {
+        a.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn qso(call: &str) -> AdifRecord {
+        AdifRecord {
+            call: call.into(),
+            grid: "EM28".into(),
+            mode: "FT8".into(),
+            band: "40M".into(),
+            freq_mhz: "7.074000".into(),
+            rst_sent: "-10".into(),
+            rst_rcvd: "-12".into(),
+            qso_date: "20261224".into(),
+            time_on: "172000".into(),
+            time_off: "172100".into(),
+            station_callsign: "N0CALL".into(),
+            my_gridsquare: "FN31".into(),
+            comment: "F8nt".into(),
+        }
+    }
+
+    #[test]
+    fn logbook_screen_rotates_and_renames_and_the_config_follows() {
+        let dir = TempDir::new().unwrap();
+        let config = dir.path().join("config.json");
+        let mut a = app(&dir, &["--config", config.to_str().unwrap()]);
+        a.save_user_settings().unwrap();
+        let first = a.cfg.adif.clone();
+        a.record_logged_qso(qso("K1ABC"));
+        std::fs::write(pending_path(&first), "[]").unwrap();
+
+        press(&mut a, KeyCode::Char('L'));
+        let view = a.snapshot().logbook.unwrap();
+        assert_eq!((view.logs.len(), view.qsos.len()), (1, 1));
+
+        // n: the prompt starts with today's date.
+        press(&mut a, KeyCode::Char('n'));
+        let ModalState::Logbook { prompt: Some(p), .. } = a.modal.clone() else { panic!("no prompt") };
+        assert!(p.new_log && p.input.starts_with(&chrono::Utc::now().format("%Y-%m-%d").to_string()));
+        press(&mut a, KeyCode::Enter);
+        let second = a.cfg.adif.clone();
+        assert_eq!(second, dir.path().join(format!("{}.adi", p.input)));
+        let view = a.snapshot().logbook.unwrap();
+        assert_eq!((view.logs.len(), view.qsos.len(), view.logs[1].qsos), (2, 0, 1));
+        assert!(!first.exists());
+        assert_eq!(a.log_total, 0);
+        assert!(a.queue.was_worked_today("K1ABC", "40M"), "worked-before kept");
+        assert!(pending_path(&second).exists() && !pending_path(&first).exists());
+        assert_eq!(UserSettings::load(&config).unwrap().adif, second);
+
+        // The next QSO goes to the new log, and the open screen shows it.
+        a.record_logged_qso(qso("K2DEF"));
+        assert_eq!(a.snapshot().logbook.unwrap().qsos[0].call, "K2DEF");
+
+        // r: the suggestion is date-prefixed; typing replaces it.
+        press(&mut a, KeyCode::Char('r'));
+        a.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        for c in "pota".chars() {
+            press(&mut a, KeyCode::Char(c));
+        }
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.cfg.adif, dir.path().join("pota.adi"));
+        assert_eq!(UserSettings::load(&config).unwrap().adif, dir.path().join("pota.adi"));
+        assert_eq!(a.snapshot().logbook.unwrap().qsos.len(), 1);
+
+        press(&mut a, KeyCode::Esc);
+        assert!(a.snapshot().logbook.is_none() && a.modal == ModalState::None);
     }
 
     #[test]

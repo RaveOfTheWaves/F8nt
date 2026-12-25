@@ -41,6 +41,9 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:max-watts <W>` / `:max-swr <X>` | Set the TX safety limits (`0` = off; `:save` to persist) |
 | `:safety [reset]` | Show limits/lockout; `reset` (or key `T`) clears a safety lockout |
 | `:hide-logged [on\|off]` | Hide stations already logged today (UTC day, per band) from Recent CQs; key `h` in that pane; `--hide-logged` / saved by `:save` |
+| `:log` (alias `:logbook`) | Open the [logbook](logbook.md) |
+| `:log new [NAME]` (alias `:log rotate`) | Move the current log to `logbooks/` and start a new one (default name: today's date) |
+| `:log rename [NAME]` | Rename the current log (default name: the date it was created) |
 | `:save` | Save current preferences (call, power, band, mode, watchdogs, queue mode, layout, answering machine on/off) to config file |
 | `:quit` (alias `exit`) | Exit `f8nt` |
 

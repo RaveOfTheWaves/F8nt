@@ -98,6 +98,7 @@ fn main() -> anyhow::Result<()> {
     let mut app = App::new(cfg);
     // Don't replace a config we couldn't read with defaults on the way out.
     app.keep_config_on_exit = config_unreadable;
+    app.adif_from_cli = overrides.has("adif");
 
     let result = run(&mut terminal, &mut app);
 

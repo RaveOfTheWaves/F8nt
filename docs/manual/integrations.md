@@ -2,7 +2,7 @@
 
 ## ADIF log
 
-Every completed QSO is appended to the ADIF file (`--adif`, default `~/.config/f8nt/f8nt.adi`). Existing records are also read at start to drive worked-before (`[B4]`) marks and the session counters in the bottom-right of the screen.
+You can view, rename and rotate logs from the [logbook screen](logbook.md). Every completed QSO is appended to the ADIF file (`--adif`, default `~/.config/f8nt/f8nt.adi`). Existing records are also read at start to drive worked-before (`[B4]`) marks and the session counters in the bottom-right of the screen.
 
 - **When a QSO is logged:** (1) when the other station sends its closing message (`RR73`, `RRR`, or `73`) while you are in an exchange with it, or (2) the moment your own `RR73` goes out after you received their R-report, since reports have then been exchanged both ways. Many stations never send a 73, so (2) means they are still logged. If their R-report is decoded while you are still transmitting your report, your `RR73` goes out in your next slot and the QSO is logged only after it has been sent. (Earlier builds logged at once and never sent the `RR73`.) A late 73 does not log twice. If their R-report repeats after you've moved on, F8nt sends a courtesy 73. Closing messages from stations you aren't working are ignored (a worked station that keeps repeating RR73 still gets a courtesy 73). Selecting their `RR73`/`RRR`/`73` in Band Activity with `Enter` logs it too.
 - A report you never received is left blank (`RST_RCVD` empty), not invented.

@@ -20,6 +20,7 @@ The keys you will use most. The sections below list everything.
 | `C` | Call CQ |
 | `S` | Skip the current queue target |
 | `B` | Heard Me: who is hearing you, list + map |
+| `L` | Logbook: view, rename, start a new one |
 | `W` | Answering machine on / off |
 | `V` | Layout: auto / slim / full |
 | `F` | Show / hide the per-pane helper footers |
@@ -40,6 +41,7 @@ The keys you will use most. The sections below list everything.
 | `A` | Toggle the call queue **ARMED** / **DISARMED** |
 | `T` / `Space` | Toggle **TX Enable** (also clears a [safety lockout](safety.md)). Switching it off is a [halt](safety.md#halting) |
 | `B` | Open the **Heard Me** list + map ([details](heard-me.md)) |
+| `L` | Open the [logbook](logbook.md): view QSOs, rename the log, start a new one |
 | `W` | Toggle the answering machine on/off (top bar shows `[AM]`, `[AM:n]` or `[AM OFF]`); `:save` persists it |
 | `P` | Toggle the queue calling mode: **pounce** (reply on a fresh CQ) / **hunt** (keep calling queued stations). Saved by `:save` |
 | `H` | **Halt TX** immediately and disarm the queue. TX [stays halted](safety.md#halting) until you resume it |

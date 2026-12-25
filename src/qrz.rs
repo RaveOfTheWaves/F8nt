@@ -225,6 +225,25 @@ impl QrzWorker {
         let _ = self.wake_tx.try_send(());
     }
 
+    /// The log was renamed: keep the pending uploads beside it.
+    pub fn set_pending_file(&self, path: PathBuf) -> std::io::Result<()> {
+        let mut state = lock(&self.state);
+        // `None` means the old file must not be touched; leave it where it is.
+        let Some(old) = state.path.clone() else {
+            return Ok(());
+        };
+        if old == path {
+            return Ok(());
+        }
+        state.path = Some(path);
+        if let Err(e) = state.save() {
+            state.path = Some(old);
+            return Err(e);
+        }
+        let _ = std::fs::remove_file(old);
+        Ok(())
+    }
+
     /// Queue a record. It is saved before this returns; an error means it is queued
     /// in memory only and would be lost on quit.
     pub fn submit(&self, record: AdifRecord) -> std::io::Result<()> {

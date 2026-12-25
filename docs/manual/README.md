@@ -10,6 +10,7 @@
 | [CLI reference](cli-reference.md) | Every command-line flag |
 | [TX safety and telemetry](safety.md) | Power and SWR limits, lockout, live meters |
 | [Logging and integrations](integrations.md) | ADIF log, QRZ Logbook upload, PSK Reporter |
+| [Logbook](logbook.md) | View, rename and rotate your logs; record of previous ones |
 | [Heard Me](heard-me.md) | Who is hearing you: live list and world map from the PSK Reporter MQTT feed |
 | [FlexRadio API notes](../FLEXRADIO-API.md) | SmartSDR protocol details |
 

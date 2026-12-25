@@ -27,6 +27,7 @@ f8nt --no-setup     # skip the first-run wizard
 | Settings (may contain your QRZ key) | `~/.config/f8nt/config.json` |
 | QSO log (ADIF) | `~/.config/f8nt/f8nt.adi` |
 | Queue state | `~/.config/f8nt/f8nt-queue-state.json` |
+| Previous logs, and the record of them | `logbooks/` and `logbooks.json`, next to the ADIF log ([logbook](logbook.md)) |
 | Pending QRZ uploads | next to the ADIF log, `f8nt.adi.qrz-pending.json` |
 
 If the config, queue state or pending-upload file can't be read, F8nt keeps a copy with `.bad` added to its name. An unreadable config is not overwritten on exit.

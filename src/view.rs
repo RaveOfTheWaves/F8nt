@@ -163,6 +163,27 @@ pub enum ModalState {
     HeardMe { sel: usize },
     /// Queue sort picker pop-up (selected row index into `QueueSort::ALL`).
     Sort { sel: usize },
+    /// Full-screen logbook: log files on top, the selected log's QSOs below.
+    Logbook { log_sel: usize, qso_sel: usize, on_logs: bool, prompt: Option<LogPrompt> },
+}
+
+/// Name being typed on the logbook screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogPrompt {
+    /// Starting a new log, rather than renaming the selected one.
+    pub new_log: bool,
+    pub input: String,
+}
+
+/// Data for the logbook screen (read when opened or the selection changes).
+#[derive(Debug, Clone, Default)]
+pub struct LogbookView {
+    pub logs: Vec<crate::logbook::LogInfo>,
+    pub qsos: Vec<crate::logbook::QsoRow>,
+    /// A log or the catalog could not be read.
+    pub error: Option<String>,
+    /// Result of the last rename or rotation.
+    pub message: Option<String>,
 }
 
 /// Data for the Heard Me screen (only built while it is open).
@@ -258,5 +279,6 @@ pub struct UiSnapshot {
     pub tx_sel: usize,
     pub modal: ModalState,
     pub heard: Option<HeardView>,
+    pub logbook: Option<std::sync::Arc<LogbookView>>,
     pub status_msg: Option<String>,
 }
