@@ -2282,6 +2282,7 @@ mod tests {
             assert!(t.contains("LIVE"), "{w}: status");
             assert!(t.contains("JA1XYZ") && t.contains("G4ABC"), "{w}: list rows");
             assert!(t.contains("10900km"), "{w}: distance");
+            assert!(t.contains("B:Close"), "{w}: footer");
             assert!(t.contains("Map"), "{w}: map pane");
             assert!(t.contains("ME"), "{w}: own marker");
             assert!(t.contains("20M"), "{w}: band summary");

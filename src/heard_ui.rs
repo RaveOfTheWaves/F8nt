@@ -131,20 +131,20 @@ fn render_header(frame: &mut Frame, area: Rect, h: &HeardView, units: Units) {
 }
 
 fn render_footer(frame: &mut Frame, area: Rect) {
-    let key = |k: &'static str| Span::styled(k, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD));
-    let line = Line::from(vec![
-        key("j/k"),
-        Span::raw(":Select  "),
-        key("g/G"),
-        Span::raw(":Top/Bot  "),
-        key("c"),
-        Span::raw(":Clear  "),
-        key("o"),
-        Span::raw(":On/Off  "),
-        key("B"),
-        Span::raw(":Close"),
-    ]);
-    frame.render_widget(Paragraph::new(line).style(Style::default().fg(Color::Gray)), area);
+    let narrow = area.width < 60;
+    let mut spans = Vec::new();
+    for (k, long, short) in [
+        ("j/k", "Select", "Sel"),
+        ("g/G", "Top/Bot", "Ends"),
+        ("c", "Clear", "Clr"),
+        ("o", "On/Off", "On"),
+        ("U", "km/mi", "km/mi"),
+        ("B", "Close", "Close"),
+    ] {
+        spans.push(Span::styled(k, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)));
+        spans.push(Span::raw(if narrow { format!(":{short} ") } else { format!(":{long}  ") }));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(Style::default().fg(Color::Gray)), area);
 }
 
 fn spot_line(s: &HeardSpot, now: i64, slim: bool, units: Units) -> Line<'static> {

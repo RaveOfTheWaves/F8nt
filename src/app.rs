@@ -2606,6 +2606,10 @@ impl App {
                 self.status_msg = Some(format!("Heard Me cleared ({n})"));
                 new_sel = 0;
             }
+            KeyCode::Char('u') | KeyCode::Char('U') => {
+                let r = self.set_units(self.cfg.units.other());
+                self.status_msg = Some(r);
+            }
             KeyCode::Char('o') | KeyCode::Char('O') => {
                 let r = self.toggle_heard();
                 self.status_msg = Some(r);
@@ -3391,6 +3395,10 @@ mod safety_tests {
         assert_eq!(UserSettings::load(&config).unwrap().units, Units::Imperial);
         a.apply_command("units metric");
         assert_eq!(a.snapshot().units, Units::Metric);
+        press(&mut a, KeyCode::Char('B'));
+        press(&mut a, KeyCode::Char('U'));
+        assert_eq!(a.snapshot().units, Units::Imperial);
+        assert!(matches!(a.modal, ModalState::HeardMe { .. }), "the screen stays open");
     }
 
     #[test]

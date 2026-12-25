@@ -44,7 +44,7 @@ The keys you will use most. The sections below list everything.
 | `B` | Open the **Heard Me** list + map ([details](heard-me.md)) |
 | `L` | Open the [logbook](logbook.md): view QSOs, rename the log, start a new one |
 | `W` | Toggle the answering machine on/off (top bar shows `[AM]`, `[AM:n]` or `[AM OFF]`); `:save` persists it |
-| `U` | Show distances in kilometres or miles (call queue and [Heard Me](heard-me.md)). Saved by `:save` |
+| `U` | Show distances in kilometres or miles (call queue and [Heard Me](heard-me.md), including while that screen is open). Saved by `:save` |
 | `P` | Toggle the queue calling mode: **pounce** (reply on a fresh CQ) / **hunt** (keep calling queued stations). Saved by `:save` |
 | `H` | **Halt TX** immediately and disarm the queue. TX [stays halted](safety.md#halting) until you resume it |
 | `Esc` | **Halt TX** immediately and clear the active target; also [stays halted](safety.md#halting) |
