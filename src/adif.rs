@@ -113,7 +113,7 @@ pub fn parse_adif_records(content: &str) -> Vec<HashMap<String, String>> {
             continue;
         };
         let end = (i + len).min(body.len());
-        let val = body[i..end].trim().to_string();
+        let val = String::from_utf8_lossy(&bytes[i..end]).trim().to_string();
         current.insert(name.trim().to_string(), val);
         i = end;
     }
@@ -198,5 +198,11 @@ mod tests {
                 "2026-12-16".to_string()
             )
         );
+    }
+
+    #[test]
+    fn field_length_inside_a_multibyte_character_does_not_panic() {
+        let recs = parse_adif_records("<CALL:5>K1ABC <NAME:4>Jos\u{e9} <EOR>");
+        assert_eq!(recs[0].get("CALL").map(String::as_str), Some("K1ABC"));
     }
 }

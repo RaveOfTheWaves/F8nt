@@ -462,6 +462,20 @@ fn run_connected_session(
     let mut tx_pkt_index: u64 = 0;
     let mut tx_pkt_count: u8 = 0;
 
+    // Anything keyed while we were connecting is long out of its slot: drop it.
+    let mut deferred: VecDeque<RadioCommand> = VecDeque::new();
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        match cmd {
+            RadioCommand::TransmitAudio { .. } | RadioCommand::SetPtt(_) => {
+                let _ = evt_tx.send(RadioEvent::Log("Flex: dropped a transmission queued before connect".into()));
+            }
+            other => deferred.push_back(other),
+        }
+    }
+    // False once our slice is removed or transmit moves to another slice.
+    let mut slice_is_tx = true;
+    let mut xmit_seq: Option<u32> = None;
+
     let mut last_ping = Instant::now();
     let mut line_buf = String::new();
     let mut udp_buf = [0u8; 4096];
@@ -469,7 +483,7 @@ fn run_connected_session(
     loop {
         // 1. Process outbound RadioCommands
         loop {
-            match cmd_rx.try_recv() {
+            match deferred.pop_front().map(Ok).unwrap_or_else(|| cmd_rx.try_recv()) {
                 Ok(RadioCommand::Shutdown) | Err(TryRecvError::Disconnected) => {
                     let _ = send_cmd(&mut writer, &mut seq, "xmit 0");
                     if let Some(id) = dax_rx_stream_id {
@@ -533,14 +547,21 @@ fn run_connected_session(
                     samples,
                     sample_rate,
                 }) => {
+                    if !slice_is_tx {
+                        let _ = evt_tx.send(RadioEvent::Log(format!(
+                            "Flex: not transmitting — slice {active_slice} is gone or is not the TX slice"
+                        )));
+                        continue;
+                    }
                     let resampled = resample_linear(&samples, sample_rate, DAX_SAMPLE_RATE);
                     tx_queue.clear();
                     tx_queue.extend(resampled);
                     tx_active = true;
                     tx_start_instant = Some(Instant::now());
                     tx_pkt_index = 0;
-                    if send_cmd(&mut writer, &mut seq, "xmit 1").is_err() {
-                        return false;
+                    match send_cmd(&mut writer, &mut seq, "xmit 1") {
+                        Ok(s) => xmit_seq = Some(s),
+                        Err(_) => return false,
                     }
                     state.ptt = true;
                     let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
@@ -685,6 +706,21 @@ fn run_connected_session(
                             err_code,
                             message,
                         } => {
+                            if xmit_seq == Some(rseq) {
+                                xmit_seq = None;
+                                if err_code != 0 {
+                                    // Refused: report nothing as finished, so it isn't counted or logged.
+                                    tx_queue.clear();
+                                    tx_active = false;
+                                    tx_start_instant = None;
+                                    let _ = send_cmd(&mut writer, &mut seq, "xmit 0");
+                                    state.ptt = false;
+                                    let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
+                                    let _ = evt_tx.send(RadioEvent::Log(format!(
+                                        "Flex: radio refused to transmit (error {err_code:X} {message})"
+                                    )));
+                                }
+                            }
                             if let Some(kind) = pending.remove(&rseq) {
                                 match kind {
                                     PendingCmd::MeterList if err_code == 0 => {
@@ -736,6 +772,7 @@ fn run_connected_session(
                                             } else {
                                                 slices[0]
                                             };
+                                            slice_is_tx = true; // we set tx=1 below
                                             if !configure_slice_and_streams(
                                                 &mut writer,
                                                 &mut seq,
@@ -768,6 +805,7 @@ fn run_connected_session(
                                         } else {
                                             cfg.slice
                                         };
+                                        slice_is_tx = true; // we set tx=1 below
                                         if !configure_slice_and_streams(
                                             &mut writer,
                                             &mut seq,
@@ -812,6 +850,7 @@ fn run_connected_session(
                                             });
                                         if let Some(idx) = owned_slice {
                                             active_slice = idx;
+                                            slice_is_tx = true; // we set tx=1 below
                                             if !configure_slice_and_streams(
                                                 &mut writer,
                                                 &mut seq,
@@ -849,6 +888,7 @@ fn run_connected_session(
                                                     "Flex: created headless Slice {} (#{idx})",
                                                     slice_letter(idx)
                                                 )));
+                                                slice_is_tx = true; // we set tx=1 below
                                                 if !configure_slice_and_streams(
                                                     &mut writer,
                                                     &mut seq,
@@ -981,6 +1021,8 @@ fn run_connected_session(
                                 if idx == Some(active_slice) {
                                     for (k, v) in parse_kv_pairs(kv_str) {
                                         match k {
+                                            "tx" => slice_is_tx = v == "1",
+                                            "in_use" => slice_is_tx &= v != "0",
                                             "RF_frequency" | "frequency" => {
                                                 if let Ok(mhz) = v.parse::<f64>() {
                                                     let hz = (mhz * 1_000_000.0).round() as u64;

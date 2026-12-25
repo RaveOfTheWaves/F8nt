@@ -81,6 +81,8 @@ const MAX_COURTESY_73: u8 = 3;
 /// After this many give-ups on one station within `GAVE_UP_HOLD`, stop auto-answering it.
 const MAX_GIVE_UPS: u8 = 2;
 const GAVE_UP_HOLD: std::time::Duration = std::time::Duration::from_secs(600);
+/// Longest we hold a commanded frequency against the radio's reports.
+const QSY_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
 const TX_SAFETY_GRACE: std::time::Duration = std::time::Duration::from_millis(400);
 
 pub struct App {
@@ -125,6 +127,10 @@ pub struct App {
     /// Message slot and DX of the transmission on the air.
     tx_sent: Option<(crate::qso::TxSlot, String)>,
     single_band: bool,
+    /// Dial frequency we just commanded, until the radio reports it.
+    qsy: Option<(u64, Instant)>,
+    /// Set when the config file could not be read: don't auto-save over it.
+    pub keep_config_on_exit: bool,
     /// Stations we gave up on, how often and when, so a repeating caller can't hold the radio.
     gave_up: std::collections::HashMap<String, (u8, Instant)>,
     /// The operator stopped transmitting (H, Esc, TX off): nothing keys until they resume.
@@ -255,6 +261,8 @@ impl App {
             courtesy_counts: Default::default(),
             reply_due: None,
             gave_up: Default::default(),
+            keep_config_on_exit: false,
+            qsy: None,
             single_band: cfg.single_band,
             last_band: "ANY",
             connected_since: None,
@@ -298,7 +306,13 @@ impl App {
         match app.queue.load_state(&app.cfg.state_file) {
             Ok(n) if n > 0 => app.log(format!("loaded {n} queued call(s) from {}", app.cfg.state_file.display())),
             Ok(_) => {}
-            Err(e) => app.log(format!("queue state load failed: {e}")),
+            Err(e) => {
+                app.log(format!("queue state load failed: {e}"));
+                match crate::fsutil::keep_bad_copy(&app.cfg.state_file) {
+                    Ok(bad) => app.log(format!("kept a copy of the unreadable file at {}", bad.display())),
+                    Err(e) => app.log(format!("could not copy it aside: {e}")),
+                }
+            }
         }
         match load_adif_worked(&app.cfg.adif) {
             Ok(list) => {
@@ -484,10 +498,30 @@ impl App {
         }
     }
 
+    /// Change the dial: show it at once and hold it until the radio catches up.
+    fn command_freq(&mut self, hz: u64) {
+        self.radio_state.dial_freq_hz = hz;
+        self.qsy = Some((hz, Instant::now()));
+        self.radio.send(RadioCommand::SetFreq(hz));
+    }
+
+    /// Reports queued before our QSY still carry the old frequency; taking them would look
+    /// like two more band changes (and clear the queue).
+    fn apply_radio_state(&mut self, mut s: crate::radio::RadioState) {
+        if let Some((hz, at)) = self.qsy {
+            if s.dial_freq_hz == hz || at.elapsed() > QSY_SETTLE {
+                self.qsy = None;
+            } else {
+                s.dial_freq_hz = hz;
+            }
+        }
+        self.radio_state = s;
+    }
+
     fn drain_radio_events(&mut self) {
         while let Ok(evt) = self.radio.evt_rx.try_recv() {
             match evt {
-                RadioEvent::StateChanged(s) => self.radio_state = s,
+                RadioEvent::StateChanged(s) => self.apply_radio_state(s),
                 RadioEvent::RxAudio { samples, sample_rate } => {
                     self.dsp.push_rx_audio(&samples, sample_rate)
                 }
@@ -1111,7 +1145,11 @@ impl App {
                     },
                 ));
             }
-            Err(e) => self.log(format!("ADIF write failed: {e}")),
+            Err(e) => {
+                self.log(format!("ADIF write failed: {e} — record is in the event log"));
+                self.log_file(&format!("UNSAVED ADIF: {}", rec.format_line().trim_end()));
+                self.status_msg = Some(format!("{} NOT saved to ADIF — see event log", rec.call));
+            }
         }
         self.queue.mark_worked(&rec.call, &rec.band, None);
         self.state_dirty = true;
@@ -1214,7 +1252,11 @@ impl App {
     }
 
     fn maybe_start_tx(&mut self, clock: SlotClock) {
-        if self.tx_lockout.is_some() || self.operator_halt || self.cur_band() == "ANY" {
+        if self.tx_lockout.is_some()
+            || self.operator_halt
+            || !self.radio_state.connected
+            || self.cur_band() == "ANY"
+        {
             return;
         }
         if self.maybe_start_courtesy_73(clock) {
@@ -1891,8 +1933,7 @@ impl App {
         self.qso.rebuild_messages();
         let band = self.cur_band();
         if let Some(f) = band_dial_freq(band, m) {
-            self.radio_state.dial_freq_hz = f;
-            self.radio.send(RadioCommand::SetFreq(f));
+            self.command_freq(f);
         }
         self.log(format!("mode -> {}", mode_name(m)));
         self.status_msg = Some(format!("mode {}", mode_name(m)));
@@ -2533,16 +2574,14 @@ impl App {
                     v
                 }
                 .round() as u64;
-                self.radio_state.dial_freq_hz = hz;
-                self.radio.send(RadioCommand::SetFreq(hz));
+                self.command_freq(hz);
                 format!("dial {hz} Hz ({})", freq_to_band(hz))
             }
             "band" => {
                 let Some(b) = args.first() else { return "usage: band <20m|40m|...>".into() };
                 match band_dial_freq(b, self.mode) {
                     Some(f) if canon_band(b) != "ANY" => {
-                        self.radio_state.dial_freq_hz = f;
-                        self.radio.send(RadioCommand::SetFreq(f));
+                        self.command_freq(f);
                         format!("band {} @ {f} Hz", canon_band(b))
                     }
                     _ => format!("unknown band '{b}'"),
@@ -2926,7 +2965,7 @@ impl App {
         self.save_state();
         // Auto-retain updated preferences if a config file already exists
         if let Some(ref p) = self.cfg.config {
-            if p.exists() {
+            if p.exists() && !self.keep_config_on_exit {
                 let _ = self.save_user_settings();
             }
         }
@@ -2950,7 +2989,9 @@ mod safety_tests {
             "--state-file", state.to_str().unwrap(), "--adif", adif.to_str().unwrap(),
         ];
         args.extend_from_slice(extra);
-        App::new(Config::parse_from(args))
+        let mut a = App::new(Config::parse_from(args));
+        a.radio_state.connected = true;
+        a
     }
 
     fn keyed(app: &mut App, watts: f32, swr: f32) {
@@ -3267,6 +3308,21 @@ mod safety_tests {
             }
         }
         assert_eq!(sent, 3);
+    }
+
+    #[test]
+    fn disconnected_radio_and_stale_qsy_reports_are_ignored() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        a.apply_command("cq");
+        a.radio_state.connected = false;
+        a.maybe_start_tx(on_air_now(&a));
+        assert!(!a.tx_in_progress);
+        a.apply_command("band 40m");
+        let mut stale = a.radio_state.clone();
+        stale.dial_freq_hz = 14_074_000;
+        a.apply_radio_state(stale);
+        assert_eq!(a.cur_band(), "40M");
     }
 
     #[test]

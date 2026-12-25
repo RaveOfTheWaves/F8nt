@@ -1151,7 +1151,7 @@ impl CallQueue {
         };
         let json = serde_json::to_string_pretty(&data)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-        fs::write(path, json)
+        crate::fsutil::write_atomic(path, json.as_bytes(), false)
     }
 
     pub fn load_state(&mut self, path: &Path) -> std::io::Result<usize> {

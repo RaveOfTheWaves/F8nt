@@ -31,6 +31,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     let config_path = resolve_config_path(cfg.config.as_deref());
+    let mut config_unreadable = false;
     let existing = if config_path.exists() {
         match UserSettings::load(&config_path) {
             Ok(s) => {
@@ -42,6 +43,10 @@ fn main() -> anyhow::Result<()> {
                     "warning: failed to load {}: {e} (using defaults)",
                     config_path.display()
                 );
+                if let Ok(bad) = f8nt::fsutil::keep_bad_copy(&config_path) {
+                    eprintln!("warning: kept a copy at {}", bad.display());
+                }
+                config_unreadable = true;
                 None
             }
         }
@@ -83,6 +88,8 @@ fn main() -> anyhow::Result<()> {
 
     cfg.config = Some(config_path);
     let mut app = App::new(cfg);
+    // Don't replace a config we couldn't read with defaults on the way out.
+    app.keep_config_on_exit = config_unreadable;
 
     let result = run(&mut terminal, &mut app);
 
