@@ -49,6 +49,7 @@ Every flag below can also be saved in `~/.config/f8nt/config.json` (use `:save`,
 | `--cq-ttl <SEC>` | `600` | Recent CQ TTL in seconds (`0` = never expire) |
 | `--queue-mode <pounce\|hunt>` | `pounce` | Queue calling mode: reply on a fresh CQ, or keep calling queued stations heard in Recent CQs |
 | `--queue-sort <name>` | `manual` | Queue sort and calling order: `manual`, `called-low`, `called-high`, `loud`, `soft`, `near`, `far`, `lever`, `recent`, `oldest`, `final`, `random` |
+| `--units <metric\|imperial>` | `metric` | Show distances in kilometres or miles (key `U`; `:save` persists) |
 | `--single-band` | off | Queue pane shows only the current band and mode, without `[band/mode]` tags (key `b`) |
 | `--arm` | `false` | Start with the FT8 call queue armed |
 | `--invert-band-activity` | `false` | Show oldest decodes at top of Band Activity (default is newest on top) |

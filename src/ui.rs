@@ -1357,8 +1357,8 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                             .get(idx)
                             .copied()
                             .flatten()
-                            .map(|d| format!("{d:.0}km"))
-                            .unwrap_or_else(|| "--km".into())
+                            .map(|d| snap.units.distance(d))
+                            .unwrap_or_else(|| format!("--{}", snap.units.suffix()))
                     ),
                     Style::default().fg(Color::Cyan),
                 ),
@@ -1799,7 +1799,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  M / E / f / n     FT8/FT4 | Even/Odd | Hold TX freq | Cycle TX turns"),
         Line::from("  < > r / - +       TX offset -/+50 Hz | clear TX freq | RF power -/+5%"),
         Line::from("  W / P / B         Answering machine | Pounce/Hunt | Heard Me map"),
-        Line::from("  L / :log          Logbook: view | r rename | n new log"),
+        Line::from("  L / U             Logbook (r rename, n new) | km or miles"),
         Line::from("  : / ? / Q         Command bar       |  Toggle help   | Quit"),
         Line::from(""),
         Line::from(Span::styled(
@@ -1923,6 +1923,7 @@ mod tests {
             view_mode: crate::view::ViewMode::Auto,
             cq_ttl_s: 600,
             queue_dist_km: vec![Some(1234.0)],
+            units: Default::default(),
             levers: vec![("DX".to_string(), 50), ("POTA".to_string(), 30)],
             recent_cqs: vec![RecentCq {
                 call: "JA1XYZ".to_string(),

@@ -40,6 +40,48 @@ impl From<DigitalModeArg> for Mode {
     }
 }
 
+/// Units for distances on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Units {
+    /// Kilometres
+    #[default]
+    Metric,
+    /// Miles
+    Imperial,
+}
+
+impl Units {
+    /// A distance held in km, as text in these units (`1234km`, `767mi`).
+    pub fn distance(self, km: f64) -> String {
+        match self {
+            Units::Metric => format!("{km:.0}km"),
+            Units::Imperial => format!("{:.0}mi", km / 1.609_344),
+        }
+    }
+
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Units::Metric => "km",
+            Units::Imperial => "mi",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Units::Metric => "metric",
+            Units::Imperial => "imperial",
+        }
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            Units::Metric => Units::Imperial,
+            Units::Imperial => Units::Metric,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Parser)]
 #[command(
     name = "f8nt",
@@ -208,6 +250,10 @@ pub struct Config {
     /// near, far, lever, recent, oldest, final or random (key `s` in the TUI)
     #[arg(long, default_value = "manual")]
     pub queue_sort: String,
+
+    /// Distance units: metric (km) or imperial (miles); toggle with `U` in the TUI
+    #[arg(long, value_enum, default_value_t = Units::Metric)]
+    pub units: Units,
 
     /// Show only the current band/mode in the queue pane, without the [band/mode] tags (toggle with `b`)
     #[arg(long)]

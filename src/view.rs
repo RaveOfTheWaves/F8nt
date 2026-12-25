@@ -264,6 +264,7 @@ pub struct UiSnapshot {
     pub cq_ttl_s: u64,
     /// Distance in km per queue entry (same order as `queue_entries`).
     pub queue_dist_km: Vec<Option<f64>>,
+    pub units: crate::config::Units,
     pub levers: Vec<(String, i32)>,
     pub recent_cqs: Vec<RecentCq>,
 

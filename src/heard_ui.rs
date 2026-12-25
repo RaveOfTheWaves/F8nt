@@ -10,6 +10,7 @@ use ratatui::Frame;
 
 use crate::heardme::{HeardSpot, SUMMARY_WINDOW_S};
 use crate::ui::{outline_style, SLIM_WIDTH};
+use crate::config::Units;
 use crate::view::{HeardView, UiSnapshot};
 
 /// Map color per band so propagation patterns are visible at a glance.
@@ -58,7 +59,7 @@ pub fn render_heard_screen(frame: &mut Frame, area: Rect, snap: &UiSnapshot, sel
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(2), Constraint::Min(3), Constraint::Length(1)])
         .split(inner);
-    render_header(frame, rows[0], h);
+    render_header(frame, rows[0], h, snap.units);
     render_footer(frame, rows[2]);
 
     if !h.enabled {
@@ -93,11 +94,11 @@ pub fn render_heard_screen(frame: &mut Frame, area: Rect, snap: &UiSnapshot, sel
     };
     let (map_area, list_area) = if wide { (body[1], body[0]) } else { (body[0], body[1]) };
     let sel = sel.min(h.spots.len().saturating_sub(1));
-    render_list(frame, list_area, h, sel, inner.width < SLIM_WIDTH);
+    render_list(frame, list_area, h, sel, inner.width < SLIM_WIDTH, snap.units);
     render_map(frame, map_area, h, sel);
 }
 
-fn render_header(frame: &mut Frame, area: Rect, h: &HeardView) {
+fn render_header(frame: &mut Frame, area: Rect, h: &HeardView, units: Units) {
     let (dot, color, text) = if !h.enabled {
         ("o", Color::DarkGray, "OFF".to_string())
     } else if h.live {
@@ -122,7 +123,7 @@ fn render_header(frame: &mut Frame, area: Rect, h: &HeardView) {
             Style::default().fg(band_color(&b.band)).add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::raw(match b.farthest_km {
-            Some(d) => format!("{} rx/{:.0}km  ", b.reporters, d),
+            Some(d) => format!("{} rx/{}  ", b.reporters, units.distance(d)),
             None => format!("{} rx  ", b.reporters),
         }));
     }
@@ -146,8 +147,11 @@ fn render_footer(frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(line).style(Style::default().fg(Color::Gray)), area);
 }
 
-fn spot_line(s: &HeardSpot, now: i64, slim: bool) -> Line<'static> {
-    let dist = s.dist_km.map(|d| format!("{d:>5.0}km")).unwrap_or_else(|| "    --km".into());
+fn spot_line(s: &HeardSpot, now: i64, slim: bool, units: Units) -> Line<'static> {
+    let dist = match s.dist_km {
+        Some(d) => format!("{:>7}", units.distance(d)),
+        None => format!("{:>7}", format!("--{}", units.suffix())),
+    };
     let brg = s.bearing_deg.map(|b| format!("{b:>3.0}\u{b0}")).unwrap_or_else(|| " --\u{b0}".into());
     let mut spans = vec![
         Span::styled(format!("{:<9}", s.call), Style::default().add_modifier(Modifier::BOLD)),
@@ -171,7 +175,7 @@ fn spot_line(s: &HeardSpot, now: i64, slim: bool) -> Line<'static> {
     Line::from(spans)
 }
 
-fn render_list(frame: &mut Frame, area: Rect, h: &HeardView, sel: usize, slim: bool) {
+fn render_list(frame: &mut Frame, area: Rect, h: &HeardView, sel: usize, slim: bool, units: Units) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Cyan))
@@ -187,7 +191,7 @@ fn render_list(frame: &mut Frame, area: Rect, h: &HeardView, sel: usize, slim: b
         );
         return;
     }
-    let items: Vec<ListItem> = h.spots.iter().map(|s| ListItem::new(spot_line(s, h.now_unix, slim))).collect();
+    let items: Vec<ListItem> = h.spots.iter().map(|s| ListItem::new(spot_line(s, h.now_unix, slim, units))).collect();
     let list = List::new(items).highlight_style(outline_style(true)).highlight_symbol("\u{25b6} ");
     let mut state = ListState::default();
     state.select(Some(sel));

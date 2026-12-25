@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{CliOverrides, Config, DigitalModeArg, RadioKind};
+use crate::config::{CliOverrides, Config, DigitalModeArg, RadioKind, Units};
 
 pub const CONFIG_VERSION: u32 = 1;
 
@@ -61,6 +61,8 @@ pub struct UserSettings {
     pub single_band: bool,
     #[serde(default = "default_queue_sort")]
     pub queue_sort: String,
+    #[serde(default)]
+    pub units: Units,
     #[serde(default)]
     pub heard_me: bool,
     #[serde(default = "default_view")]
@@ -122,6 +124,7 @@ impl Default for UserSettings {
             no_answering_machine: false,
             single_band: false,
             queue_sort: default_queue_sort(),
+            units: Units::Metric,
             heard_me: false,
             view: default_view(),
             queue_mode: default_queue_mode(),
@@ -221,6 +224,7 @@ impl UserSettings {
             no_answering_machine: cfg.no_answering_machine,
             single_band: cfg.single_band,
             queue_sort: cfg.queue_sort.clone(),
+            units: cfg.units,
             heard_me: cfg.heard_me,
             view: cfg.view.clone(),
             queue_mode: cfg.queue_mode.clone(),
@@ -345,6 +349,9 @@ impl UserSettings {
         }
         if !cli.has("queue_sort") {
             cfg.queue_sort = self.queue_sort.clone();
+        }
+        if !cli.has("units") {
+            cfg.units = self.units;
         }
         if !cli.has("single_band") {
             cfg.single_band = self.single_band;

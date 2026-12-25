@@ -62,7 +62,7 @@ Reading it:
 
 ## What the pane shows
 
-Each row: `[band/mode] CALL (note) state-or-country [calls] SNR distance`. The calls count `[n]` is how many times you've called that station. SNR and grid come from the last time F8nt decoded it; distance is measured from your `--grid`. The [state or country](#state-or-country) comes from the grid.
+Each row: `[band/mode] CALL (note) state-or-country [calls] SNR distance`. The calls count `[n]` is how many times you've called that station. SNR and grid come from the last time F8nt decoded it; distance is measured from your `--grid`, in kilometres or, after pressing `U`, miles (`:save` keeps the choice). The [state or country](#state-or-country) comes from the grid.
 
 The bottom rows show the current sort (`s` opens the sort window), the removal rules, and the remove/clear keys.
 

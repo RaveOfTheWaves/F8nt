@@ -44,6 +44,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:log` (alias `:logbook`) | Open the [logbook](logbook.md) |
 | `:log new [NAME]` (alias `:log rotate`) | Move the current log to `logbooks/` and start a new one (default name: today's date) |
 | `:log rename [NAME]` | Rename the current log (default name: the date it was created) |
+| `:units [metric\|imperial]` (alias `:distance`) | Distances in km or miles; with no argument, switch (key `U`; `--units`) |
 | `:save` | Save current preferences (call, power, band, mode, watchdogs, queue mode, layout, answering machine on/off) to config file |
 | `:quit` (alias `exit`) | Exit `f8nt` |
 

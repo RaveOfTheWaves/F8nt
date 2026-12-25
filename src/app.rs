@@ -10,7 +10,7 @@ use ft8_queue_engine::Mode;
 
 use crate::adif::{append_adif_record, load_adif_worked, AdifRecord};
 use crate::band::{band_dial_freq, canon_band, freq_to_band, mode_name, parse_digital_mode};
-use crate::config::{Config, DigitalModeArg};
+use crate::config::{Config, DigitalModeArg, Units};
 use crate::dsp::{
     encode_tx_audio, recommend_clear_tx_freq, DecodeBatch, DecoderWorker, RxDsp, SignalActivity,
     SlotClock,
@@ -1792,6 +1792,10 @@ impl App {
             }
             'B' => self.modal = ModalState::HeardMe { sel: 0 },
             'L' => self.open_logbook(),
+            'U' => {
+                let r = self.set_units(self.cfg.units.other());
+                self.status_msg = Some(r);
+            }
             'W' => {
                 let r = self.toggle_am();
                 self.status_msg = Some(r);
@@ -2409,6 +2413,11 @@ impl App {
                 "Heard Me needs a callsign".into()
             }
         }
+    }
+
+    fn set_units(&mut self, units: Units) -> String {
+        self.cfg.units = units;
+        format!("distances in {} ({})", units.suffix(), units.name())
     }
 
     // ------------------------------------------------------------- logbook
@@ -3035,6 +3044,12 @@ impl App {
                     format!("QRZ API key set ({masked}) — run :save to persist")
                 }
             },
+            "units" | "distance" => match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+                None => self.set_units(self.cfg.units.other()),
+                Some("metric" | "km") => self.set_units(Units::Metric),
+                Some("imperial" | "mi" | "miles") => self.set_units(Units::Imperial),
+                Some(_) => format!("usage: {cmd} [metric|imperial]"),
+            },
             "log" | "logbook" => match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
                 None => {
                     self.open_logbook();
@@ -3201,6 +3216,7 @@ impl App {
             am_enabled: !self.am.disabled,
             view_mode: self.view_mode,
             cq_ttl_s: self.queue.cq_ttl_s,
+            units: self.cfg.units,
             queue_dist_km: self.queue_rows()
                 .iter()
                 .map(|(_, e)| self.queue.entry_distance_km(e))
@@ -3361,6 +3377,20 @@ mod safety_tests {
 
         press(&mut a, KeyCode::Esc);
         assert!(a.snapshot().logbook.is_none() && a.modal == ModalState::None);
+    }
+
+    #[test]
+    fn distance_units_toggle_and_persist() {
+        let dir = TempDir::new().unwrap();
+        let config = dir.path().join("config.json");
+        let mut a = app(&dir, &["--config", config.to_str().unwrap()]);
+        assert_eq!(a.snapshot().units.distance(1609.344), "1609km");
+        press(&mut a, KeyCode::Char('U'));
+        assert_eq!(a.snapshot().units.distance(1609.344), "1000mi");
+        a.save_user_settings().unwrap();
+        assert_eq!(UserSettings::load(&config).unwrap().units, Units::Imperial);
+        a.apply_command("units metric");
+        assert_eq!(a.snapshot().units, Units::Metric);
     }
 
     #[test]
