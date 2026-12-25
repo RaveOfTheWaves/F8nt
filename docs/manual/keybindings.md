@@ -62,7 +62,8 @@ The keys you will use most. The sections below list everything.
 
 | Key | Action |
 |-----|--------|
-| `0`–`7` | Sort **and calling priority** ([diagram](call-queue.md#priority-and-sorting-at-a-glance); the queue is called top-down in this order): `0` Manual, `1` Called↑, `2` Called↓, `3` Loud, `4` Soft, `5` Near, `6` Far, `7` Lever (CQ-directive weight) |
+| `s` | Open the sort window (works from any pane). The sort is **also the calling priority** ([diagram](call-queue.md#priority-and-sorting-at-a-glance)) |
+| `0`–`9` | Pick a sort directly: `0` Manual, `1` Called↑, `2` Called↓, `3` Loud, `4` Soft, `5` Near, `6` Far, `7` Lever (CQ-directive weight), `8` Recent, `9` Oldest. `f` Final and `r` Random are picked in the [sort window](call-queue.md#sorting) |
 | `o` | Pick order: **top-down** (default) or **random** eligible station. Saved by `:save` |
 | `x` / `Delete` | Remove the highlighted entry (works during an active QSO) |
 | `X` (twice) | Clear the whole queue (any other key cancels) |

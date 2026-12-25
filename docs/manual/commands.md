@@ -35,7 +35,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:qrz-key [KEY\|clear]` (aliases `:qrz-api-key`, `:qrz`) | Set, view (masked), or clear QRZ Logbook API key for auto-upload on QSO completion |
 | `:psk [on\|off]` (alias `:pskreporter`) | Toggle PSK Reporter spotting of heard stations (`:save` to persist) |
 | `:queue-pick [top\|random]` (alias `:pick`) | Call the top queue entry first (default) or a random eligible one; key `o` in the Queue pane; `--queue-pick` |
-| `:sort [manual\|called-low\|called-high\|loud\|soft\|near\|far\|lever]` | Sort the Call Queue pane, which is also the calling order (keys `0`–`7` when the Queue pane is focused); distance uses your `--grid` |
+| `:sort [manual\|called-low\|called-high\|loud\|soft\|near\|far\|lever\|recent\|oldest\|final\|random]` | Sort the Call Queue pane, which is also the calling order (or press `s` for the sort window); distance uses your `--grid` |
 | `:queue-max-calls <N>` | Remove a queued call after N calls without a QSO (0 = never); key `m` cycles Off/1/2/3/5/10 in the Queue pane; `--queue-max-calls` |
 | `:queue-expire <SEC>` | Remove a queued call not heard for SEC seconds (0 = never); key `t` cycles Off/5m/10m/15m/30m/1h/2h/6h; `--queue-expire` |
 | `:max-watts <W>` / `:max-swr <X>` | Set the TX safety limits (`0` = off; `:save` to persist) |
