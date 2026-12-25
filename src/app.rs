@@ -10,7 +10,7 @@ use ft8_queue_engine::Mode;
 
 use crate::adif::{append_adif_record, load_adif_worked, AdifRecord};
 use crate::band::{band_dial_freq, canon_band, freq_to_band, mode_name, parse_digital_mode};
-use crate::config::{Config, DigitalModeArg, Units};
+use crate::config::{Config, DigitalModeArg, Units, parse_swr_step};
 use crate::dsp::{
     encode_tx_audio, recommend_clear_tx_freq, DecodeBatch, DecoderWorker, RxDsp, SignalActivity,
     SlotClock,
@@ -1844,8 +1844,8 @@ impl App {
                 self.log(msg.clone());
                 self.status_msg = Some(msg);
             }
-            '-' | '_' => self.adjust_radio_power(-5),
-            '+' | '=' => self.adjust_radio_power(5),
+            '-' | '_' => self.adjust_radio_power(-i16::from(self.cfg.power_step)),
+            '+' | '=' => self.adjust_radio_power(i16::from(self.cfg.power_step)),
             ':' => self.modal = ModalState::Command { input: String::new() },
             '?' => self.modal = ModalState::Help,
             _ => {}
@@ -2420,6 +2420,25 @@ impl App {
         format!("distances in {} ({})", units.suffix(), units.name())
     }
 
+    fn set_max_swr(&mut self, x: f32) -> String {
+        self.cfg.max_swr = x;
+        if x == 0.0 {
+            "max SWR: OFF (no limit!) — :save to persist".into()
+        } else {
+            format!("max SWR {x:.2}:1 — :save to persist")
+        }
+    }
+
+    /// Move the SWR limit by `delta`. Never below 1.0, and never switches an off limit on.
+    fn adjust_max_swr(&mut self, delta: f32) -> String {
+        if self.cfg.max_swr <= 0.0 {
+            return "max SWR is off; set it first, e.g. :swr 2.0".into();
+        }
+        // Round so repeated steps don't drift (1.9999999).
+        let next = ((self.cfg.max_swr + delta) * 100.0).round() / 100.0;
+        self.set_max_swr(next.max(1.0))
+    }
+
     // ------------------------------------------------------------- logbook
 
     fn open_logbook(&mut self) {
@@ -2948,15 +2967,37 @@ impl App {
                 _ => format!("usage: {cmd} <WATTS> (0 = off; now {:.1})", self.cfg.max_tx_watts),
             },
             "max-swr" => match args.first().and_then(|s| s.parse::<f32>().ok()) {
-                Some(x) if x == 0.0 || x >= 1.0 => {
-                    self.cfg.max_swr = x;
-                    if x == 0.0 {
-                        "max SWR: OFF (no limit!) — :save to persist".into()
+                Some(x) if x == 0.0 || x >= 1.0 => self.set_max_swr(x),
+                _ => format!("usage: {cmd} <SWR> (0 = off; now {:.2})", self.cfg.max_swr),
+            },
+            "swr" => match args.first() {
+                None => format!("max SWR {:.2}:1, step {:.2}", self.cfg.max_swr, self.cfg.swr_step),
+                Some(raw) => {
+                    let usage = || format!("usage: {cmd} [LIMIT | + | - | +STEP | -STEP]");
+                    if let Some(sign) = raw.chars().next().filter(|c| matches!(c, '+' | '-')) {
+                        let by = match &raw[1..] {
+                            "" => Ok(self.cfg.swr_step),
+                            n => parse_swr_step(n),
+                        };
+                        match by {
+                            Ok(n) => self.adjust_max_swr(if sign == '-' { -n } else { n }),
+                            Err(e) => e,
+                        }
                     } else {
-                        format!("max SWR {x:.2}:1 — :save to persist")
+                        match raw.parse::<f32>() {
+                            Ok(x) if x == 0.0 || (x.is_finite() && x >= 1.0) => self.set_max_swr(x),
+                            _ => usage(),
+                        }
                     }
                 }
-                _ => format!("usage: {cmd} <SWR> (0 = off; now {:.2})", self.cfg.max_swr),
+            },
+            "swr-step" => match args.first().map(|a| parse_swr_step(a)) {
+                None => format!("SWR step {:.2}", self.cfg.swr_step),
+                Some(Ok(n)) => {
+                    self.cfg.swr_step = n;
+                    format!("SWR step {n:.2} (:save to persist)")
+                }
+                Some(Err(e)) => e,
             },
             "safety" => match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
                 Some("reset" | "clear") => match self.tx_lockout.take() {
@@ -3017,14 +3058,39 @@ impl App {
                 }
                 Some(raw) => {
                     let clean = raw.trim_end_matches('%');
-                    match clean.parse::<u8>() {
-                        Ok(p) if p <= 100 => {
-                            self.set_radio_power(p);
-                            format!("radio power {p}%")
+                    let usage = || format!("usage: {cmd} [0..100 | + | - | +N | -N]");
+                    // A leading sign means a change from the current drive.
+                    if let Some(sign) = clean.chars().next().filter(|c| matches!(c, '+' | '-')) {
+                        let by = match &clean[1..] {
+                            "" => Some(self.cfg.power_step),
+                            n => n.parse::<u8>().ok().filter(|n| *n <= 100),
+                        };
+                        match by {
+                            Some(n) => {
+                                let n = i16::from(n);
+                                self.adjust_radio_power(if sign == '-' { -n } else { n });
+                                self.status_msg.clone().unwrap_or_default()
+                            }
+                            None => usage(),
                         }
-                        _ => format!("usage: {cmd} <0..100>"),
+                    } else {
+                        match clean.parse::<u8>() {
+                            Ok(p) if p <= 100 => {
+                                self.set_radio_power(p);
+                                format!("radio power {p}%")
+                            }
+                            _ => usage(),
+                        }
                     }
                 }
+            },
+            "power-step" => match args.first().map(|a| a.trim_end_matches('%').parse::<u8>()) {
+                None => format!("power step {}%", self.cfg.power_step),
+                Some(Ok(n)) if (1..=50).contains(&n) => {
+                    self.cfg.power_step = n;
+                    format!("power step {n}% (:save to persist)")
+                }
+                Some(_) => format!("usage: {cmd} <1..50>"),
             },
             "qrz-key" | "qrz-api-key" | "qrz" => match args.first() {
                 None => match self
@@ -3399,6 +3465,69 @@ mod safety_tests {
         press(&mut a, KeyCode::Char('U'));
         assert_eq!(a.snapshot().units, Units::Imperial);
         assert!(matches!(a.modal, ModalState::HeardMe { .. }), "the screen stays open");
+    }
+
+    #[test]
+    fn power_step_drives_keys_and_relative_command_and_persists() {
+        let dir = TempDir::new().unwrap();
+        let config = dir.path().join("config.json");
+        let mut a = app(&dir, &["--config", config.to_str().unwrap()]);
+        let drive = |a: &App| a.radio_state.tx_drive_pct.unwrap();
+        a.radio_state.tx_power_w = None;
+        a.apply_command("power 30");
+        press(&mut a, KeyCode::Char('='));
+        assert_eq!(drive(&a), 35, "default step");
+        a.apply_command("power-step 2");
+        press(&mut a, KeyCode::Char('-'));
+        assert_eq!(drive(&a), 33);
+        a.apply_command("power +");
+        assert_eq!(drive(&a), 35);
+        a.apply_command("power -");
+        a.apply_command("pwr -10%");
+        assert_eq!(drive(&a), 23);
+        a.apply_command("power +7");
+        assert_eq!(drive(&a), 30, "a signed number is a change, not a setting");
+        assert!(a.apply_command("power +x").starts_with("usage"));
+        assert!(a.apply_command("power-step 0").starts_with("usage"));
+        // The output limit still blocks a raise.
+        a.radio_state.tx_power_w = Some(a.cfg.max_tx_watts);
+        assert!(a.apply_command("power +").starts_with("Not raising"));
+        assert_eq!(drive(&a), 30);
+        a.save_user_settings().unwrap();
+        assert_eq!(UserSettings::load(&config).unwrap().power_step, 2);
+    }
+
+    #[test]
+    fn swr_steps_are_decimals_and_move_the_limit() {
+        for (text, want) in [("2", 0.2), (".2", 0.2), ("0.2", 0.2), ("02", 0.02), (".02", 0.02), ("15", 0.15)] {
+            assert_eq!(parse_swr_step(text), Ok(want), "{text}");
+        }
+        for text in ["", "0", "00", "1.5", "2.0", "200", "-2", "x", "."] {
+            assert!(parse_swr_step(text).is_err(), "{text}");
+        }
+
+        let dir = TempDir::new().unwrap();
+        let config = dir.path().join("config.json");
+        let mut a = app(&dir, &["--config", config.to_str().unwrap()]);
+        a.apply_command("swr +");
+        assert_eq!(a.cfg.max_swr, 2.1);
+        a.apply_command("swr -2");
+        assert_eq!(a.cfg.max_swr, 1.9);
+        a.apply_command("swr +02");
+        assert_eq!(a.cfg.max_swr, 1.92);
+        a.apply_command("swr-step .02");
+        a.apply_command("swr -");
+        assert_eq!(a.cfg.max_swr, 1.9);
+        a.apply_command("swr 2");
+        assert_eq!(a.cfg.max_swr, 2.0, "without a sign it is the limit itself");
+        a.apply_command("swr 1.05");
+        a.apply_command("swr -5");
+        assert_eq!(a.cfg.max_swr, 1.0, "stops at 1.0 rather than switching off");
+        a.apply_command("swr 0");
+        a.apply_command("swr +");
+        assert_eq!(a.cfg.max_swr, 0.0);
+        a.save_user_settings().unwrap();
+        assert_eq!(UserSettings::load(&config).unwrap().swr_step, 0.02);
     }
 
     #[test]

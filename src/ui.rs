@@ -412,7 +412,11 @@ fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool) 
 
     if snap.max_tx_watts > 0.0 || snap.max_swr > 0.0 {
         pills.push(Span::styled(
-            format!("  LIM:{:.0}W/{:.1}", snap.max_tx_watts, snap.max_swr),
+            {
+                // Show the second decimal only when the limit has one.
+                let places = if (snap.max_swr * 10.0 - (snap.max_swr * 10.0).round()).abs() > 0.01 { 2 } else { 1 };
+                format!("  LIM:{:.0}W/{:.*}", snap.max_tx_watts, places, snap.max_swr)
+            },
             Style::default().fg(Color::DarkGray),
         ));
     }
@@ -1797,7 +1801,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  h / [ ] / a       Recent CQs: hide logged | retention | queue +/-"),
         Line::from("  [ or K / ] or J   Move selected queue entry up / down"),
         Line::from("  M / E / f / n     FT8/FT4 | Even/Odd | Hold TX freq | Cycle TX turns"),
-        Line::from("  < > r / - +       TX offset -/+50 Hz | clear TX freq | RF power -/+5%"),
+        Line::from("  < > r / - +       TX offset -/+50 Hz | clear TX freq | RF power -/+"),
         Line::from("  W / P / B         Answering machine | Pounce/Hunt | Heard Me map"),
         Line::from("  L / U             Logbook (r rename, n new) | km or miles"),
         Line::from("  : / ? / Q         Command bar       |  Toggle help   | Quit"),

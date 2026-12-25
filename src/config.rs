@@ -40,6 +40,22 @@ impl From<DigitalModeArg> for Mode {
     }
 }
 
+pub const DEFAULT_POWER_STEP: u8 = 5;
+
+pub const DEFAULT_SWR_STEP: f32 = 0.1;
+
+/// An SWR increment, which is always a fraction: bare digits are the decimals
+/// (`2` = 0.2, `02` = 0.02); `.2`, `0.2` and `.02` mean what they say.
+pub fn parse_swr_step(text: &str) -> Result<f32, String> {
+    let t = text.trim();
+    let decimals = t.strip_prefix("0.").or_else(|| t.strip_prefix('.')).unwrap_or(t);
+    let digits = (1..=2).contains(&decimals.len()) && decimals.bytes().all(|b| b.is_ascii_digit());
+    match digits.then(|| format!("0.{decimals}").parse::<f32>().ok()).flatten() {
+        Some(v) if v > 0.0 => Ok(v),
+        _ => Err(format!("'{t}' is not an SWR step: use 2 or .2 for 0.2, 02 or .02 for 0.02")),
+    }
+}
+
 /// Units for distances on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -254,6 +270,14 @@ pub struct Config {
     /// Distance units: metric (km) or imperial (miles); toggle with `U` in the TUI
     #[arg(long, value_enum, default_value_t = Units::Metric)]
     pub units: Units,
+
+    /// Percent of RF power added or removed by `-`/`+` and `:power +`/`-` (1..=50)
+    #[arg(long, default_value_t = DEFAULT_POWER_STEP, value_parser = clap::value_parser!(u8).range(1..=50))]
+    pub power_step: u8,
+
+    /// SWR limit change for `:swr +`/`-`, as decimals: `2` or `.2` is 0.2, `02` or `.02` is 0.02
+    #[arg(long, default_value = "0.1", value_parser = parse_swr_step)]
+    pub swr_step: f32,
 
     /// Show only the current band/mode in the queue pane, without the [band/mode] tags (toggle with `b`)
     #[arg(long)]

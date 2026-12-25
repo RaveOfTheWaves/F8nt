@@ -63,6 +63,10 @@ pub struct UserSettings {
     pub queue_sort: String,
     #[serde(default)]
     pub units: Units,
+    #[serde(default = "default_power_step")]
+    pub power_step: u8,
+    #[serde(default = "default_swr_step")]
+    pub swr_step: f32,
     #[serde(default)]
     pub heard_me: bool,
     #[serde(default = "default_view")]
@@ -125,6 +129,8 @@ impl Default for UserSettings {
             single_band: false,
             queue_sort: default_queue_sort(),
             units: Units::Metric,
+            power_step: default_power_step(),
+            swr_step: default_swr_step(),
             heard_me: false,
             view: default_view(),
             queue_mode: default_queue_mode(),
@@ -225,6 +231,8 @@ impl UserSettings {
             single_band: cfg.single_band,
             queue_sort: cfg.queue_sort.clone(),
             units: cfg.units,
+            power_step: cfg.power_step,
+            swr_step: cfg.swr_step,
             heard_me: cfg.heard_me,
             view: cfg.view.clone(),
             queue_mode: cfg.queue_mode.clone(),
@@ -350,6 +358,17 @@ impl UserSettings {
         if !cli.has("queue_sort") {
             cfg.queue_sort = self.queue_sort.clone();
         }
+        if !cli.has("swr_step") {
+            cfg.swr_step = if (0.01..1.0).contains(&self.swr_step) {
+                self.swr_step
+            } else {
+                default_swr_step()
+            };
+        }
+        if !cli.has("power_step") {
+            // A hand-edited file can hold anything.
+            cfg.power_step = self.power_step.clamp(1, 50);
+        }
         if !cli.has("units") {
             cfg.units = self.units;
         }
@@ -440,6 +459,14 @@ mod tests {
         assert_eq!(cfg2.grid, "FN42");
         assert_eq!(cfg2.tci_url, "ws://192.168.1.50:50001");
     }
+}
+
+fn default_power_step() -> u8 {
+    crate::config::DEFAULT_POWER_STEP
+}
+
+fn default_swr_step() -> f32 {
+    crate::config::DEFAULT_SWR_STEP
 }
 
 fn default_queue_sort() -> String {

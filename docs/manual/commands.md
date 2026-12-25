@@ -29,6 +29,8 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:invert-activity` (aliases `:flip-activity`, `:band-order`) | Flip Band Activity order (newest on top vs oldest on top) |
 | `:tx-gain <GAIN>` | Set TX audio gain (`0.05..1.0`) |
 | `:power [0..100]` (aliases `:drive`, `:pwr`) | Set radio RF power / drive % (or show current drive, TX watts, and SWR) |
+| `:power +` / `:power -` | Raise or lower the drive by the power step; `:power +10` / `-3` change it by that much |
+| `:power-step <1..50>` | Set the power step in percent (default 5), also used by the `-`/`+` keys |
 | `:tx-turns <N>` (aliases `:max-attempts`, `:attempts`) | Set max TX attempts per QSO step before moving on (`0` = off) |
 | `:silence-timeout <SEC>` | Set silence watchdog timeout in seconds (`0` = off) |
 | `:cq-ttl <SEC>` | Set Recent CQ retention in seconds (`0` = never); keys `[` / `]` in the Recent CQs pane step 1m…1h/unlimited |
@@ -39,6 +41,9 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:queue-max-calls <N>` | Remove a queued call after N calls without a QSO (0 = never); key `m` cycles Off/1/2/3/5/10 in the Queue pane; `--queue-max-calls` |
 | `:queue-expire <SEC>` | Remove a queued call not heard for SEC seconds (0 = never); key `t` cycles Off/5m/10m/15m/30m/1h/2h/6h; `--queue-expire` |
 | `:max-watts <W>` / `:max-swr <X>` | Set the TX safety limits (`0` = off; `:save` to persist) |
+| `:swr [LIMIT]` | Show the SWR limit and step, or set the limit (same as `:max-swr`) |
+| `:swr +` / `:swr -` | Raise or lower the SWR limit by the SWR step; `:swr +2` / `-02` change it by 0.2 / 0.02 ([details](safety.md#adjusting-the-swr-limit)) |
+| `:swr-step <STEP>` | Set the SWR step: `2` or `.2` is 0.2, `02` or `.02` is 0.02 (default 0.1) |
 | `:safety [reset]` | Show limits/lockout; `reset` (or key `T`) clears a safety lockout |
 | `:hide-logged [on\|off]` | Hide stations already logged today (UTC day, per band) from Recent CQs; key `h` in that pane; `--hide-logged` / saved by `:save` |
 | `:log` (alias `:logbook`) | Open the [logbook](logbook.md) |

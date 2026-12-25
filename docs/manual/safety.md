@@ -30,6 +30,14 @@ Notes:
 - `+` will not raise drive while the last measured output is already at the watt limit.
 - Checks run on the UI tick (about 30 times a second). They are a backstop, not a replacement for your radio's own protection.
 
+## Adjusting the SWR limit
+
+`:swr +` and `:swr -` raise or lower the **limit** (the measured SWR can't be set) by the SWR step, 0.1 unless changed with `:swr-step` or `--swr-step`.
+
+A step is always a fraction, never a whole number: `2` or `.2` means 0.2, and `02` or `.02` means 0.02. A sign with a value is a one-off change (`:swr +2`, `:swr -02`); a number without a sign is the limit itself (`:swr 2.5`).
+
+Lowering stops at 1.0 and never turns the limit off. If the limit is off, `+`/`-` leave it off. There is no upper bound, so each `:swr +` loosens the protection. `:save` keeps the limit and step.
+
 ## Halting
 
 `H`, `Esc`, `:halt`, or switching TX off with `T` / `Space` stops transmitting and **stays stopped**. The armed queue, the answering machine, courtesy 73s and incoming callers cannot restart TX. A caller who arrives while halted waits on the answering machine. You resume by pressing `T`, calling CQ (`C`, `:cq`), calling a station yourself, or arming the queue (`A`, `:arm`).

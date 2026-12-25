@@ -57,7 +57,7 @@ The keys you will use most. The sections below list everything.
 | `n` / `N` | Cycle max TX turns per QSO step (`1..5`, `Off`) |
 | `<` / `>` | Nudge the TX audio offset (`-50 Hz` / `+50 Hz`) |
 | `r` / `R` | Jump the TX offset to the recommended clearest frequency (`◇` on the waterfall). The recommendation is re-analyzed once per slot (every 15 s in FT8, 7.5 s in FT4), so it holds steady between slots |
-| `-` / `+` | Step radio RF power / drive down or up by `5%` |
+| `-` / `+` | Step radio RF power / drive down or up by the power step (default `5%`, `:power-step`) |
 | `:` | Open the bottom [command bar](commands.md) |
 | `?` | Toggle the help overlay (`Esc`, `?`, or `q` closes) |
 | `Q` / `Ctrl-C` | Drop PTT, save queue state, and quit |
