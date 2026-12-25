@@ -482,10 +482,13 @@ impl App {
                 if b.call.eq_ignore_ascii_case(&res.call) && b.band == res.band && b.mode == res.mode {
                     b.qrz = match res.outcome {
                         QrzOutcome::Uploaded => QrzStatus::Ok,
-                        QrzOutcome::Retrying => QrzStatus::Pending,
+                        QrzOutcome::Retrying | QrzOutcome::KeyRefused => QrzStatus::Pending,
                         QrzOutcome::Failed => QrzStatus::Failed,
                     };
                 }
+            }
+            if res.outcome == QrzOutcome::KeyRefused {
+                self.status_msg = Some("QRZ key refused — set a new one with :qrz-key".into());
             }
             let (call, detail) = (res.call, res.detail);
             self.log(match res.outcome {
@@ -496,6 +499,10 @@ impl App {
                 QrzOutcome::Retrying => {
                     format!("QRZ: {call} queued for retry ({detail})")
                 }
+                QrzOutcome::KeyRefused => format!(
+                    "QRZ refused the API key ({detail}) — {} upload(s) held until a new key is set (:qrz-key)",
+                    self.qrz.pending_count()
+                ),
                 QrzOutcome::Failed => {
                     format!("QRZ upload failed for {call}: {detail} — not retried (still in the ADIF log)")
                 }

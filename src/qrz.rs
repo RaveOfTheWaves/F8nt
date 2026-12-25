@@ -56,6 +56,8 @@ pub enum QrzOutcome {
     Retrying,
     /// Refused for good; not tried again.
     Failed,
+    /// The key was refused: everything is held until a different one is set.
+    KeyRefused,
 }
 
 /// Outcome returned from the background QRZ worker.
@@ -75,6 +77,8 @@ pub struct QrzUploadResult {
 pub enum QrzReply {
     Accepted(String),
     Retry(String),
+    /// The key, not the record, was refused.
+    Auth(String),
     Rejected(String),
 }
 
@@ -114,6 +118,8 @@ struct State {
     pending: Vec<Pending>,
     next_id: u64,
     key: Option<String>,
+    /// QRZ refused `key`: send nothing until it changes.
+    key_refused: bool,
     /// `None` if the existing file must not be overwritten.
     path: Option<PathBuf>,
     /// The owner is gone: send nothing more and leave the file alone.
@@ -211,6 +217,7 @@ impl QrzWorker {
             return;
         }
         state.key = key.map(String::from);
+        state.key_refused = false;
         for p in &mut state.pending {
             p.not_before = None;
         }
@@ -270,7 +277,7 @@ fn run(
         let now = Instant::now();
         let (job, next_due) = {
             let state = lock(state);
-            match state.key.clone() {
+            match state.key.clone().filter(|_| !state.key_refused) {
                 Some(key) => {
                     let job = state
                         .pending
@@ -309,7 +316,15 @@ fn run(
         let (outcome, detail) = match reply {
             QrzReply::Accepted(d) => (Some(QrzOutcome::Uploaded), d),
             // The key was changed while this was in flight: try the new one.
-            QrzReply::Rejected(_) if state.key.as_deref() != Some(key.as_str()) => continue,
+            QrzReply::Rejected(_) | QrzReply::Auth(_)
+                if state.key.as_deref() != Some(key.as_str()) =>
+            {
+                continue
+            }
+            QrzReply::Auth(d) => {
+                state.key_refused = true;
+                (Some(QrzOutcome::KeyRefused), d)
+            }
             QrzReply::Rejected(d) => (Some(QrzOutcome::Failed), d),
             QrzReply::Retry(d) => {
                 let p = &mut state.pending[i];
@@ -371,7 +386,9 @@ fn upload_adif(
         Err(ureq::Error::Status(code, r)) => {
             let body = r.into_string().unwrap_or_default();
             let detail = format!("HTTP {code}: {}", body.trim());
-            if code >= 500 || code == 429 || code == 408 {
+            if code == 401 || code == 403 {
+                QrzReply::Auth(detail)
+            } else if code >= 500 || code == 429 || code == 408 {
                 QrzReply::Retry(detail)
             } else {
                 QrzReply::Rejected(detail)
@@ -382,6 +399,7 @@ fn upload_adif(
     match reply {
         QrzReply::Accepted(d) => QrzReply::Accepted(clean(d)),
         QrzReply::Retry(d) => QrzReply::Retry(clean(d)),
+        QrzReply::Auth(d) => QrzReply::Auth(clean(d)),
         QrzReply::Rejected(d) => QrzReply::Rejected(clean(d)),
     }
 }
@@ -413,6 +431,10 @@ pub fn parse_qrz_response(body: &str) -> QrzReply {
         QrzReply::Retry(format!("unexpected response: {reason}"))
     } else if reason.to_ascii_lowercase().contains("duplicate") {
         QrzReply::Accepted("already in the logbook".to_string())
+    } else if result.eq_ignore_ascii_case("AUTH")
+        || reason.to_ascii_lowercase().contains("api key")
+    {
+        QrzReply::Auth(reason)
     } else {
         QrzReply::Rejected(reason)
     }
@@ -564,7 +586,11 @@ mod tests {
         );
         assert_eq!(
             parse_qrz_response("RESULT=AUTH&REASON=invalid+api+key%21"),
-            QrzReply::Rejected("invalid api key!".into())
+            QrzReply::Auth("invalid api key!".into())
+        );
+        assert_eq!(
+            parse_qrz_response("RESULT=FAIL&REASON=wrong+station_callsign"),
+            QrzReply::Rejected("wrong station_callsign".into())
         );
         assert!(matches!(
             parse_qrz_response("STATUS=FAIL&RESULT=FAIL&REASON=Unable+to+add+QSO+to+database%3A+duplicate"),
@@ -585,6 +611,49 @@ mod tests {
         assert_eq!(t.delay(1), Duration::from_secs(30));
         assert_eq!(t.delay(3), Duration::from_secs(120));
         assert_eq!(t.delay(u32::MAX), t.max_retry);
+    }
+
+    #[test]
+    fn refused_key_holds_uploads_until_a_new_one_is_set() {
+        let dir = tempdir().unwrap();
+        let (url, requests) = mock(|_, req| {
+            Some(if req.contains("KEY=GOOD-KEY") {
+                OK
+            } else {
+                (200, "RESULT=AUTH&REASON=invalid+api+key")
+            })
+        });
+        let w = worker(&url, &dir, 20);
+        w.set_key(Some("BAD-KEY"));
+        w.submit(rec("K1ABC")).unwrap();
+        w.submit(rec("K2DEF")).unwrap();
+        assert_eq!(next(&w).outcome, QrzOutcome::KeyRefused);
+        requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Nothing more is sent, not even the other record or the same key again.
+        w.set_key(Some("BAD-KEY"));
+        assert!(requests.recv_timeout(Duration::from_millis(300)).is_err());
+        assert_eq!(w.pending_count(), 2);
+        assert!(saved(&dir).contains("K1ABC") && saved(&dir).contains("K2DEF"));
+
+        w.set_key(Some("GOOD-KEY"));
+        assert_eq!(next(&w).outcome, QrzOutcome::Uploaded);
+        assert_eq!(next(&w).outcome, QrzOutcome::Uploaded);
+        assert_eq!(w.pending_count(), 0);
+    }
+
+    #[test]
+    fn auth_http_codes_hold_and_never_echo_the_key() {
+        for answer in [(401, "no TEST-KEY-1234"), (403, "forbidden TEST-KEY-1234")] {
+            let dir = tempdir().unwrap();
+            let (url, _requests) = mock(move |_, _| Some(answer));
+            let w = worker(&url, &dir, 10);
+            w.set_key(Some(KEY));
+            w.submit(rec("K1ABC")).unwrap();
+            let res = next(&w);
+            assert_eq!(res.outcome, QrzOutcome::KeyRefused, "{res:?}");
+            assert!(!res.detail.contains(KEY), "{res:?}");
+            assert_eq!(w.pending_count(), 1);
+        }
     }
 
     #[test]
@@ -630,9 +699,8 @@ mod tests {
     #[test]
     fn permanent_failures_are_not_retried() {
         for answer in [
-            (200, "RESULT=AUTH&REASON=bad+key+TEST-KEY-1234"),
-            (200, "RESULT=FAIL&REASON=missing+band"),
-            (403, "forbidden"),
+            (200, "RESULT=FAIL&REASON=missing+band+TEST-KEY-1234"),
+            (400, "bad request"),
         ] {
             let dir = tempdir().unwrap();
             let (url, requests) = mock(move |_, _| Some(answer));
