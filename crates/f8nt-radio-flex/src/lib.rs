@@ -468,6 +468,7 @@ fn run_connected_session(
         match cmd {
             RadioCommand::TransmitAudio { .. } | RadioCommand::SetPtt(_) => {
                 let _ = evt_tx.send(RadioEvent::Log("Flex: dropped a transmission queued before connect".into()));
+                let _ = evt_tx.send(RadioEvent::TxAborted);
             }
             other => deferred.push_back(other),
         }
@@ -551,6 +552,7 @@ fn run_connected_session(
                         let _ = evt_tx.send(RadioEvent::Log(format!(
                             "Flex: not transmitting — slice {active_slice} is gone or is not the TX slice"
                         )));
+                        let _ = evt_tx.send(RadioEvent::TxAborted);
                         continue;
                     }
                     let resampled = resample_linear(&samples, sample_rate, DAX_SAMPLE_RATE);
@@ -719,6 +721,7 @@ fn run_connected_session(
                                     let _ = evt_tx.send(RadioEvent::Log(format!(
                                         "Flex: radio refused to transmit (error {err_code:X} {message})"
                                     )));
+                                    let _ = evt_tx.send(RadioEvent::TxAborted);
                                 }
                             }
                             if let Some(kind) = pending.remove(&rseq) {

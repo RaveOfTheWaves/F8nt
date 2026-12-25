@@ -1,73 +1,339 @@
 //! Background QRZ.com Logbook API uploader (`https://logbook.qrz.com/api`).
 //!
 //! Runs on a dedicated worker thread so HTTPS uploads never stall the TUI or DSP loops.
+//! Uploads QRZ has not yet accepted are kept in a small file next to the ADIF log, so they
+//! are resent after a restart. The API key is never written there: whatever key is
+//! configured when an upload is sent is the one used.
 
 use std::collections::HashMap;
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use crossbeam_channel::{bounded, Receiver, Sender};
+use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use serde::{Deserialize, Serialize};
 
 use crate::adif::AdifRecord;
 
 pub const DEFAULT_QRZ_API_URL: &str = "https://logbook.qrz.com/api";
 
-/// Upload request sent to the background QRZ worker.
-#[derive(Debug, Clone)]
-pub struct QrzUploadJob {
-    pub api_key: String,
-    pub record: AdifRecord,
+/// Longest server text quoted in the log (error pages can be whole HTML documents).
+const MAX_DETAIL_CHARS: usize = 200;
+
+/// How long to wait on a request, and between tries.
+#[derive(Debug, Clone, Copy)]
+pub struct QrzTiming {
+    pub timeout: Duration,
+    /// Wait before the first retry; doubles each time after.
+    pub first_retry: Duration,
+    pub max_retry: Duration,
+}
+
+impl Default for QrzTiming {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(15),
+            first_retry: Duration::from_secs(30),
+            max_retry: Duration::from_secs(30 * 60),
+        }
+    }
+}
+
+impl QrzTiming {
+    fn delay(&self, attempts: u32) -> Duration {
+        let factor = 1u32 << attempts.saturating_sub(1).min(16);
+        self.first_retry.saturating_mul(factor).min(self.max_retry)
+    }
+}
+
+/// What happened to an upload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QrzOutcome {
+    /// QRZ has the record.
+    Uploaded,
+    /// Transient failure; reported once, further tries are silent.
+    Retrying,
+    /// Refused for good; not tried again.
+    Failed,
 }
 
 /// Outcome returned from the background QRZ worker.
 #[derive(Debug, Clone)]
 pub struct QrzUploadResult {
     pub call: String,
-    pub ok: bool,
+    pub band: String,
+    pub mode: String,
+    pub outcome: QrzOutcome,
+    /// An earlier try for this record failed.
+    pub retried: bool,
     pub detail: String,
+}
+
+/// QRZ's answer to one request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QrzReply {
+    Accepted(String),
+    Retry(String),
+    Rejected(String),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "AdifRecord")]
+struct AdifRecordDef {
+    call: String,
+    grid: String,
+    mode: String,
+    band: String,
+    freq_mhz: String,
+    rst_sent: String,
+    rst_rcvd: String,
+    qso_date: String,
+    time_on: String,
+    time_off: String,
+    station_callsign: String,
+    my_gridsquare: String,
+    comment: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Pending {
+    #[serde(with = "AdifRecordDef")]
+    record: AdifRecord,
+    #[serde(skip)]
+    id: u64,
+    #[serde(skip)]
+    attempts: u32,
+    /// `None` = send as soon as possible.
+    #[serde(skip)]
+    not_before: Option<Instant>,
+}
+
+#[derive(Default)]
+struct State {
+    pending: Vec<Pending>,
+    next_id: u64,
+    key: Option<String>,
+    /// `None` if the existing file must not be overwritten.
+    path: Option<PathBuf>,
+    /// The owner is gone: send nothing more and leave the file alone.
+    closed: bool,
+}
+
+impl State {
+    fn save(&self) -> std::io::Result<()> {
+        let Some(path) = self.path.as_deref() else {
+            return Err(std::io::Error::other("the old file could not be read or copied aside"));
+        };
+        let data = serde_json::to_vec_pretty(&self.pending)?;
+        crate::fsutil::write_atomic(path, &data, true)
+    }
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Where the pending uploads for an ADIF log are kept.
+pub fn pending_path(adif: &Path) -> PathBuf {
+    let mut name = adif.as_os_str().to_owned();
+    name.push(".qrz-pending.json");
+    PathBuf::from(name)
+}
+
+/// Read the pending file, with messages for the log if anything was wrong with it.
+fn load_pending(path: &Path, state: &mut State) -> Vec<String> {
+    state.path = Some(path.to_path_buf());
+    let err = match std::fs::read(path) {
+        Ok(data) => match serde_json::from_slice::<Vec<Pending>>(&data) {
+            Ok(list) => {
+                for mut p in list {
+                    p.id = state.next_id;
+                    state.next_id += 1;
+                    state.pending.push(p);
+                }
+                return Vec::new();
+            }
+            Err(e) => e.to_string(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => e.to_string(),
+    };
+    let mut notes = vec![format!("QRZ pending uploads unreadable ({}): {err}", path.display())];
+    match crate::fsutil::keep_bad_copy(path) {
+        Ok(bad) => notes.push(format!("kept a copy of the unreadable file at {}", bad.display())),
+        Err(e) => {
+            state.path = None;
+            notes.push(format!("could not copy it aside: {e} — pending uploads will not be saved"));
+        }
+    }
+    notes
 }
 
 /// Non-blocking QRZ Logbook upload worker.
 pub struct QrzWorker {
-    job_tx: Sender<QrzUploadJob>,
+    state: Arc<Mutex<State>>,
+    wake_tx: Sender<()>,
     pub result_rx: Receiver<QrzUploadResult>,
-    _handle: JoinHandle<()>,
+    /// Problems found while loading the pending file.
+    pub load_notes: Vec<String>,
 }
 
 impl QrzWorker {
-    pub fn spawn() -> Self {
-        Self::spawn_with_url(DEFAULT_QRZ_API_URL.to_string())
-    }
+    /// Nothing is sent until [`set_key`](Self::set_key) provides a key.
+    pub fn spawn(endpoint: String, pending_file: PathBuf, timing: QrzTiming) -> Self {
+        let mut initial = State::default();
+        let load_notes = load_pending(&pending_file, &mut initial);
+        let state = Arc::new(Mutex::new(initial));
+        let (wake_tx, wake_rx) = bounded::<()>(1);
+        let (res_tx, res_rx) = unbounded::<QrzUploadResult>();
 
-    pub fn spawn_with_url(endpoint: String) -> Self {
-        let (job_tx, job_rx) = bounded::<QrzUploadJob>(32);
-        let (res_tx, res_rx) = bounded::<QrzUploadResult>(32);
-
-        let handle = thread::Builder::new()
+        let shared = Arc::clone(&state);
+        // Never joined: quitting must not wait on the network, and the file is already saved.
+        thread::Builder::new()
             .name("qrz-uploader".to_string())
-            .spawn(move || {
-                let agent = ureq::AgentBuilder::new()
-                    .timeout_connect(Duration::from_secs(10))
-                    .timeout(Duration::from_secs(15))
-                    .user_agent(&format!("F8nt/{}", env!("CARGO_PKG_VERSION")))
-                    .build();
-
-                while let Ok(job) = job_rx.recv() {
-                    let res = upload_adif(&agent, &endpoint, &job.api_key, &job.record);
-                    let _ = res_tx.send(res);
-                }
-            })
+            .spawn(move || run(&shared, &endpoint, timing, &wake_rx, &res_tx))
             .expect("spawn qrz-uploader thread");
 
         Self {
-            job_tx,
+            state,
+            wake_tx,
             result_rx: res_rx,
-            _handle: handle,
+            load_notes,
         }
     }
 
-    pub fn submit(&self, api_key: String, record: AdifRecord) -> bool {
-        self.job_tx.try_send(QrzUploadJob { api_key, record }).is_ok()
+    /// Use this key from now on; `None` or blank holds all uploads.
+    pub fn set_key(&self, key: Option<&str>) {
+        let key = key.map(str::trim).filter(|k| !k.is_empty());
+        let mut state = lock(&self.state);
+        if state.key.as_deref() == key {
+            return;
+        }
+        state.key = key.map(String::from);
+        for p in &mut state.pending {
+            p.not_before = None;
+        }
+        drop(state);
+        let _ = self.wake_tx.try_send(());
+    }
+
+    /// Queue a record. It is saved before this returns; an error means it is queued
+    /// in memory only and would be lost on quit.
+    pub fn submit(&self, record: AdifRecord) -> std::io::Result<()> {
+        let saved = {
+            let mut state = lock(&self.state);
+            let id = state.next_id;
+            state.next_id += 1;
+            state.pending.push(Pending {
+                record,
+                id,
+                attempts: 0,
+                not_before: None,
+            });
+            state.save()
+        };
+        let _ = self.wake_tx.try_send(());
+        saved
+    }
+
+    /// Uploads QRZ has not accepted yet.
+    pub fn pending_count(&self) -> usize {
+        lock(&self.state).pending.len()
+    }
+}
+
+impl Drop for QrzWorker {
+    fn drop(&mut self) {
+        lock(&self.state).closed = true;
+    }
+}
+
+fn run(
+    state: &Mutex<State>,
+    endpoint: &str,
+    timing: QrzTiming,
+    wake_rx: &Receiver<()>,
+    res_tx: &Sender<QrzUploadResult>,
+) {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(timing.timeout.min(Duration::from_secs(10)))
+        .timeout(timing.timeout)
+        .user_agent(&format!("F8nt/{}", env!("CARGO_PKG_VERSION")))
+        .build();
+
+    loop {
+        if matches!(wake_rx.try_recv(), Err(TryRecvError::Disconnected)) {
+            return;
+        }
+        // Fresh records go ahead of ones that have been failing.
+        let now = Instant::now();
+        let (job, next_due) = {
+            let state = lock(state);
+            match state.key.clone() {
+                Some(key) => {
+                    let job = state
+                        .pending
+                        .iter()
+                        .filter(|p| p.not_before.is_none_or(|t| t <= now))
+                        .min_by_key(|p| (p.attempts, p.id))
+                        .map(|p| (p.id, p.record.clone(), key));
+                    let next_due = state.pending.iter().filter_map(|p| p.not_before).min();
+                    (job, next_due)
+                }
+                None => (None, None),
+            }
+        };
+
+        let Some((id, record, key)) = job else {
+            let woke = match next_due {
+                Some(t) => wake_rx.recv_timeout(t.saturating_duration_since(now)),
+                None => wake_rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            if woke == Err(RecvTimeoutError::Disconnected) {
+                return;
+            }
+            continue;
+        };
+
+        let reply = upload_adif(&agent, endpoint, &key, &record);
+
+        let mut state = lock(state);
+        if state.closed {
+            return;
+        }
+        let Some(i) = state.pending.iter().position(|p| p.id == id) else {
+            continue;
+        };
+        let retried = state.pending[i].attempts > 0;
+        let (outcome, detail) = match reply {
+            QrzReply::Accepted(d) => (Some(QrzOutcome::Uploaded), d),
+            // The key was changed while this was in flight: try the new one.
+            QrzReply::Rejected(_) if state.key.as_deref() != Some(key.as_str()) => continue,
+            QrzReply::Rejected(d) => (Some(QrzOutcome::Failed), d),
+            QrzReply::Retry(d) => {
+                let p = &mut state.pending[i];
+                p.attempts = p.attempts.saturating_add(1);
+                p.not_before = Some(Instant::now() + timing.delay(p.attempts));
+                ((!retried).then_some(QrzOutcome::Retrying), d)
+            }
+        };
+        if matches!(outcome, Some(QrzOutcome::Uploaded | QrzOutcome::Failed)) {
+            state.pending.remove(i);
+            // If this fails the record is resent next start, and QRZ calls it a duplicate.
+            let _ = state.save();
+        }
+        drop(state);
+        if let Some(outcome) = outcome {
+            let _ = res_tx.send(QrzUploadResult {
+                call: record.call,
+                band: record.band,
+                mode: record.mode,
+                outcome,
+                retried,
+                detail,
+            });
+        }
     }
 }
 
@@ -85,43 +351,43 @@ fn upload_adif(
     endpoint: &str,
     api_key: &str,
     rec: &AdifRecord,
-) -> QrzUploadResult {
+) -> QrzReply {
     let adif = rec.format_line();
     let resp = agent
         .post(endpoint)
-        .send_form(&[
-            ("KEY", api_key.trim()),
-            ("ACTION", "INSERT"),
-            ("ADIF", adif.trim()),
-        ]);
+        .send_form(&[("KEY", api_key), ("ACTION", "INSERT"), ("ADIF", adif.trim())]);
 
-    match resp {
+    // Server text could echo the key back, so scrub it before it reaches the log.
+    let clean = |text: String| {
+        let text = text.replace(api_key, "****");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        text.chars().take(MAX_DETAIL_CHARS).collect::<String>()
+    };
+    let reply = match resp {
         Ok(r) => match r.into_string() {
-            Ok(body) => parse_qrz_response(&rec.call, &body),
-            Err(e) => QrzUploadResult {
-                call: rec.call.clone(),
-                ok: false,
-                detail: format!("read response failed: {e}"),
-            },
+            Ok(body) => parse_qrz_response(&body),
+            Err(e) => QrzReply::Retry(format!("read response failed: {e}")),
         },
         Err(ureq::Error::Status(code, r)) => {
             let body = r.into_string().unwrap_or_default();
-            QrzUploadResult {
-                call: rec.call.clone(),
-                ok: false,
-                detail: format!("HTTP {code}: {}", body.trim()),
+            let detail = format!("HTTP {code}: {}", body.trim());
+            if code >= 500 || code == 429 || code == 408 {
+                QrzReply::Retry(detail)
+            } else {
+                QrzReply::Rejected(detail)
             }
         }
-        Err(ureq::Error::Transport(e)) => QrzUploadResult {
-            call: rec.call.clone(),
-            ok: false,
-            detail: format!("network error: {e}"),
-        },
+        Err(ureq::Error::Transport(e)) => QrzReply::Retry(format!("network error: {e}")),
+    };
+    match reply {
+        QrzReply::Accepted(d) => QrzReply::Accepted(clean(d)),
+        QrzReply::Retry(d) => QrzReply::Retry(clean(d)),
+        QrzReply::Rejected(d) => QrzReply::Rejected(clean(d)),
     }
 }
 
 /// Parse QRZ Logbook `KEY=VALUE&...` response body.
-pub fn parse_qrz_response(call: &str, body: &str) -> QrzUploadResult {
+pub fn parse_qrz_response(body: &str) -> QrzReply {
     let mut map: HashMap<String, String> = HashMap::new();
     for pair in body.trim().split('&') {
         if let Some((k, v)) = pair.split_once('=') {
@@ -131,27 +397,24 @@ pub fn parse_qrz_response(call: &str, body: &str) -> QrzUploadResult {
     let result = map.get("RESULT").map(|s| s.as_str()).unwrap_or("");
     if result.eq_ignore_ascii_case("OK") || result.eq_ignore_ascii_case("REPLACE") {
         let logid = map.get("LOGID").map(|s| s.as_str()).unwrap_or("");
-        let detail = if logid.is_empty() {
+        return QrzReply::Accepted(if logid.is_empty() {
             result.to_string()
         } else {
             format!("LOGID={logid}")
-        };
-        QrzUploadResult {
-            call: call.to_string(),
-            ok: true,
-            detail,
-        }
+        });
+    }
+    let reason = map
+        .get("REASON")
+        .cloned()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| body.trim().to_string());
+    if result.is_empty() {
+        // Not a Logbook API answer at all (maintenance page, captive portal).
+        QrzReply::Retry(format!("unexpected response: {reason}"))
+    } else if reason.to_ascii_lowercase().contains("duplicate") {
+        QrzReply::Accepted("already in the logbook".to_string())
     } else {
-        let reason = map
-            .get("REASON")
-            .cloned()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| body.trim().to_string());
-        QrzUploadResult {
-            call: call.to_string(),
-            ok: false,
-            detail: reason,
-        }
+        QrzReply::Rejected(reason)
     }
 }
 
@@ -185,76 +448,91 @@ fn url_decode(s: &str) -> String {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
+    use tempfile::{tempdir, TempDir};
 
-    #[test]
-    fn parse_qrz_ok_and_fail() {
-        let ok = parse_qrz_response("K1ABC", "RESULT=OK&LOGID=1234567&COUNT=1");
-        assert!(ok.ok);
-        assert_eq!(ok.detail, "LOGID=1234567");
+    const KEY: &str = "TEST-KEY-1234";
+    const OK: (u16, &str) = (200, "RESULT=OK&LOGID=998877&COUNT=1");
 
-        let fail = parse_qrz_response("K1ABC", "RESULT=FAIL&REASON=invalid+api+key%21");
-        assert!(!fail.ok);
-        assert_eq!(fail.detail, "invalid api key!");
-    }
-
-    #[test]
-    fn mask_key_hides_middle() {
-        assert_eq!(mask_api_key("ABCD-1234-5678-WXYZ"), "ABCD****WXYZ");
-        assert_eq!(mask_api_key("short"), "****");
-    }
-
-    #[test]
-    fn worker_posts_adif_to_mock_qrz_server() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-            let mut raw = Vec::new();
-            let mut chunk = [0u8; 4096];
-            loop {
-                let n = stream.read(&mut chunk).unwrap();
-                if n == 0 {
+    fn read_request(stream: &mut TcpStream) -> String {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut chunk).unwrap();
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                let hdr = String::from_utf8_lossy(&raw[..pos]);
+                let cl = hdr
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                if raw.len() >= pos + 4 + cl {
                     break;
                 }
-                raw.extend_from_slice(&chunk[..n]);
-                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let hdr = String::from_utf8_lossy(&raw[..pos]);
-                    let cl = hdr
-                        .lines()
-                        .find_map(|l| {
-                            let (k, v) = l.split_once(':')?;
-                            k.eq_ignore_ascii_case("content-length")
-                                .then(|| v.trim().parse::<usize>().ok())
-                                .flatten()
-                        })
-                        .unwrap_or(0);
-                    if raw.len() >= pos + 4 + cl {
-                        break;
-                    }
-                }
             }
-            let req = String::from_utf8_lossy(&raw).to_string();
-            assert!(req.contains("POST /api HTTP/1.1"), "req={req}");
-            assert!(req.contains("KEY=TEST-KEY-1234"), "req={req}");
-            assert!(req.contains("ACTION=INSERT"), "req={req}");
-            assert!(req.contains("K1ABC"), "req={req}");
+        }
+        String::from_utf8_lossy(&raw).to_string()
+    }
 
-            let body = "RESULT=OK&LOGID=998877&COUNT=1";
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            stream.write_all(resp.as_bytes()).unwrap();
-            stream.flush().unwrap();
+    /// Mock QRZ: answers each request with whatever `reply` picks (`None` = never answer),
+    /// and hands the requests back.
+    fn mock(
+        mut reply: impl FnMut(usize, &str) -> Option<(u16, &'static str)> + Send + 'static,
+    ) -> (String, Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api", listener.local_addr().unwrap());
+        let (tx, rx) = unbounded();
+        thread::spawn(move || {
+            let mut silent = Vec::new();
+            for (n, stream) in listener.incoming().enumerate() {
+                let mut stream = stream.unwrap();
+                let req = read_request(&mut stream);
+                let answer = reply(n, &req);
+                let _ = tx.send(req);
+                let Some((code, body)) = answer else {
+                    silent.push(stream);
+                    continue;
+                };
+                let resp = format!(
+                    "HTTP/1.1 {code} X\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
         });
+        (url, rx)
+    }
 
-        let worker = QrzWorker::spawn_with_url(format!("http://127.0.0.1:{port}/api"));
-        let rec = AdifRecord {
-            call: "K1ABC".into(),
+    /// A local port with nothing listening.
+    fn dead_url() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}/api", listener.local_addr().unwrap())
+    }
+
+    fn timing(first_ms: u64) -> QrzTiming {
+        QrzTiming {
+            timeout: Duration::from_millis(500),
+            first_retry: Duration::from_millis(first_ms),
+            max_retry: Duration::from_millis(first_ms * 4),
+        }
+    }
+
+    fn worker(url: &str, dir: &TempDir, first_ms: u64) -> QrzWorker {
+        QrzWorker::spawn(url.to_string(), dir.path().join("pending.json"), timing(first_ms))
+    }
+
+    fn rec(call: &str) -> AdifRecord {
+        AdifRecord {
+            call: call.into(),
             grid: "FN42".into(),
             mode: "FT8".into(),
             band: "20M".into(),
@@ -267,15 +545,167 @@ mod tests {
             station_callsign: "N0TRG".into(),
             my_gridsquare: "EM28".into(),
             comment: "F8nt".into(),
-        };
-        assert!(worker.submit("TEST-KEY-1234".into(), rec));
-        let res = worker
-            .result_rx
-            .recv_timeout(Duration::from_secs(3))
-            .unwrap();
-        assert!(res.ok, "unexpected failure: {:?}", res);
+        }
+    }
+
+    fn next(w: &QrzWorker) -> QrzUploadResult {
+        w.result_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+
+    fn saved(dir: &TempDir) -> String {
+        std::fs::read_to_string(dir.path().join("pending.json")).unwrap()
+    }
+
+    #[test]
+    fn parse_classifies_replies() {
+        assert_eq!(
+            parse_qrz_response("RESULT=OK&LOGID=1234567&COUNT=1"),
+            QrzReply::Accepted("LOGID=1234567".into())
+        );
+        assert_eq!(
+            parse_qrz_response("RESULT=AUTH&REASON=invalid+api+key%21"),
+            QrzReply::Rejected("invalid api key!".into())
+        );
+        assert!(matches!(
+            parse_qrz_response("STATUS=FAIL&RESULT=FAIL&REASON=Unable+to+add+QSO+to+database%3A+duplicate"),
+            QrzReply::Accepted(_)
+        ));
+        assert!(matches!(parse_qrz_response("<html>down</html>"), QrzReply::Retry(_)));
+    }
+
+    #[test]
+    fn mask_key_hides_middle() {
+        assert_eq!(mask_api_key("ABCD-1234-5678-WXYZ"), "ABCD****WXYZ");
+        assert_eq!(mask_api_key("short"), "****");
+    }
+
+    #[test]
+    fn backoff_doubles_up_to_the_cap() {
+        let t = QrzTiming::default();
+        assert_eq!(t.delay(1), Duration::from_secs(30));
+        assert_eq!(t.delay(3), Duration::from_secs(120));
+        assert_eq!(t.delay(u32::MAX), t.max_retry);
+    }
+
+    #[test]
+    fn worker_posts_adif_to_mock_qrz_server() {
+        let dir = tempdir().unwrap();
+        let (url, requests) = mock(|_, _| Some(OK));
+        let w = worker(&url, &dir, 20);
+        w.set_key(Some(KEY));
+        w.submit(rec("K1ABC")).unwrap();
+        let res = next(&w);
+        assert_eq!((res.outcome, res.retried), (QrzOutcome::Uploaded, false));
         assert_eq!(res.call, "K1ABC");
         assert_eq!(res.detail, "LOGID=998877");
-        server.join().unwrap();
+        let req = requests.recv().unwrap();
+        for part in ["POST /api HTTP/1.1", "KEY=TEST-KEY-1234", "ACTION=INSERT", "K1ABC"] {
+            assert!(req.contains(part), "req={req}");
+        }
+        assert_eq!(w.pending_count(), 0);
+        assert_eq!(saved(&dir), "[]");
+    }
+
+    #[test]
+    fn transient_errors_are_retried_and_reported_once() {
+        let dir = tempdir().unwrap();
+        let (url, requests) = mock(|n, _| match n {
+            0 => Some((503, "busy")),
+            1 => Some((429, "slow down")),
+            2 => None, // times out
+            _ => Some(OK),
+        });
+        let w = worker(&url, &dir, 20);
+        w.set_key(Some(KEY));
+        w.submit(rec("K1ABC")).unwrap();
+        let first = next(&w);
+        assert_eq!(first.outcome, QrzOutcome::Retrying);
+        assert!(first.detail.contains("503"), "{first:?}");
+        let last = next(&w);
+        assert_eq!((last.outcome, last.retried), (QrzOutcome::Uploaded, true));
+        assert_eq!(requests.try_iter().count(), 4);
+        assert_eq!(w.pending_count(), 0);
+    }
+
+    #[test]
+    fn permanent_failures_are_not_retried() {
+        for answer in [
+            (200, "RESULT=AUTH&REASON=bad+key+TEST-KEY-1234"),
+            (200, "RESULT=FAIL&REASON=missing+band"),
+            (403, "forbidden"),
+        ] {
+            let dir = tempdir().unwrap();
+            let (url, requests) = mock(move |_, _| Some(answer));
+            let w = worker(&url, &dir, 10);
+            w.set_key(Some(KEY));
+            w.submit(rec("K1ABC")).unwrap();
+            let res = next(&w);
+            assert_eq!(res.outcome, QrzOutcome::Failed, "{res:?}");
+            assert!(!res.detail.contains(KEY), "{res:?}");
+            thread::sleep(Duration::from_millis(100));
+            assert_eq!(requests.try_iter().count(), 1);
+            assert_eq!(saved(&dir), "[]");
+        }
+    }
+
+    #[test]
+    fn a_waiting_retry_does_not_hold_up_other_uploads() {
+        let dir = tempdir().unwrap();
+        let (url, _requests) = mock(|_, req| {
+            Some(if req.contains("K1ABC") { (500, "no") } else { OK })
+        });
+        let w = worker(&url, &dir, 60_000);
+        w.set_key(Some(KEY));
+        w.submit(rec("K1ABC")).unwrap();
+        assert_eq!(next(&w).outcome, QrzOutcome::Retrying);
+        w.submit(rec("K2DEF")).unwrap();
+        let res = next(&w);
+        assert_eq!((res.call.as_str(), res.outcome), ("K2DEF", QrzOutcome::Uploaded));
+        assert_eq!(w.pending_count(), 1);
+    }
+
+    #[test]
+    fn pending_uploads_survive_a_restart_and_use_the_current_key() {
+        let dir = tempdir().unwrap();
+        {
+            let w = worker(&dead_url(), &dir, 60_000);
+            w.set_key(Some("OLD-KEY-0000"));
+            w.submit(rec("K1ABC")).unwrap();
+            let res = next(&w);
+            assert_eq!(res.outcome, QrzOutcome::Retrying);
+            assert!(res.detail.starts_with("network error"), "{res:?}");
+        }
+        let file = saved(&dir);
+        assert!(file.contains("K1ABC") && !file.contains("OLD-KEY"), "{file}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = std::fs::metadata(dir.path().join("pending.json")).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
+
+        let (url, requests) = mock(|_, _| Some(OK));
+        let w = worker(&url, &dir, 20);
+        // No key: keep the entry and send nothing.
+        w.set_key(Some("  "));
+        thread::sleep(Duration::from_millis(100));
+        assert!(requests.try_recv().is_err());
+        assert_eq!(w.pending_count(), 1);
+        w.set_key(Some(KEY));
+        assert_eq!(next(&w).outcome, QrzOutcome::Uploaded);
+        assert!(requests.recv().unwrap().contains("KEY=TEST-KEY-1234"));
+        assert_eq!(saved(&dir), "[]");
+    }
+
+    #[test]
+    fn unreadable_pending_file_is_copied_aside() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("pending.json"), "not json").unwrap();
+        let w = worker(&dead_url(), &dir, 60_000);
+        assert_eq!(w.load_notes.len(), 2, "{:?}", w.load_notes);
+        w.submit(rec("K1ABC")).unwrap();
+        let bad = std::fs::read_to_string(dir.path().join("pending.json.bad")).unwrap();
+        assert_eq!(bad, "not json");
+        assert!(saved(&dir).contains("K1ABC"));
     }
 }

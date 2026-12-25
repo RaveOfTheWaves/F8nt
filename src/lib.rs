@@ -1,5 +1,6 @@
 //! Standalone FT8/FT4 TUI transceiver with call queue, TCI-first radio control and Hamlib support.
 
+pub mod panics;
 pub mod adif;
 pub mod answering;
 pub mod app;

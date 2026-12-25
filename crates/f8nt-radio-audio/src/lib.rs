@@ -68,9 +68,42 @@ pub fn spawn(config: AudioConfig) -> RadioHandle {
     RadioHandle::spawn_worker("radio-audio", move |cmd_rx, evt_tx| run(config, cmd_rx, evt_tx))
 }
 
+/// The soundcard operations the TX logic needs.
+trait TxAudio {
+    fn has_output(&self) -> bool;
+    fn queue_tx_with_lead(&self, samples: &[f32], sample_rate: u32, lead_ms: u16, gain: f32);
+    fn is_tx_playing(&self) -> bool;
+    fn abort_tx(&self);
+}
+
+impl TxAudio for SoundcardAudio {
+    fn has_output(&self) -> bool {
+        SoundcardAudio::has_output(self)
+    }
+    fn queue_tx_with_lead(&self, samples: &[f32], sample_rate: u32, lead_ms: u16, gain: f32) {
+        SoundcardAudio::queue_tx_with_lead(self, samples, sample_rate, lead_ms, gain);
+    }
+    fn is_tx_playing(&self) -> bool {
+        SoundcardAudio::is_tx_playing(self)
+    }
+    fn abort_tx(&self) {
+        SoundcardAudio::abort_tx(self);
+    }
+}
+
 fn run(cfg: AudioConfig, cmd_rx: Receiver<RadioCommand>, evt_tx: Sender<RadioEvent>) {
     let audio = SoundcardAudio::open(cfg.audio_in.as_deref(), cfg.audio_out.as_deref(), evt_tx.clone());
+    let rx_sample_rate = audio.rx_sample_rate;
+    serve(cfg, audio, rx_sample_rate, cmd_rx, evt_tx);
+}
 
+fn serve(
+    cfg: AudioConfig,
+    audio: impl TxAudio,
+    rx_sample_rate: u32,
+    cmd_rx: Receiver<RadioCommand>,
+    evt_tx: Sender<RadioEvent>,
+) {
     let mut state = RadioState {
         backend_name: "Soundcard (VOX)".to_string(),
         connected: true,
@@ -78,7 +111,7 @@ fn run(cfg: AudioConfig, cmd_rx: Receiver<RadioCommand>, evt_tx: Sender<RadioEve
         dial_freq_hz: cfg.initial_freq_hz,
         rf_mode: "USB".to_string(),
         tx_drive_pct: Some(50),
-        audio_sample_rate: audio.rx_sample_rate,
+        audio_sample_rate: rx_sample_rate,
         ..Default::default()
     };
     if !audio.has_output() {
@@ -129,10 +162,21 @@ fn run(cfg: AudioConfig, cmd_rx: Receiver<RadioCommand>, evt_tx: Sender<RadioEve
                 // No CAT PTT in VOX mode; keying happens via TX audio.
                 RadioCommand::SetPtt(_) => {}
                 RadioCommand::TransmitAudio { samples, sample_rate } => {
-                    let gain = state.tx_drive_pct.unwrap_or(100) as f32 / 100.0;
-                    if audio.has_output() {
-                        audio.queue_tx_with_lead(&samples, sample_rate, cfg.vox_lead_ms, gain);
+                    // VOX keys on the audio itself: with no output nothing goes on
+                    // the air, so claim neither PTT nor a transmission.
+                    if !audio.has_output() {
+                        let device = match &cfg.audio_out {
+                            Some(name) => format!("output device '{name}' is not available"),
+                            None => "no output device is available".into(),
+                        };
+                        let _ = evt_tx.send(RadioEvent::Log(format!(
+                            "Audio (VOX): TX not sent — {device}"
+                        )));
+                        let _ = evt_tx.send(RadioEvent::TxAborted);
+                        continue;
                     }
+                    let gain = state.tx_drive_pct.unwrap_or(100) as f32 / 100.0;
+                    audio.queue_tx_with_lead(&samples, sample_rate, cfg.vox_lead_ms, gain);
                     let dur_s = samples.len() as f64 / sample_rate.max(1) as f64
                         + cfg.vox_lead_ms as f64 / 1000.0;
                     tx_deadline = Some(Instant::now() + Duration::from_secs_f64(dur_s + 0.1));
@@ -153,7 +197,7 @@ fn run(cfg: AudioConfig, cmd_rx: Receiver<RadioCommand>, evt_tx: Sender<RadioEve
         }
 
         if state.ptt {
-            let done_audio = audio.has_output() && !audio.is_tx_playing();
+            let done_audio = !audio.is_tx_playing();
             let done_time = tx_deadline.map(|d| Instant::now() >= d).unwrap_or(false);
             if done_audio || done_time {
                 tx_deadline = None;
@@ -191,6 +235,76 @@ mod tests {
         }
     }
 
+    /// Stand-in soundcard: "plays" until aborted or its time is up.
+    #[derive(Default)]
+    struct FakeAudio {
+        output: bool,
+        until: std::cell::Cell<Option<Instant>>,
+    }
+
+    impl TxAudio for FakeAudio {
+        fn has_output(&self) -> bool {
+            self.output
+        }
+        fn queue_tx_with_lead(&self, samples: &[f32], sample_rate: u32, _: u16, _: f32) {
+            assert!(self.output, "queued audio with no output device");
+            let dur = Duration::from_secs_f64(samples.len() as f64 / f64::from(sample_rate));
+            self.until.set(Some(Instant::now() + dur));
+        }
+        fn is_tx_playing(&self) -> bool {
+            self.until.get().is_some_and(|t| Instant::now() < t)
+        }
+        fn abort_tx(&self) {
+            self.until.set(None);
+        }
+    }
+
+    fn spawn_fake(config: AudioConfig, output: bool) -> RadioHandle {
+        RadioHandle::spawn_worker("radio-audio-test", move |cmd_rx, evt_tx| {
+            let audio = FakeAudio { output, ..Default::default() };
+            serve(config, audio, 48_000, cmd_rx, evt_tx)
+        })
+    }
+
+    #[test]
+    fn no_output_device_never_claims_a_transmission() {
+        let h = spawn_fake(
+            AudioConfig {
+                audio_out: Some("SignaLink".into()),
+                ..Default::default()
+            },
+            false,
+        );
+        wait_state(&h, |_| true);
+        h.send(RadioCommand::TransmitAudio {
+            samples: vec![0.0; 1200],
+            sample_rate: 12_000,
+        });
+        // A later command marks the point by which TX would have been reported.
+        h.send(RadioCommand::SetFreq(7_074_000));
+        let mut logged = false;
+        let mut aborted = false;
+        loop {
+            match h.evt_rx.recv_timeout(T).expect("event") {
+                RadioEvent::TxStarted | RadioEvent::TxFinished => panic!("claimed a TX"),
+                RadioEvent::Log(m) => {
+                    logged |= m.contains("TX not sent") && m.contains("'SignaLink'");
+                }
+                RadioEvent::StateChanged(s) => {
+                    assert!(!s.ptt, "claimed PTT");
+                    if s.dial_freq_hz == 7_074_000 {
+                        break;
+                    }
+                }
+                RadioEvent::TxAborted => aborted = true,
+                RadioEvent::RxAudio { .. } => {}
+            }
+        }
+        assert!(logged);
+        assert!(aborted, "the app must hear that it did not go out");
+        h.shutdown();
+    }
+
     #[test]
     fn id_and_display_name() {
         let d = AudioDriver::default();
@@ -224,11 +338,13 @@ mod tests {
 
     #[test]
     fn transmit_lifecycle_and_abort() {
-        let h = AudioDriver::new(AudioConfig {
-            vox_lead_ms: 0,
-            ..Default::default()
-        })
-        .spawn();
+        let h = spawn_fake(
+            AudioConfig {
+                vox_lead_ms: 0,
+                ..Default::default()
+            },
+            true,
+        );
         wait_state(&h, |_| true);
 
         // Short TX completes on its own.

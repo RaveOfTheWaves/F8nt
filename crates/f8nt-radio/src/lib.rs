@@ -106,6 +106,9 @@ pub enum RadioEvent {
     },
     TxStarted,
     TxFinished,
+    /// A requested transmission was refused or cut short by the radio side: the message
+    /// did not go out whole and must not be counted as sent.
+    TxAborted,
     Log(String),
 }
 
@@ -263,9 +266,235 @@ pub fn resample_linear(input: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> 
     out
 }
 
+/// Low-pass corner used before downsampling, as a fraction of the output rate.
+const ANTI_ALIAS_CUTOFF: f64 = 5.0 / 12.0;
+/// Width of the filter's transition band, as a fraction of the output rate.
+const ANTI_ALIAS_TRANSITION: f64 = 1.0 / 6.0;
+
+/// Chunk-by-chunk linear resampler for a continuous mono `f32` stream.
+///
+/// Unlike [`resample_linear`], which rounds the output length of every buffer it
+/// is given, this carries the fractional read position across calls, so chunk
+/// sizes do not change the output rate (and therefore the pitch). When
+/// downsampling, a windowed-sinc low-pass runs first: for a 12 kHz output it is
+/// flat to about 4 kHz and stops from 6 kHz up.
+#[derive(Debug, Clone)]
+pub struct StreamResampler {
+    to_rate: u32,
+    from_rate: u32,
+    /// Next output position in units of `1 / to_rate` input samples, counted
+    /// from `last`.
+    pos: u64,
+    /// Final (filtered) sample of the previous chunk.
+    last: Option<f32>,
+    /// Anti-alias FIR coefficients; empty when not downsampling.
+    taps: Vec<f32>,
+    /// The `taps.len() - 1` most recent raw input samples.
+    history: Vec<f32>,
+}
+
+impl StreamResampler {
+    pub fn new(to_rate: u32) -> Self {
+        Self {
+            to_rate,
+            from_rate: 0,
+            pos: 0,
+            last: None,
+            taps: Vec::new(),
+            history: Vec::new(),
+        }
+    }
+
+    /// Forget all stream state, as before the first chunk.
+    pub fn reset(&mut self) {
+        *self = Self::new(self.to_rate);
+    }
+
+    /// Resample the next chunk. A change of `from_rate` starts a new stream.
+    pub fn process(&mut self, input: &[f32], from_rate: u32) -> Vec<f32> {
+        if input.is_empty() || from_rate == 0 || self.to_rate == 0 {
+            return Vec::new();
+        }
+        if from_rate != self.from_rate {
+            self.reset();
+            self.from_rate = from_rate;
+            if from_rate > self.to_rate {
+                self.taps = low_pass_taps(from_rate, self.to_rate);
+                self.history = vec![0.0; self.taps.len() - 1];
+            }
+        }
+        if from_rate == self.to_rate {
+            return input.to_vec();
+        }
+
+        let filtered;
+        let input = if self.taps.is_empty() {
+            input
+        } else {
+            filtered = self.low_pass(input);
+            &filtered[..]
+        };
+
+        let to = u64::from(self.to_rate);
+        let step = u64::from(from_rate);
+        let len = input.len() as u64;
+        // The first chunk has no previous sample: start on its first one.
+        let prev = match self.last {
+            Some(s) => s,
+            None => {
+                self.pos = to;
+                input[0]
+            }
+        };
+        let mut out = Vec::with_capacity((len * to / step) as usize + 1);
+        // Index 0 is `prev`, index `n` is `input[n - 1]`.
+        while self.pos / to < len {
+            let idx = (self.pos / to) as usize;
+            let frac = (self.pos % to) as f32 / to as f32;
+            let s0 = if idx == 0 { prev } else { input[idx - 1] };
+            let s1 = input[idx];
+            out.push(s0 + (s1 - s0) * frac);
+            self.pos += step;
+        }
+        self.pos -= len * to;
+        self.last = input.last().copied();
+        out
+    }
+
+    fn low_pass(&mut self, input: &[f32]) -> Vec<f32> {
+        let mut buf = std::mem::take(&mut self.history);
+        buf.extend_from_slice(input);
+        let out = buf
+            .windows(self.taps.len())
+            .map(|w| w.iter().zip(&self.taps).map(|(s, t)| s * t).sum())
+            .collect();
+        buf.drain(..input.len());
+        self.history = buf;
+        out
+    }
+}
+
+/// Blackman-windowed sinc low-pass with unity gain at DC.
+fn low_pass_taps(from_rate: u32, to_rate: u32) -> Vec<f32> {
+    use std::f64::consts::PI;
+    let cutoff = f64::from(to_rate) * ANTI_ALIAS_CUTOFF / f64::from(from_rate);
+    let width = f64::from(to_rate) * ANTI_ALIAS_TRANSITION / f64::from(from_rate);
+    // A Blackman window's transition band is about 5.5 / len wide.
+    let len = (5.5 / width).ceil() as usize | 1;
+    let mid = (len / 2) as f64;
+    let mut taps: Vec<f64> = (0..len)
+        .map(|i| {
+            let x = i as f64 - mid;
+            let sinc = if x == 0.0 {
+                2.0 * cutoff
+            } else {
+                (2.0 * PI * cutoff * x).sin() / (PI * x)
+            };
+            let a = 2.0 * PI * i as f64 / (len - 1) as f64;
+            sinc * (0.42 - 0.5 * a.cos() + 0.08 * (2.0 * a).cos())
+        })
+        .collect();
+    let sum: f64 = taps.iter().sum();
+    taps.iter_mut().for_each(|t| *t /= sum);
+    taps.into_iter().map(|t| t as f32).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tone(hz: f64, rate: u32, len: usize) -> Vec<f32> {
+        (0..len)
+            .map(|i| (2.0 * std::f64::consts::PI * hz * i as f64 / f64::from(rate)).sin() as f32)
+            .collect()
+    }
+
+    /// Feed `src` through a 12 kHz [`StreamResampler`] in chunks cycling through `sizes`.
+    fn stream(src: &[f32], rate: u32, sizes: &[usize]) -> Vec<f32> {
+        let mut rs = StreamResampler::new(12_000);
+        let mut out = Vec::new();
+        let mut rest = src;
+        for &n in sizes.iter().cycle() {
+            if rest.is_empty() {
+                break;
+            }
+            let (chunk, tail) = rest.split_at(n.min(rest.len()));
+            out.extend(rs.process(chunk, rate));
+            rest = tail;
+        }
+        out
+    }
+
+    /// Frequency from interpolated rising zero crossings.
+    fn measure_hz(s: &[f32], rate: f64) -> f64 {
+        let crossings: Vec<f64> = s
+            .windows(2)
+            .enumerate()
+            .filter(|(_, w)| w[0] < 0.0 && w[1] >= 0.0)
+            .map(|(i, w)| i as f64 + f64::from(-w[0] / (w[1] - w[0])))
+            .collect();
+        let span = crossings[crossings.len() - 1] - crossings[0];
+        (crossings.len() - 1) as f64 * rate / span
+    }
+
+    fn rms(s: &[f32]) -> f32 {
+        (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt()
+    }
+
+    const CHUNKS: [&[usize]; 5] = [&[512], &[1024], &[441], &[1, 7, 4096, 333, 2], &[1_000_000]];
+
+    #[test]
+    fn stream_resampling_does_not_drift() {
+        for rate in [44_100, 48_000] {
+            let src = tone(1500.0, rate, 15 * rate as usize);
+            for sizes in CHUNKS {
+                let out = stream(&src, rate, sizes);
+                assert!(
+                    out.len().abs_diff(180_000) <= 1,
+                    "{rate} {sizes:?}: {} samples",
+                    out.len()
+                );
+                let hz = measure_hz(&out[1200..], 12_000.0);
+                assert!((hz - 1500.0).abs() < 0.05, "{rate} {sizes:?}: {hz} Hz");
+            }
+        }
+    }
+
+    #[test]
+    fn chunking_does_not_change_the_output() {
+        for rate in [8_000, 12_000, 44_100, 48_000] {
+            let src = tone(1234.0, rate, 20_000);
+            let whole = stream(&src, rate, &[20_000]);
+            assert_eq!(stream(&src, rate, &[1, 63, 512, 5]), whole, "{rate}");
+        }
+    }
+
+    #[test]
+    fn downsampling_passes_the_audio_band_and_stops_aliases() {
+        for rate in [44_100, 48_000] {
+            let level = |hz| rms(&stream(&tone(hz, rate, rate as usize), rate, &[512])[1200..]);
+            let full = std::f32::consts::FRAC_1_SQRT_2;
+            for hz in [200.0, 1500.0, 3000.0] {
+                let db = 20.0 * (level(hz) / full).log10();
+                assert!(db.abs() < 0.5, "{rate}: {hz} Hz passband {db} dB");
+            }
+            for hz in [6500.0, 8000.0, 10_500.0, 15_000.0] {
+                let db = 20.0 * (level(hz) / full).log10();
+                assert!(db < -50.0, "{rate}: {hz} Hz leaked at {db} dB");
+            }
+        }
+    }
+
+    #[test]
+    fn rate_change_and_reset_start_a_new_stream() {
+        let src = tone(1000.0, 44_100, 4410);
+        let fresh = StreamResampler::new(12_000).process(&src, 44_100);
+        let mut rs = StreamResampler::new(12_000);
+        rs.process(&tone(700.0, 48_000, 1001), 48_000);
+        assert_eq!(rs.process(&src, 44_100), fresh);
+        rs.reset();
+        assert_eq!(rs.process(&src, 44_100), fresh);
+    }
 
     #[test]
     fn resample_preserves_length_ratio() {

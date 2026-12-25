@@ -103,10 +103,14 @@ impl RigctldClient {
         Ok(())
     }
 
+    /// An error reply (e.g. `RPRT -11`, unsupported) means unknown, not keyed.
     pub fn get_ptt(&mut self) -> std::io::Result<bool> {
         self.send_line("t")?;
         let line = self.read_line()?;
-        Ok(line != "0")
+        // 0 = receive; 1..=3 = transmit (by source).
+        line.parse::<u8>().map(|v| v != 0).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("bad ptt: {line}"))
+        })
     }
 
     pub fn set_ptt(&mut self, on: bool) -> std::io::Result<()> {
@@ -160,24 +164,21 @@ impl RigctldClient {
         Ok(())
     }
 
-    pub fn get_tx_power_watts(&mut self) -> std::io::Result<f32> {
+    /// Measured output in watts, or `None` if Hamlib cannot say. The relative meter is
+    /// only converted with Hamlib's own figure for this rig, frequency and mode.
+    pub fn get_tx_power_watts(&mut self, hz: u64, mode: &str) -> std::io::Result<Option<f32>> {
+        // Error replies (`RPRT -n`) fail these parses.
+        let number = |line: String| line.parse::<f32>().ok().filter(|v| *v >= 0.0);
         self.send_line("l RFPOWER_METER_WATTS")?;
-        let line = self.read_line()?;
-        if let Ok(w) = line.parse::<f32>() {
-            if w >= 0.0 {
-                return Ok(w);
-            }
+        if let Some(watts) = number(self.read_line()?) {
+            return Ok(Some(watts));
         }
-        // Fallback to normalized 0.0..1.0 RF power meter (approximate watts on 100W scale)
         self.send_line("l RFPOWER_METER")?;
-        let line2 = self.read_line()?;
-        let frac = line2.parse::<f32>().map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("bad rfpower_meter: {line2}"),
-            )
-        })?;
-        Ok((frac.clamp(0.0, 1.0)) * 100.0)
+        let Some(frac) = number(self.read_line()?) else {
+            return Ok(None);
+        };
+        self.send_line(&format!("\\power2mW {} {hz} {mode}", frac.min(1.0)))?;
+        Ok(number(self.read_line()?).map(|mw| mw / 1000.0))
     }
 
     pub fn get_swr(&mut self) -> std::io::Result<f32> {
@@ -407,6 +408,7 @@ fn run_radio<A: TxAudio>(
 
     let mut backoff_ms = 500u64;
     let mut cat = CatKey::Idle;
+    let mut warned_no_watts = false;
 
     'reconnect: loop {
         match cmd_rx.try_recv() {
@@ -446,6 +448,7 @@ fn run_radio<A: TxAudio>(
                     stale,
                     &mut cat,
                     &mut tx_active,
+                    &mut warned_no_watts,
                 );
 
                 // Leaving the session, for whatever reason: stop the audio and unkey.
@@ -461,8 +464,9 @@ fn run_radio<A: TxAudio>(
                     unkey(&mut client, &mut cat, evt_tx);
                 }
                 state.ptt = false;
+                state.tx_power_w = None;
                 if tx_active {
-                    let _ = evt_tx.send(RadioEvent::TxFinished);
+                    let _ = evt_tx.send(RadioEvent::TxAborted);
                 }
                 if shutdown {
                     break;
@@ -524,6 +528,7 @@ fn run_connected_hamlib<A: TxAudio>(
     mut stale: usize,
     cat: &mut CatKey,
     tx_active: &mut bool,
+    warned_no_watts: &mut bool,
 ) -> bool {
     let mut last_poll = Instant::now() - Duration::from_secs(10);
     let mut last_tx_meter_poll = Instant::now() - Duration::from_secs(10);
@@ -542,6 +547,7 @@ fn run_connected_hamlib<A: TxAudio>(
                     let _ = evt_tx.send(RadioEvent::Log(
                         "Hamlib: dropped a TX command queued while disconnected".into(),
                     ));
+                    let _ = evt_tx.send(RadioEvent::TxAborted);
                     continue;
                 }
             }
@@ -588,6 +594,15 @@ fn run_connected_hamlib<A: TxAudio>(
                     samples,
                     sample_rate,
                 }) => {
+                    if !audio.has_output() {
+                        let _ = evt_tx.send(RadioEvent::Log(
+                            "Hamlib: TX refused, radio not keyed: no soundcard output device".into(),
+                        ));
+                        let _ = evt_tx.send(RadioEvent::TxAborted);
+                        continue;
+                    }
+                    // Never judge this transmission by the last one's reading.
+                    state.tx_power_w = None;
                     let mut lead_ms = tx.vox_lead_ms;
                     if !tx.vox_ptt {
                         match key(client, cat) {
@@ -612,9 +627,7 @@ fn run_connected_hamlib<A: TxAudio>(
                     let dur_s = samples.len() as f64 / sample_rate.max(1) as f64
                         + lead_ms as f64 / 1000.0;
                     tx_deadline = Some(Instant::now() + Duration::from_secs_f64(dur_s + 0.1));
-                    if audio.has_output() {
-                        audio.queue_tx_with_lead(&samples, sample_rate, lead_ms, 1.0);
-                    }
+                    audio.queue_tx_with_lead(&samples, sample_rate, lead_ms, 1.0);
                     let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
                     let _ = evt_tx.send(RadioEvent::TxStarted);
                 }
@@ -642,9 +655,18 @@ fn run_connected_hamlib<A: TxAudio>(
             if last_tx_meter_poll.elapsed() >= Duration::from_millis(200) {
                 last_tx_meter_poll = Instant::now();
                 let mut changed = false;
-                if let Ok(w) = client.get_tx_power_watts() {
-                    state.tx_power_w = Some(w);
-                    changed = true;
+                if let Ok(watts) = client.get_tx_power_watts(state.dial_freq_hz, &state.rf_mode) {
+                    if watts.is_none() && !*warned_no_watts {
+                        *warned_no_watts = true;
+                        let _ = evt_tx.send(RadioEvent::Log(
+                            "Hamlib: output power in watts unavailable — the power limit CANNOT be enforced (SWR limit still applies)"
+                                .into(),
+                        ));
+                    }
+                    changed |= watts.is_some() || state.tx_power_w.is_some();
+                    state.tx_power_w = watts;
+                } else {
+                    changed |= state.tx_power_w.take().is_some();
                 }
                 if let Ok(swr) = client.get_swr() {
                     state.tx_swr = Some(swr);
@@ -655,7 +677,7 @@ fn run_connected_hamlib<A: TxAudio>(
                 }
             }
 
-            let done_audio = audio.has_output() && !audio.is_tx_playing();
+            let done_audio = !audio.is_tx_playing();
             let done_time = tx_deadline.map(|d| Instant::now() >= d).unwrap_or(false);
             if client.is_broken() {
                 return false;
@@ -805,7 +827,7 @@ mod tests {
         assert_eq!(cli.get_rf_power().unwrap(), 50);
         cli.set_rf_power(35).unwrap();
         assert_eq!(cli.get_rf_power().unwrap(), 35);
-        assert!((cli.get_tx_power_watts().unwrap() - 35.0).abs() < 0.1);
+        assert!((cli.get_tx_power_watts(7_074_000, "USB").unwrap().unwrap() - 35.0).abs() < 0.1);
         assert!((cli.get_swr().unwrap() - 1.35).abs() < 0.01);
         drop(cli);
         server.join().unwrap();
@@ -817,11 +839,12 @@ mod tests {
     #[derive(Default)]
     struct FakeAudio {
         playing: Arc<AtomicBool>,
+        no_output: bool,
     }
 
     impl TxAudio for FakeAudio {
         fn has_output(&self) -> bool {
-            true
+            !self.no_output
         }
         fn queue_tx_with_lead(&self, _: &[f32], _: u32, _: u16, _: f32) {
             self.playing.store(true, Ordering::SeqCst);
@@ -842,6 +865,7 @@ mod tests {
         /// Obey, but reply after the client has given up.
         Late,
         Reject,
+        Reply(&'static str),
     }
 
     /// (connection number, command line)
@@ -878,6 +902,7 @@ mod tests {
                                 reply
                             }
                             Act::Reject => "RPRT -11",
+                            Act::Reply(r) => r,
                         };
                         let _ = writeln!(writer, "{reply}");
                     }
@@ -898,10 +923,17 @@ mod tests {
 
     impl Rig {
         fn start(vox_ptt: bool, act: impl Fn(usize, &str) -> Act + Send + Sync + 'static) -> Self {
+            Self::start_with(vox_ptt, FakeAudio::default(), act)
+        }
+
+        fn start_with(
+            vox_ptt: bool,
+            audio: FakeAudio,
+            act: impl Fn(usize, &str) -> Act + Send + Sync + 'static,
+        ) -> Self {
             let (addr, seen) = mock(act);
             let (cmd, cmd_rx) = crossbeam_channel::unbounded();
             let (evt_tx, evt) = crossbeam_channel::unbounded();
-            let audio = FakeAudio::default();
             let playing = audio.playing.clone();
             let worker = thread::spawn(move || {
                 let tx = TxMode {
@@ -924,7 +956,7 @@ mod tests {
 
         fn next(&mut self, timeout: Duration) -> Option<RadioEvent> {
             let e = self.evt.recv_timeout(timeout).ok();
-            self.finished += usize::from(matches!(e, Some(RadioEvent::TxFinished)));
+            self.finished += usize::from(matches!(e, Some(RadioEvent::TxFinished | RadioEvent::TxAborted)));
             e
         }
 
@@ -1107,5 +1139,107 @@ mod tests {
         rig.stop();
         thread::sleep(Duration::from_millis(100));
         assert!(rig.ptt().contains(&(1, "T 0".into())), "{:?}", rig.ptt());
+    }
+
+    /// Transmit for a while and return every power reading reported, plus log lines.
+    fn power_readings(rig: &mut Rig) -> (Vec<Option<f32>>, Vec<String>) {
+        rig.transmit(0.7);
+        let (mut readings, mut logs) = (Vec::new(), Vec::new());
+        loop {
+            match rig.next(Duration::from_secs(5)).expect("event") {
+                RadioEvent::StateChanged(s) if s.ptt => readings.push(s.tx_power_w),
+                RadioEvent::Log(m) => logs.push(m),
+                RadioEvent::TxFinished => return (readings, logs),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn relative_meter_is_converted_by_hamlib() {
+        let mut rig = Rig::start(false, |_, c| match c {
+            "l RFPOWER_METER_WATTS" => Act::Reject,
+            "l RFPOWER_METER" => Act::Reply("0.5"),
+            "\\power2mW 0.5 14074000 PKTUSB" => Act::Reply("5000"),
+            _ => Act::Normal,
+        });
+        let (readings, _) = power_readings(&mut rig);
+        assert_eq!(readings.last(), Some(&Some(5.0)), "{readings:?}");
+        rig.stop();
+    }
+
+    #[test]
+    fn unknown_watts_are_reported_as_none_and_logged_once() {
+        let mut rig = Rig::start(false, |_, c| match c {
+            "l RFPOWER_METER_WATTS" => Act::Reject,
+            "l RFPOWER_METER" => Act::Reply("0.5"),
+            c if c.starts_with("\\power2mW") => Act::Reject,
+            _ => Act::Normal,
+        });
+        let (mut readings, mut logs) = power_readings(&mut rig);
+        let second = power_readings(&mut rig);
+        readings.extend(second.0);
+        logs.extend(second.1);
+        assert!(readings.iter().all(Option::is_none), "{readings:?}");
+        let warnings = logs.iter().filter(|m| m.contains("power limit")).count();
+        assert_eq!(warnings, 1, "{logs:?}");
+        rig.stop();
+    }
+
+    #[test]
+    fn old_power_reading_does_not_linger() {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let mut rig = Rig::start(false, move |_, c| match c {
+            "l RFPOWER_METER_WATTS" if asked.fetch_add(1, Ordering::SeqCst) == 0 => {
+                Act::Reply("42")
+            }
+            "l RFPOWER_METER_WATTS" | "l RFPOWER_METER" => Act::Reject,
+            _ => Act::Normal,
+        });
+        let (first, _) = power_readings(&mut rig);
+        assert!(first.contains(&Some(42.0)), "{first:?}");
+        assert_eq!(first.last(), Some(&None), "{first:?}");
+        rig.stop();
+    }
+
+    #[test]
+    fn ptt_error_reply_is_not_keyed() {
+        let mut rig = Rig::start(false, |_, c| match c {
+            "t" => Act::Reject,
+            _ => Act::Normal,
+        });
+        let end = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < end {
+            if let Some(RadioEvent::StateChanged(s)) = rig.next(Duration::from_millis(100)) {
+                assert!(!s.ptt);
+            }
+        }
+        rig.stop();
+    }
+
+    #[test]
+    fn no_output_device_means_no_keying() {
+        for vox in [false, true] {
+            let audio = FakeAudio {
+                no_output: true,
+                ..Default::default()
+            };
+            let mut rig = Rig::start_with(vox, audio, |_, _| Act::Normal);
+            rig.transmit(0.2);
+            let (mut started, mut logged) = (false, false);
+            let end = Instant::now() + Duration::from_millis(800);
+            while Instant::now() < end {
+                match rig.next(Duration::from_millis(100)) {
+                    Some(RadioEvent::TxStarted) => started = true,
+                    Some(RadioEvent::Log(m)) => logged |= m.contains("TX refused"),
+                    _ => {}
+                }
+            }
+            assert!(logged && !started);
+            // Reported as aborted, exactly once, so the app doesn't wait for it.
+            assert_eq!(rig.finished, 1);
+            assert!(rig.ptt().is_empty(), "{:?}", rig.ptt());
+            rig.stop();
+        }
     }
 }

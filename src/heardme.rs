@@ -29,6 +29,7 @@ pub const DEFAULT_PORT: u16 = 1883;
 const KEEPALIVE_S: u16 = 60;
 const BACKOFF_MIN: Duration = Duration::from_secs(5);
 const BACKOFF_MAX: Duration = Duration::from_secs(120);
+const SUBSCRIBE_ID: u16 = 1;
 /// How long reports stay in the roster.
 pub const RETENTION_S: i64 = 3600;
 /// Window used for the per-band summary.
@@ -367,6 +368,35 @@ fn read_full(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<()> {
 
 // ---------------------------------------------------------------- client thread
 
+/// Client timings; tests shorten them.
+#[derive(Debug, Clone, Copy)]
+struct Timings {
+    /// MQTT keepalive. A PINGREQ goes out every half of this, and the session is dropped
+    /// when a ping has had no traffic at all in reply for twice this.
+    keepalive: Duration,
+    /// Socket read timeout, and so how quickly the thread notices a stop request.
+    read_tick: Duration,
+    /// Longest wait for CONNACK, and for SUBACK.
+    ack_timeout: Duration,
+    backoff_min: Duration,
+    backoff_max: Duration,
+    /// A session that lasted longer than this resets the backoff.
+    backoff_reset: Duration,
+}
+
+impl Default for Timings {
+    fn default() -> Self {
+        Self {
+            keepalive: Duration::from_secs(u64::from(KEEPALIVE_S)),
+            read_tick: Duration::from_secs(1),
+            ack_timeout: Duration::from_secs(10),
+            backoff_min: BACKOFF_MIN,
+            backoff_max: BACKOFF_MAX,
+            backoff_reset: Duration::from_secs(120),
+        }
+    }
+}
+
 /// Handle to the background subscriber. Dropping it stops the thread.
 pub struct HeardMeClient {
     pub rx: Receiver<HeardEvent>,
@@ -380,15 +410,25 @@ impl HeardMeClient {
     }
 
     pub fn spawn_to(call: &str, host: String, port: u16) -> Self {
+        Self::spawn_with(call, host, port, Timings::default())
+    }
+
+    fn spawn_with(call: &str, host: String, port: u16, timings: Timings) -> Self {
         let (tx, rx) = bounded::<HeardEvent>(1024);
         let stop = Arc::new(AtomicBool::new(false));
         let call = call.trim().to_ascii_uppercase();
         let stop2 = stop.clone();
         let handle = thread::Builder::new()
             .name("heard-me".to_string())
-            .spawn(move || worker(&call, &host, port, tx, stop2))
+            .spawn(move || worker(&call, &host, port, timings, tx, stop2))
             .expect("spawn heard-me thread");
         Self { rx, stop, handle: Some(handle) }
+    }
+
+    /// A client with no connection, fed by the test.
+    #[cfg(test)]
+    pub(crate) fn detached(rx: Receiver<HeardEvent>) -> Self {
+        Self { rx, stop: Arc::new(AtomicBool::new(false)), handle: None }
     }
 
     pub fn stop(&mut self) {
@@ -408,26 +448,49 @@ fn status(tx: &Sender<HeardEvent>, live: bool, detail: impl Into<String>) {
     let _ = tx.try_send(HeardEvent::Status { live, detail: detail.into() });
 }
 
-fn worker(call: &str, host: &str, port: u16, tx: Sender<HeardEvent>, stop: Arc<AtomicBool>) {
-    let mut backoff = BACKOFF_MIN;
+fn worker(
+    call: &str,
+    host: &str,
+    port: u16,
+    timings: Timings,
+    tx: Sender<HeardEvent>,
+    stop: Arc<AtomicBool>,
+) {
+    let mut backoff = timings.backoff_min;
     while !stop.load(Ordering::Relaxed) {
         let started = Instant::now();
-        match session(call, host, port, &tx, &stop) {
+        match session(call, host, port, &timings, &tx, &stop) {
             Ok(()) => return, // stopped on request
             Err(e) => status(&tx, false, format!("disconnected: {e}")),
         }
         // A session that stayed up for a while resets the backoff.
-        if started.elapsed() > Duration::from_secs(120) {
-            backoff = BACKOFF_MIN;
+        if started.elapsed() > timings.backoff_reset {
+            backoff = timings.backoff_min;
         }
         let until = Instant::now() + backoff;
         while Instant::now() < until {
             if stop.load(Ordering::Relaxed) {
                 return;
             }
-            thread::sleep(Duration::from_millis(250));
+            let left = until.saturating_duration_since(Instant::now());
+            thread::sleep(left.min(Duration::from_millis(250)));
         }
-        backoff = (backoff * 2).min(BACKOFF_MAX);
+        backoff = (backoff * 2).min(timings.backoff_max);
+    }
+}
+
+/// Check the SUBACK for our one subscription. `Ok(false)` if it acknowledges something else.
+fn check_suback(body: &[u8]) -> io::Result<bool> {
+    if body.len() < 3 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "short SUBACK"));
+    }
+    if u16::from_be_bytes([body[0], body[1]]) != SUBSCRIBE_ID {
+        return Ok(false);
+    }
+    match body[2] {
+        0..=2 => Ok(true),
+        0x80 => Err(io::Error::new(io::ErrorKind::PermissionDenied, "broker rejected the subscription")),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "bad SUBACK return code")),
     }
 }
 
@@ -435,6 +498,7 @@ fn session(
     call: &str,
     host: &str,
     port: u16,
+    timings: &Timings,
     tx: &Sender<HeardEvent>,
     stop: &AtomicBool,
 ) -> io::Result<()> {
@@ -444,15 +508,16 @@ fn session(
         .next()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address for broker"))?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10))?;
-    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+    stream.set_read_timeout(Some(timings.read_tick))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     stream.set_nodelay(true).ok();
 
     let client_id = format!("F8nt-{}", call.replace('/', "."));
-    stream.write_all(&connect_packet(&client_id, KEEPALIVE_S))?;
+    let keepalive_s = u16::try_from(timings.keepalive.as_secs()).unwrap_or(u16::MAX);
+    stream.write_all(&connect_packet(&client_id, keepalive_s))?;
 
     // Wait for CONNACK.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + timings.ack_timeout;
     loop {
         if stop.load(Ordering::Relaxed) {
             return Ok(());
@@ -464,35 +529,59 @@ fn session(
                 }
                 break;
             }
-            Some(_) => {}
-            None if Instant::now() > deadline => {
+            _ if Instant::now() > deadline => {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "no CONNACK"));
             }
-            None => {}
+            _ => {}
         }
     }
 
-    stream.write_all(&subscribe_packet(1, &topic_for(call)))?;
-    status(tx, true, format!("subscribed to {}", topic_for(call)));
+    let topic = topic_for(call);
+    stream.write_all(&subscribe_packet(SUBSCRIBE_ID, &topic))?;
+    let suback_deadline = Instant::now() + timings.ack_timeout;
+    let mut subscribed = false;
 
-    let mut last_sent = Instant::now();
+    let mut last_ping = Instant::now();
+    // When the oldest ping with nothing received since was sent. A half-open connection
+    // still accepts writes, so silence after a ping is the only sign that it is dead.
+    let mut unanswered: Option<Instant> = None;
+    let silence_limit = timings.keepalive * 2;
     loop {
         if stop.load(Ordering::Relaxed) {
             let _ = stream.write_all(&DISCONNECT);
             return Ok(());
         }
-        if last_sent.elapsed() >= Duration::from_secs(u64::from(KEEPALIVE_S) / 2) {
+        if last_ping.elapsed() >= timings.keepalive / 2 {
             stream.write_all(&PINGREQ)?;
-            last_sent = Instant::now();
+            last_ping = Instant::now();
+            unanswered.get_or_insert(last_ping);
         }
-        let Some((first, body)) = read_packet(&mut stream)? else { continue };
-        if first >> 4 == 3 {
-            if let Some((_topic, payload)) = parse_publish(first, &body) {
-                if let Some(raw) = parse_payload(&payload) {
-                    // Drop on a full channel: a lagging UI must never stall the socket.
-                    let _ = tx.try_send(HeardEvent::Spot(raw));
+        let packet = read_packet(&mut stream)?;
+        if !subscribed && Instant::now() > suback_deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "no SUBACK"));
+        }
+        let Some((first, body)) = packet else {
+            // Checked only after a read found nothing, so queued replies are never missed.
+            if unanswered.is_some_and(|sent| sent.elapsed() >= silence_limit) {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "no response from broker to ping"));
+            }
+            continue;
+        };
+        unanswered = None;
+        match first >> 4 {
+            3 => {
+                if let Some((_topic, payload)) = parse_publish(first, &body) {
+                    if let Some(raw) = parse_payload(&payload) {
+                        // Drop on a full channel: a lagging UI must never stall the socket.
+                        let _ = tx.try_send(HeardEvent::Spot(raw));
+                    }
                 }
             }
+            9 if !subscribed && check_suback(&body)? => {
+                subscribed = true;
+                status(tx, true, format!("subscribed to {topic}"));
+            }
+            _ => {}
         }
     }
 }
@@ -621,5 +710,139 @@ mod tests {
         assert_eq!((s.receiver.as_str(), s.snr_db), ("JA1XYZ", -9));
         drop(client);
         broker.join().unwrap();
+    }
+
+    fn fast() -> Timings {
+        Timings {
+            keepalive: Duration::from_millis(200),
+            read_tick: Duration::from_millis(20),
+            ack_timeout: Duration::from_secs(2),
+            backoff_min: Duration::from_millis(50),
+            backoff_max: Duration::from_millis(100),
+            backoff_reset: Duration::from_secs(60),
+        }
+    }
+
+    fn mock_listener() -> (TcpListener, u16) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (listener, port)
+    }
+
+    /// Accept one client, answer CONNECT and read its SUBSCRIBE.
+    fn accept_subscriber(listener: &TcpListener) -> TcpStream {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut s = loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(e) => assert!(Instant::now() < deadline, "no client: {e}"),
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        s.set_nonblocking(false).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(read_packet(&mut s).unwrap().unwrap().0, 0x10, "CONNECT");
+        s.write_all(&[0x20, 2, 0, 0]).unwrap();
+        assert_eq!(read_packet(&mut s).unwrap().unwrap().0, 0x82, "SUBSCRIBE");
+        s
+    }
+
+    /// Events up to and including the first one matching `done`.
+    fn events_until(client: &HeardMeClient, done: impl Fn(&HeardEvent) -> bool) -> Vec<HeardEvent> {
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(ev) = client.rx.recv_timeout(Duration::from_millis(50)) {
+                let stop = done(&ev);
+                seen.push(ev);
+                if stop {
+                    return seen;
+                }
+            }
+        }
+        panic!("expected event never arrived; saw {seen:?}");
+    }
+
+    fn is_live(ev: &HeardEvent) -> bool {
+        matches!(ev, HeardEvent::Status { live: true, .. })
+    }
+
+    fn is_down(ev: &HeardEvent, why: &str) -> bool {
+        matches!(ev, HeardEvent::Status { live: false, detail } if detail.contains(why))
+    }
+
+    #[test]
+    fn half_open_connection_is_dropped_and_reconnected() {
+        let (listener, port) = mock_listener();
+        let client = HeardMeClient::spawn_with("K1ABC", "127.0.0.1".into(), port, fast());
+        let mut first = accept_subscriber(&listener);
+        first.write_all(&[0x90, 3, 0, 1, 0]).unwrap();
+        events_until(&client, is_live);
+        // Say nothing more, but keep the socket open so the client's writes succeed.
+        let silent_since = Instant::now();
+        events_until(&client, |e| is_down(e, "no response from broker"));
+        assert!(silent_since.elapsed() >= fast().keepalive * 2, "dropped too eagerly");
+        let mut second = accept_subscriber(&listener);
+        second.write_all(&[0x90, 3, 0, 1, 0]).unwrap();
+        events_until(&client, is_live);
+    }
+
+    #[test]
+    fn quiet_feed_that_answers_pings_stays_live() {
+        let (listener, port) = mock_listener();
+        let timings = Timings { keepalive: Duration::from_millis(500), ..fast() };
+        let client = HeardMeClient::spawn_with("K1ABC", "127.0.0.1".into(), port, timings);
+        let mut s = accept_subscriber(&listener);
+        s.write_all(&[0x90, 3, 0, 1, 0]).unwrap();
+        events_until(&client, is_live);
+        let until = Instant::now() + timings.keepalive * 5;
+        let mut pings = 0;
+        while Instant::now() < until {
+            assert_eq!(read_packet(&mut s).unwrap().unwrap().0, 0xC0, "PINGREQ");
+            s.write_all(&[0xD0, 0]).unwrap();
+            pings += 1;
+        }
+        assert!(pings >= 5);
+        let after: Vec<_> = client.rx.try_iter().collect();
+        assert!(after.is_empty(), "session should be undisturbed: {after:?}");
+    }
+
+    #[test]
+    fn rejected_subscription_is_never_live_and_retries() {
+        let (listener, port) = mock_listener();
+        let client = HeardMeClient::spawn_with("K1ABC", "127.0.0.1".into(), port, fast());
+        for _ in 0..2 {
+            let mut s = accept_subscriber(&listener);
+            s.write_all(&[0x90, 3, 0, 1, 0x80]).unwrap();
+            let seen = events_until(&client, |e| is_down(e, "rejected the subscription"));
+            assert!(!seen.iter().any(is_live), "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn publish_before_suback_is_delivered_but_not_live_yet() {
+        let (listener, port) = mock_listener();
+        let timings = Timings { keepalive: Duration::from_secs(5), ..fast() };
+        let client = HeardMeClient::spawn_with("K1ABC", "127.0.0.1".into(), port, timings);
+        let mut s = accept_subscriber(&listener);
+        let mut body = Vec::new();
+        push_str(&mut body, "t");
+        body.extend_from_slice(br#"{"sc":"K1ABC","rc":"JA1XYZ"}"#);
+        s.write_all(&packet(0x30, body)).unwrap();
+        let seen = events_until(&client, |e| matches!(e, HeardEvent::Spot(_)));
+        assert!(!seen.iter().any(is_live), "{seen:?}");
+        s.write_all(&[0x90, 3, 0, 1, 0]).unwrap();
+        events_until(&client, is_live);
+    }
+
+    #[test]
+    fn missing_suback_times_out() {
+        let (listener, port) = mock_listener();
+        let timings = Timings { ack_timeout: Duration::from_millis(200), ..fast() };
+        let client = HeardMeClient::spawn_with("K1ABC", "127.0.0.1".into(), port, timings);
+        let _s = accept_subscriber(&listener);
+        let seen = events_until(&client, |e| is_down(e, "no SUBACK"));
+        assert!(!seen.iter().any(is_live), "{seen:?}");
     }
 }

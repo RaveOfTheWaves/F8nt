@@ -307,7 +307,8 @@ struct Tx {
     server_unkeyed: bool,
 }
 
-/// End the transmission, if any: unkey first, then report it (exactly once).
+/// End the transmission, if any: unkey first, then report it (exactly once), as aborted
+/// if audio was still waiting to be sent.
 /// Returns `false` if the unkey could not be sent.
 fn finish_tx(
     ws: &mut WebSocket<MaybeTlsStream<TcpStream>>,
@@ -316,15 +317,19 @@ fn finish_tx(
     state: &mut RadioState,
     evt_tx: &Sender<RadioEvent>,
 ) -> bool {
-    if tx.take().is_none() {
+    let Some(ended) = tx.take() else {
         return true;
-    }
+    };
     let sent = ws
         .send(Message::Text(format!("trx:{trx},false,tci;")))
         .is_ok();
     state.ptt = false;
     let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
-    let _ = evt_tx.send(RadioEvent::TxFinished);
+    let _ = evt_tx.send(if ended.queue.is_empty() {
+        RadioEvent::TxFinished
+    } else {
+        RadioEvent::TxAborted
+    });
     sent
 }
 
@@ -1220,7 +1225,7 @@ mod tests {
         let deadline = Instant::now() + window;
         let mut n = 0;
         while let Ok(evt) = handle.evt_rx.recv_deadline(deadline) {
-            n += usize::from(matches!(evt, RadioEvent::TxFinished));
+            n += usize::from(matches!(evt, RadioEvent::TxFinished | RadioEvent::TxAborted));
         }
         n
     }

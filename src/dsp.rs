@@ -11,7 +11,7 @@ use crossbeam_channel::{bounded, Receiver, Sender};
 use ft8_queue_engine::{encode_message, Decode, Mode, Session, NATIVE_SAMPLE_RATE};
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
 
-use crate::radio::resample_linear;
+use crate::radio::StreamResampler;
 
 pub const WATERFALL_BINS: usize = 72;
 pub const WATERFALL_MIN_HZ: f32 = 200.0;
@@ -224,8 +224,18 @@ impl DecoderWorker {
                             cur_mode,
                         );
                     }
-                    let decodes =
-                        session.decode_window(&job.samples_12k, NATIVE_SAMPLE_RATE, job.utc_sec);
+                    // A decoder crash must cost one slot, not all decoding from now on.
+                    let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        session.decode_window(&job.samples_12k, NATIVE_SAMPLE_RATE, job.utc_sec)
+                    }));
+                    let decodes = decoded.unwrap_or_else(|_| {
+                        session = Session::with_mode(
+                            (!my_call.is_empty()).then_some(my_call.as_str()),
+                            depth,
+                            cur_mode,
+                        );
+                        Vec::new()
+                    });
                     let _ = res_tx.send(DecodeBatch {
                         utc_sec: job.utc_sec,
                         is_even: job.is_even,
@@ -256,6 +266,8 @@ pub struct RxDsp {
     slot_utc_sec: u32,
     slot_is_even: bool,
     slot_buf: Vec<f32>,
+    /// Carries the RX stream's fractional phase between audio chunks.
+    resampler: StreamResampler,
     fft_buf: Vec<f32>,
     fft: Arc<dyn Fft<f32>>,
     hann: Vec<f32>,
@@ -286,6 +298,7 @@ impl RxDsp {
             slot_utc_sec: clock.slot_utc_sec,
             slot_is_even: clock.is_even,
             slot_buf: Vec::with_capacity((mode.period_seconds() * NATIVE_SAMPLE_RATE as f32) as usize + 4096),
+            resampler: StreamResampler::new(NATIVE_SAMPLE_RATE),
             fft_buf: Vec::with_capacity(Self::FFT_SIZE * 2),
             fft,
             hann,
@@ -298,6 +311,8 @@ impl RxDsp {
     /// Forget buffered audio and the waterfall (after a band change).
     pub fn reset_audio(&mut self) {
         self.slot_buf.clear();
+        self.fft_buf.clear();
+        self.resampler.reset();
         self.waterfall.clear();
         self.spectrum.clear();
     }
@@ -310,15 +325,17 @@ impl RxDsp {
             self.slot_utc_sec = clock.slot_utc_sec;
             self.slot_is_even = clock.is_even;
             self.slot_buf.clear();
+            self.fft_buf.clear();
+            self.resampler.reset();
         }
     }
 
     /// Push incoming RX audio chunk (at arbitrary sample rate), update RMS & waterfall.
     pub fn push_rx_audio(&mut self, samples: &[f32], sample_rate: u32) {
-        if samples.is_empty() || sample_rate == 0 {
+        let s12k = self.resampler.process(samples, sample_rate);
+        if s12k.is_empty() {
             return;
         }
-        let s12k = resample_linear(samples, sample_rate, NATIVE_SAMPLE_RATE);
 
         // Compute RMS dB
         let sum_sq: f32 = s12k.iter().map(|&x| x * x).sum();
@@ -476,6 +493,24 @@ mod tests {
             "expected CQ K1ABC FN42 in {:?}",
             batch.decodes
         );
+    }
+
+    #[test]
+    fn chunked_rx_audio_fills_exactly_one_slot() {
+        for (rate, chunk) in [(44_100u32, 512), (44_100, 1024), (48_000, 1024)] {
+            let mut dsp = RxDsp::new(Mode::Ft8);
+            let audio = vec![0.1f32; 15 * rate as usize];
+            for c in audio.chunks(chunk) {
+                dsp.push_rx_audio(c, rate);
+            }
+            assert!(
+                dsp.slot_buf.len().abs_diff(180_000) <= 1,
+                "{rate}/{chunk}: {}",
+                dsp.slot_buf.len()
+            );
+            dsp.reset_audio();
+            assert!(dsp.slot_buf.is_empty() && dsp.fft_buf.is_empty());
+        }
     }
 
     #[test]

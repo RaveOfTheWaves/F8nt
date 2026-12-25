@@ -58,9 +58,17 @@ fn main() -> anyhow::Result<()> {
     let launch_wizard = cfg.setup || needs_first_run;
 
     let default_hook = std::panic::take_hook();
+    let ui_thread = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
-        restore_terminal();
-        default_hook(info);
+        let thread = std::thread::current();
+        if thread.id() == ui_thread {
+            restore_terminal();
+            default_hook(info);
+        } else {
+            // The app keeps running: report it in the event log, not over the screen.
+            let name = thread.name().unwrap_or("background");
+            f8nt::panics::record(format!("{name} thread: {info}").replace('\n', " "));
+        }
     }));
 
     enable_raw_mode()?;

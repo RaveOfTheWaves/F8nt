@@ -35,38 +35,55 @@ pub fn list_audio_devices() -> String {
     out
 }
 
+/// Pick the first device whose name contains `filter` (ignoring ASCII case).
+///
+/// The system default is used only when no device was named: falling back from
+/// a named device could put the microphone or desktop audio on the air.
+fn select_device<D>(
+    filter: Option<&str>,
+    devices: impl IntoIterator<Item = D>,
+    name: impl Fn(&D) -> Option<String>,
+    default: impl FnOnce() -> Option<D>,
+) -> Option<D> {
+    let Some(sub) = filter else {
+        return default();
+    };
+    let low = sub.to_ascii_lowercase();
+    devices
+        .into_iter()
+        .find(|d| name(d).is_some_and(|n| n.to_ascii_lowercase().contains(&low)))
+}
+
 fn find_input_device(filter: Option<&str>) -> Option<Device> {
     let host = cpal::default_host();
-    if let Some(sub) = filter {
-        let low = sub.to_ascii_lowercase();
-        if let Ok(devs) = host.input_devices() {
-            for d in devs {
-                if let Ok(name) = d.name() {
-                    if name.to_ascii_lowercase().contains(&low) {
-                        return Some(d);
-                    }
-                }
-            }
-        }
-    }
-    host.default_input_device()
+    select_device(
+        filter,
+        host.input_devices().into_iter().flatten(),
+        |d| d.name().ok(),
+        || host.default_input_device(),
+    )
 }
 
 fn find_output_device(filter: Option<&str>) -> Option<Device> {
     let host = cpal::default_host();
-    if let Some(sub) = filter {
-        let low = sub.to_ascii_lowercase();
-        if let Ok(devs) = host.output_devices() {
-            for d in devs {
-                if let Ok(name) = d.name() {
-                    if name.to_ascii_lowercase().contains(&low) {
-                        return Some(d);
-                    }
-                }
-            }
-        }
+    select_device(
+        filter,
+        host.output_devices().into_iter().flatten(),
+        |d| d.name().ok(),
+        || host.default_output_device(),
+    )
+}
+
+/// Log line for a direction that is disabled for want of a device.
+fn missing_device_message(direction: &str, filter: Option<&str>) -> String {
+    let audio = if direction == "input" { "RX" } else { "TX" };
+    match filter {
+        Some(want) => format!(
+            "Audio: {direction} device '{want}' not found ({audio} audio disabled; \
+             not falling back to the system default)"
+        ),
+        None => format!("Audio: no {direction} device found ({audio} audio disabled)"),
     }
-    host.default_output_device()
 }
 
 /// Frequency of the VOX trigger lead-in tone.
@@ -134,9 +151,7 @@ impl SoundcardAudio {
         evt_tx: Sender<RadioEvent>,
     ) -> (Option<Stream>, u32) {
         let Some(dev) = find_input_device(filter) else {
-            let _ = evt_tx.send(RadioEvent::Log(
-                "Audio: no input device found (RX audio disabled)".into(),
-            ));
+            let _ = evt_tx.send(RadioEvent::Log(missing_device_message("input", filter)));
             return (None, 48_000);
         };
         let dev_name = dev.name().unwrap_or_else(|_| "default".into());
@@ -255,9 +270,7 @@ impl SoundcardAudio {
         evt_tx: Sender<RadioEvent>,
     ) -> (Option<Stream>, u32) {
         let Some(dev) = find_output_device(filter) else {
-            let _ = evt_tx.send(RadioEvent::Log(
-                "Audio: no output device found (TX audio disabled)".into(),
-            ));
+            let _ = evt_tx.send(RadioEvent::Log(missing_device_message("output", filter)));
             return (None, 48_000);
         };
         let dev_name = dev.name().unwrap_or_else(|_| "default".into());
@@ -384,6 +397,46 @@ impl SoundcardAudio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pick(filter: Option<&str>, devices: &[&'static str]) -> Option<&'static str> {
+        select_device(
+            filter,
+            devices.iter().copied(),
+            |d| Some(d.to_string()),
+            || Some("default"),
+        )
+    }
+
+    #[test]
+    fn named_device_never_falls_back_to_default() {
+        let devs = ["HDA Intel", "USB Audio CODEC"];
+        assert_eq!(pick(Some("codec"), &devs), Some("USB Audio CODEC"));
+        assert_eq!(pick(Some("SignaLink"), &devs), None);
+        assert_eq!(pick(Some("codec"), &[]), None);
+        assert_eq!(pick(None, &devs), Some("default"));
+    }
+
+    #[test]
+    fn missing_named_devices_disable_both_directions_and_are_logged() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let audio = SoundcardAudio::open(
+            Some("f8nt-no-such-input"),
+            Some("f8nt-no-such-output"),
+            tx,
+        );
+        assert!(!audio.has_output());
+        assert!(audio._in_stream.is_none());
+        let logs: Vec<String> = rx
+            .try_iter()
+            .filter_map(|e| match e {
+                RadioEvent::Log(m) => Some(m),
+                _ => None,
+            })
+            .collect();
+        for want in ["'f8nt-no-such-input' not found", "'f8nt-no-such-output' not found"] {
+            assert!(logs.iter().any(|m| m.contains(want)), "{want}: {logs:?}");
+        }
+    }
 
     #[test]
     fn zero_lead_is_unchanged_at_unity_gain() {

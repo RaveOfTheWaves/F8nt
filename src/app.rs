@@ -16,7 +16,7 @@ use crate::dsp::{
     SlotClock,
 };
 use crate::pskreporter::{unix_now, PskReporter, Spot};
-use crate::qrz::{mask_api_key, QrzWorker};
+use crate::qrz::{mask_api_key, pending_path, QrzOutcome, QrzTiming, QrzWorker};
 use crate::qso::{parse_ft8_message, DirectedPayload, ParsedMessage, QsoSequencer, QsoStage, TxSlot};
 use crate::queue::{CallQueue, QueueAction, QueueEntry, QueueKey, QueueSort, RecentCq};
 use crate::radio::{spawn_radio, RadioCommand, RadioEvent, RadioHandle, RadioState};
@@ -179,6 +179,13 @@ pub struct App {
     pub return_to_cq: bool,
 }
 
+/// Tests must never reach the real qrz.com: theirs is a local port nothing listens on.
+const QRZ_URL: &str = if cfg!(test) {
+    "http://127.0.0.1:9/api"
+} else {
+    crate::qrz::DEFAULT_QRZ_API_URL
+};
+
 fn hhmmss(secs: u32) -> String {
     format!("{:02}{:02}{:02}", (secs / 3600) % 24, (secs / 60) % 60, secs % 60)
 }
@@ -220,7 +227,7 @@ impl App {
         let tx_gain = cfg.tx_gain.clamp(0.05, 1.0);
         let radio = spawn_radio(&cfg);
         let decoder = DecoderWorker::spawn(my_call.clone(), cfg.depth, mode);
-        let qrz = QrzWorker::spawn();
+        let qrz = QrzWorker::spawn(QRZ_URL.into(), pending_path(&cfg.adif), QrzTiming::default());
         let psk = PskReporter::spawn();
         psk.set_station(cfg.normalized_call(), cfg.normalized_grid());
 
@@ -346,6 +353,16 @@ impl App {
                 app.log(format!("QRZ Logbook auto-upload enabled ({})", mask_api_key(key)));
             }
         }
+        for note in std::mem::take(&mut app.qrz.load_notes) {
+            app.log(note);
+        }
+        let waiting = app.qrz.pending_count();
+        if waiting > 0 {
+            let no_key = app.cfg.qrz_api_key.as_deref().is_none_or(|k| k.trim().is_empty());
+            let hint = if no_key { " — held until an API key is set" } else { "" };
+            app.log(format!("QRZ: {waiting} upload(s) waiting to be sent{hint}"));
+        }
+        app.qrz.set_key(app.cfg.qrz_api_key.as_deref());
         app
     }
 
@@ -401,6 +418,10 @@ impl App {
     pub fn tick(&mut self) {
         self.drain_radio_events();
         self.check_tx_safety();
+        for msg in crate::panics::take() {
+            self.log(format!("INTERNAL ERROR: {msg}"));
+            self.status_msg = Some("Internal error — see event log".into());
+        }
 
         let clock = SlotClock::now(self.mode);
         if let Some(job) = self.dsp.poll_slot_rollover(clock, self.radio_state.dial_freq_hz) {
@@ -454,17 +475,31 @@ impl App {
             }
         }
 
+        // The key can change at any time (`:qrz-key`).
+        self.qrz.set_key(self.cfg.qrz_api_key.as_deref());
         while let Ok(res) = self.qrz.result_rx.try_recv() {
             if let Some((_, b)) = self.logged.as_mut() {
-                if b.call.eq_ignore_ascii_case(&res.call) {
-                    b.qrz = if res.ok { QrzStatus::Ok } else { QrzStatus::Failed };
+                if b.call.eq_ignore_ascii_case(&res.call) && b.band == res.band && b.mode == res.mode {
+                    b.qrz = match res.outcome {
+                        QrzOutcome::Uploaded => QrzStatus::Ok,
+                        QrzOutcome::Retrying => QrzStatus::Pending,
+                        QrzOutcome::Failed => QrzStatus::Failed,
+                    };
                 }
             }
-            if res.ok {
-                self.log(format!("QRZ: uploaded {} ({})", res.call, res.detail));
-            } else {
-                self.log(format!("QRZ upload failed for {}: {}", res.call, res.detail));
-            }
+            let (call, detail) = (res.call, res.detail);
+            self.log(match res.outcome {
+                QrzOutcome::Uploaded if res.retried => {
+                    format!("QRZ: uploaded {call} after retrying ({detail})")
+                }
+                QrzOutcome::Uploaded => format!("QRZ: uploaded {call} ({detail})"),
+                QrzOutcome::Retrying => {
+                    format!("QRZ: {call} queued for retry ({detail})")
+                }
+                QrzOutcome::Failed => {
+                    format!("QRZ upload failed for {call}: {detail} — not retried (still in the ADIF log)")
+                }
+            });
         }
 
         // Don't wait forever for a reply slot that never gets decoded (no audio, dropped slot).
@@ -538,9 +573,21 @@ impl App {
                 }
                 RadioEvent::TxStarted => self.tx_in_progress = true,
                 RadioEvent::TxFinished => self.on_tx_finished(),
+                RadioEvent::TxAborted => self.on_tx_aborted(),
                 RadioEvent::Log(m) => self.log(m),
             }
         }
+    }
+
+    /// The message did not go out whole: don't advance or log the QSO on it. The same
+    /// message is tried again in our next slot.
+    fn on_tx_aborted(&mut self) {
+        if !std::mem::take(&mut self.tx_in_progress) {
+            return;
+        }
+        self.tx_sent = None;
+        self.tx_is_courtesy_73 = false;
+        self.log("TX did not complete — not counted".into());
     }
 
     fn on_tx_finished(&mut self) {
@@ -1169,11 +1216,14 @@ impl App {
             .cfg
             .qrz_api_key
             .as_deref()
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
+            .filter(|k| !k.trim().is_empty())
         {
-            if !self.qrz.submit(key.to_string(), rec) {
-                self.log("QRZ upload queue full — skipped".into());
+            self.qrz.set_key(Some(key));
+            let call = rec.call.clone();
+            if let Err(e) = self.qrz.submit(rec) {
+                self.log(format!(
+                    "QRZ: could not save the pending upload ({e}) — {call} is lost if you quit before it is sent"
+                ));
             }
         }
     }
@@ -2277,6 +2327,13 @@ impl App {
         }
         let call = self.cfg.normalized_call();
         let grid = self.cfg.normalized_grid();
+        // The top row follows the newest report; any other row stays on its station.
+        let held = match self.modal {
+            ModalState::HeardMe { sel } if sel > 0 => {
+                self.heard.sorted().get(sel).map(|s| (s.call.clone(), s.band.clone(), s.mode.clone()))
+            }
+            _ => None,
+        };
         for ev in events {
             match ev {
                 crate::heardme::HeardEvent::Status { live, detail } => {
@@ -2292,6 +2349,16 @@ impl App {
             }
         }
         self.heard.prune(unix_now() as i64);
+        if let Some((call, band, mode)) = held {
+            let now_at = self
+                .heard
+                .sorted()
+                .iter()
+                .position(|s| s.call == call && s.band == band && s.mode == mode);
+            if let Some(sel) = now_at {
+                self.modal = ModalState::HeardMe { sel };
+            }
+        }
     }
 
     fn heard_view(&self) -> HeardView {
@@ -3050,6 +3117,48 @@ mod safety_tests {
         assert!(matches!(sent.try_recv(), Ok(RadioCommand::AbortTx)));
     }
 
+    #[test]
+    fn aborted_tx_is_not_counted_or_logged() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        a.qso.start_reply_to_cq("K6JJ", None, -5, 1000.0, true);
+        a.qso.on_directed_to_me("K6JJ", &DirectedPayload::RReport(-3), -5, 1000.0, true, 3_573_000, Mode::Ft8);
+        a.maybe_start_tx(on_air_now(&a));
+        assert!(a.tx_in_progress);
+        a.on_tx_aborted();
+        assert!(!a.tx_in_progress);
+        assert!(!a.qso.logged_current_dx, "their RR73 never went out");
+        assert_eq!(a.session_qsos, 0);
+        assert_eq!(a.qso.dx_call, "K6JJ", "still being worked");
+    }
+
+    #[test]
+    fn heard_me_selection_stays_on_its_station() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        let spot = |rx: &str, t: i64| crate::heardme::RawSpot {
+            seq: None,
+            sender: "N0CALL".into(),
+            receiver: rx.into(),
+            receiver_grid: "PM95".into(),
+            snr_db: -10,
+            band: "20M".into(),
+            mode: "FT8".into(),
+            freq_hz: 14_074_000,
+            time_unix: t,
+        };
+        let now = unix_now() as i64;
+        a.heard.add(&spot("AA1AA", now - 20), "N0CALL", "FN31");
+        a.heard.add(&spot("BB2BB", now - 10), "N0CALL", "FN31");
+        a.modal = ModalState::HeardMe { sel: 1 };
+        // A newer report arrives, pushing AA1AA down a row.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        a.heard_client = Some(crate::heardme::HeardMeClient::detached(rx));
+        tx.send(crate::heardme::HeardEvent::Spot(spot("CC3CC", now))).unwrap();
+        a.drain_heard();
+        assert!(matches!(a.modal, ModalState::HeardMe { sel: 2 }));
+    }
+
     fn keyed(app: &mut App, watts: f32, swr: f32) {
         app.tx_in_progress = true;
         app.qso.tx_enabled = true;
@@ -3102,6 +3211,47 @@ mod safety_tests {
         assert!(a.tx_lockout.as_deref().unwrap().contains("3 drive cut"));
         assert_eq!(a.radio_state.tx_drive_pct, Some(35));
         assert!(a.snapshot().safety_alert.is_some());
+    }
+
+    #[test]
+    fn failing_qrz_upload_stays_pending_and_quit_does_not_wait() {
+        let dir = TempDir::new().unwrap();
+        // Accepts connections (via the backlog) but never answers.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api", server.local_addr().unwrap());
+        let mut a = app(&dir, &["--qrz-api-key", "TEST-KEY-1234"]);
+        let file = pending_path(&a.cfg.adif);
+        let timing = QrzTiming {
+            timeout: Duration::from_millis(300),
+            ..QrzTiming::default()
+        };
+        a.qrz = QrzWorker::spawn(url.clone(), file.clone(), timing);
+        a.qso.dx_call = "K1ABC".into();
+        a.qso.rst_rcvd = Some(-10);
+        let rec = a.qso.log_if_reports_exchanged(14_074_000, Mode::Ft8).unwrap();
+        a.record_logged_qso(rec);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !a.event_log.iter().any(|l| l.contains("queued for retry")) {
+            assert!(Instant::now() < deadline, "{:?}", a.event_log);
+            std::thread::sleep(Duration::from_millis(20));
+            a.tick();
+        }
+        assert_eq!(a.logged.as_ref().unwrap().1.qrz, QrzStatus::Pending);
+        assert!(!a.event_log.iter().any(|l| l.contains("TEST-KEY-1234")));
+
+        // A second upload is in flight when we quit.
+        a.qrz = QrzWorker::spawn(url, file.clone(), QrzTiming::default());
+        a.qrz.set_key(Some("TEST-KEY-1234"));
+        std::thread::sleep(Duration::from_millis(100));
+        let start = Instant::now();
+        a.shutdown();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("K1ABC") && !saved.contains("TEST-KEY"), "{saved}");
+
+        let b = app(&dir, &[]);
+        assert_eq!(b.qrz.pending_count(), 1);
+        assert!(b.event_log.iter().any(|l| l.contains("held until an API key")));
     }
 
     #[test]
