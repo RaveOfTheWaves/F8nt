@@ -1362,6 +1362,11 @@ impl App {
         if self.qso.attempts_exhausted() || self.queue.turns_exhausted() {
             return;
         }
+        // Only CQ can go out without a target: the other messages would carry the
+        // "DXCALL" placeholder. TX can be on with no station selected.
+        if self.qso.dx_call.is_empty() && self.qso.active_tx != TxSlot::Tx6 {
+            return;
+        }
         if !(self.qso.tx_enabled
             && !self.tx_in_progress
             && clock.is_even == self.qso.tx_even
@@ -1783,7 +1788,13 @@ impl App {
                     self.resume_tx();
                     self.qso.tx_enabled = true;
                 }
-                let s = if self.qso.tx_enabled { "TX enabled" } else { "TX disabled" };
+                let s = if !self.qso.tx_enabled {
+                    "TX disabled"
+                } else if self.qso.dx_call.is_empty() && self.qso.active_tx != TxSlot::Tx6 {
+                    "TX enabled — no station selected"
+                } else {
+                    "TX enabled"
+                };
                 self.status_msg = Some(s.into());
             }
             'H' => {
@@ -3897,6 +3908,28 @@ mod safety_tests {
         a.on_tx_finished();
         a.reply_window_closed();
         assert!(a.qso.dx_call.is_empty(), "silence after the last attempt gives up");
+    }
+
+    #[test]
+    fn never_transmits_the_dxcall_placeholder() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        // Dropping a target leaves its message slot selected; T then enables TX.
+        for slot in [TxSlot::Tx1, TxSlot::Tx2, TxSlot::Tx3, TxSlot::Tx4, TxSlot::Tx5] {
+            a.qso.start_reply_to_cq("K6JJ", None, -5, 1000.0, true);
+            a.qso.active_tx = slot;
+            a.drop_current_qso();
+            press(&mut a, KeyCode::Char('T'));
+            assert!(a.qso.tx_enabled, "{slot:?}");
+            a.last_tx_slot_index = None;
+            a.maybe_start_tx(on_air_now(&a));
+            assert!(!a.tx_in_progress, "{slot:?} sent {}", a.qso.current_tx_message());
+            press(&mut a, KeyCode::Char('T'));
+        }
+        // CQ needs no target.
+        a.apply_command("cq");
+        a.maybe_start_tx(on_air_now(&a));
+        assert!(a.tx_in_progress);
     }
 
     #[test]
