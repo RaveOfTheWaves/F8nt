@@ -1642,12 +1642,11 @@ fn render_sort_modal(frame: &mut Frame, area: Rect, current: QueueSort, sel: usi
 
     let items: Vec<ListItem> = QueueSort::ALL
         .iter()
-        .enumerate()
-        .map(|(i, s)| {
+        .map(|s| {
             let mark = if *s == current { "\u{25cf}" } else { " " };
             let color = if *s == current { Color::Cyan } else { Color::White };
             ListItem::new(Line::from(vec![
-                Span::styled(format!("{mark} {i} {:<8}", s.label()), Style::default().fg(color)),
+                Span::styled(format!("{mark} {} {:<8}", s.key(), s.label()), Style::default().fg(color)),
                 Span::styled(s.describe(), Style::default().fg(Color::Gray)),
             ]))
         })
@@ -1659,7 +1658,7 @@ fn render_sort_modal(frame: &mut Frame, area: Rect, current: QueueSort, sel: usi
     state.select(Some(sel));
     frame.render_stateful_widget(list, list_area, &mut state);
     frame.render_widget(
-        Paragraph::new(" j/k move  Enter/0-9 pick  Esc close")
+        Paragraph::new(" j/k move  Enter/key pick  Esc close")
             .style(Style::default().fg(Color::DarkGray)),
         hint_area,
     );

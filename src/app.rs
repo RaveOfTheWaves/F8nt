@@ -654,6 +654,8 @@ impl App {
             return;
         }
         let busy = self.is_busy();
+        // A pick can reorder the queue (Random sort): keep the same entry selected.
+        let selected = self.selected_queue_call();
         let picked = self.queue.try_pick_next(
             self.cur_band(),
             mode_name(self.mode),
@@ -663,6 +665,16 @@ impl App {
         if let Some(QueueAction::ReplyToCq { cq, reason, .. }) = picked {
             self.log(format!("QUEUE: replying to {} ({reason})", cq.call));
             self.start_reply(&cq);
+            if let Some(sel) = selected {
+                let pos = self
+                    .queue
+                    .flat_entries()
+                    .iter()
+                    .position(|(k, e)| *k == sel.0 && e.call == sel.1);
+                if let Some(i) = pos {
+                    self.queue_sel = i;
+                }
+            }
         }
     }
 
@@ -685,6 +697,7 @@ impl App {
             match &parsed {
                 ParsedMessage::Cq { call: c, grid: g, .. } if *c != my => {
                     self.queue.observe(c, d.snr_db, g.as_deref());
+                    self.queue.note_stage(c, 0, now);
                 }
                 ParsedMessage::Directed { from, payload, .. } if *from != my => {
                     let g = match payload {
@@ -692,6 +705,14 @@ impl App {
                         _ => None,
                     };
                     self.queue.observe(from, d.snr_db, g);
+                    let stage = match payload {
+                        DirectedPayload::SeventyThree => 4,
+                        DirectedPayload::Rr73 => 3,
+                        DirectedPayload::Rrr => 2,
+                        DirectedPayload::RReport(_) => 1,
+                        _ => 0,
+                    };
+                    self.queue.note_stage(from, stage, now);
                 }
                 _ => {}
             }
@@ -1446,7 +1467,7 @@ impl App {
                 None
             }
             KeyCode::Enter => Some(QueueSort::ALL[new_sel]),
-            KeyCode::Char(c) => QueueSort::from_digit(c),
+            KeyCode::Char(c) => QueueSort::from_key(c),
             _ => None,
         };
         match picked {
@@ -1460,6 +1481,9 @@ impl App {
 
     fn set_queue_sort(&mut self, sort: QueueSort) {
         self.queue.sort = sort;
+        if sort == QueueSort::Random {
+            self.queue.reshuffle();
+        }
         self.queue_sel = 0;
         self.clear_armed = false;
         let msg = format!("Queue sort: {}", sort.label());
@@ -2081,7 +2105,7 @@ impl App {
                 None => format!("usage: {cmd} CALL"),
             },
             "sort" => match args.first() {
-                None => format!("Queue sort: {} (usage: :sort manual|called-low|called-high|loud|soft|near|far|lever|recent|oldest; key s opens the list)", self.queue.sort.label()),
+                None => format!("Queue sort: {} (usage: :sort manual|called-low|called-high|loud|soft|near|far|lever|recent|oldest|final|random; key s opens the list)", self.queue.sort.label()),
                 Some(n) => match QueueSort::from_name(n) {
                     Some(s) => {
                         self.set_queue_sort(s);

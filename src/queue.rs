@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::band::{canon_band, canon_mode};
 
+/// A wrapping-up QSO stops counting for the Final sort after this long.
+const FINISHING_TTL_S: u64 = 120;
+
 pub const PRIORITY_FRESH_S: u64 = 45;
 pub const SKIP_IGNORE_S: u64 = 45;
 
@@ -94,10 +97,14 @@ pub enum QueueSort {
     HeardNewest,
     /// Longest since heard first.
     HeardOldest,
+    /// Stations whose QSO is wrapping up (73 / RR73 / RRR / R-report) first.
+    Finishing,
+    /// Shuffled order, reshuffled after every pick.
+    Random,
 }
 
 impl QueueSort {
-    pub const ALL: [QueueSort; 10] = [
+    pub const ALL: [QueueSort; 12] = [
         QueueSort::Manual,
         QueueSort::CalledLow,
         QueueSort::CalledHigh,
@@ -108,6 +115,8 @@ impl QueueSort {
         QueueSort::Lever,
         QueueSort::HeardNewest,
         QueueSort::HeardOldest,
+        QueueSort::Finishing,
+        QueueSort::Random,
     ];
 
     pub fn label(self) -> &'static str {
@@ -122,6 +131,8 @@ impl QueueSort {
             QueueSort::Lever => "Lever",
             QueueSort::HeardNewest => "Recent",
             QueueSort::HeardOldest => "Oldest",
+            QueueSort::Finishing => "Final",
+            QueueSort::Random => "Random",
         }
     }
 
@@ -138,12 +149,31 @@ impl QueueSort {
             QueueSort::Lever => "CQ lever weight",
             QueueSort::HeardNewest => "last heard soonest",
             QueueSort::HeardOldest => "last heard longest ago",
+            QueueSort::Finishing => "QSO wrapping up first",
+            QueueSort::Random => "shuffled after each pick",
         }
     }
 
     /// Digit key (`0`..`9`) that selects this sort in the Queue pane.
     pub fn from_digit(c: char) -> Option<Self> {
         c.to_digit(10).and_then(|d| Self::ALL.get(d as usize).copied())
+    }
+
+    /// Key shown for (and accepted by) the sort window: `0`..`9`, then `f` and `r`.
+    pub fn key(self) -> char {
+        match self {
+            QueueSort::Finishing => 'f',
+            QueueSort::Random => 'r',
+            _ => Self::ALL
+                .iter()
+                .position(|s| *s == self)
+                .and_then(|i| char::from_digit(i as u32, 10))
+                .unwrap_or('?'),
+        }
+    }
+
+    pub fn from_key(c: char) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.key() == c)
     }
 
     pub fn from_name(s: &str) -> Option<Self> {
@@ -158,6 +188,8 @@ impl QueueSort {
             "lever" | "levers" | "7" => Some(QueueSort::Lever),
             "recent" | "newest" | "soonest" | "8" => Some(QueueSort::HeardNewest),
             "oldest" | "longest" | "stale" | "9" => Some(QueueSort::HeardOldest),
+            "final" | "finishing" | "f" => Some(QueueSort::Finishing),
+            "random" | "shuffle" | "r" => Some(QueueSort::Random),
             _ => None,
         }
     }
@@ -264,6 +296,10 @@ pub struct CallQueue {
     /// Pick a random eligible queued station instead of the top one.
     pub random_pick: bool,
     rng: u64,
+    /// Order seed for the Random sort.
+    shuffle_seed: u64,
+    /// How close each station's last heard message was to the end of its QSO.
+    finishing: HashMap<String, (u8, Instant)>,
     pub tx_turn_limit: u32,
     pub silence_timeout_s: u64,
     pub cq_ttl_s: u64,
@@ -310,6 +346,8 @@ impl CallQueue {
                 .map(|d| d.as_nanos() as u64)
                 .unwrap_or(0x9E37_79B9_7F4A_7C15)
                 | 1,
+            shuffle_seed: 0,
+            finishing: HashMap::new(),
             tx_turn_limit,
             silence_timeout_s,
             cq_ttl_s,
@@ -563,6 +601,10 @@ impl CallQueue {
                 out.sort_by_key(|(_, e)| std::cmp::Reverse(e.last_heard_unix.unwrap_or(0)));
             }
             QueueSort::HeardOldest => out.sort_by_key(|(_, e)| e.last_heard_unix.unwrap_or(u64::MAX)),
+            QueueSort::Finishing => {
+                out.sort_by_key(|(_, e)| std::cmp::Reverse(self.finishing_stage(&e.call)));
+            }
+            QueueSort::Random => out.sort_by_key(|(_, e)| self.shuffle_key(&e.call)),
             QueueSort::Far => out.sort_by(|(_, a), (_, b)| {
                 let (da, db) = (dist(a), dist(b));
                 match (da, db) {
@@ -811,6 +853,39 @@ impl CallQueue {
             .collect()
     }
 
+    /// Draw a new order for the Random sort.
+    pub fn reshuffle(&mut self) {
+        self.shuffle_seed = self.next_rand();
+    }
+
+    /// Record how far along `call`'s QSO its latest message was (0 = not finishing).
+    pub fn note_stage(&mut self, call: &str, stage: u8, now: Instant) {
+        let c = call.to_ascii_uppercase();
+        if stage == 0 {
+            self.finishing.remove(&c);
+        } else {
+            self.finishing.insert(c, (stage, now));
+        }
+    }
+
+    fn finishing_stage(&self, call: &str) -> u8 {
+        self.finishing
+            .get(call)
+            .filter(|(_, at)| at.elapsed() <= Duration::from_secs(FINISHING_TTL_S))
+            .map_or(0, |(s, _)| *s)
+    }
+
+    fn shuffle_key(&self, call: &str) -> u64 {
+        // FNV-1a of the call mixed with the seed (splitmix64 finalizer).
+        let mut x = call
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+            ^ self.shuffle_seed;
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    }
+
     fn next_rand(&mut self) -> u64 {
         // xorshift64
         let mut x = self.rng;
@@ -944,6 +1019,11 @@ impl CallQueue {
                     entry.attempts += 1;
                 }
             }
+        }
+
+        // Random sort: a fresh order is ready for the next pick.
+        if self.sort == QueueSort::Random {
+            self.reshuffle();
         }
 
         self.active_call = Some(cq.call.clone());
@@ -1398,5 +1478,34 @@ mod tests {
         assert_eq!(calls(&q), ["K2BBB", "K1AAA", "K3CCC"]);
         q.sort = QueueSort::HeardOldest;
         assert_eq!(calls(&q), ["K1AAA", "K2BBB", "K3CCC"]);
+    }
+
+    #[test]
+    fn final_sort_puts_finishing_qsos_first_and_random_reshuffles() {
+        let mut q = CallQueue::new(3, 90, 600, false, false);
+        let calls_in = ["K1AAA", "K2BBB", "K3CCC", "K4DDD", "K5EEE", "K6FFF"];
+        for c in calls_in {
+            q.add(c, "", QueueKey::new("20M", "FT8"));
+        }
+        let calls = |q: &CallQueue| -> Vec<String> {
+            q.flat_entries().into_iter().map(|(_, e)| e.call).collect()
+        };
+        let now = Instant::now();
+        q.sort = QueueSort::Finishing;
+        q.note_stage("K3CCC", 2, now);
+        q.note_stage("K5EEE", 4, now);
+        assert_eq!(calls(&q)[..2], ["K5EEE", "K3CCC"]);
+        q.note_stage("K5EEE", 0, now); // e.g. now calling CQ
+        assert_eq!(calls(&q)[0], "K3CCC");
+
+        q.sort = QueueSort::Random;
+        let mut seen = HashSet::new();
+        for _ in 0..20 {
+            q.reshuffle();
+            let order = calls(&q);
+            assert_eq!(order, calls(&q), "stable between reshuffles");
+            seen.insert(order);
+        }
+        assert!(seen.len() > 1);
     }
 }
