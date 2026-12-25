@@ -232,6 +232,9 @@ pub fn format_snr(snr: i32) -> String {
     }
 }
 
+/// Most times RR73 / 73 is sent to one station that keeps asking.
+const MAX_FINAL_SENDS: u32 = 3;
+
 /// Active QSO state and automatic FT8/FT4 TX sequencer.
 #[derive(Debug, Clone)]
 pub struct QsoSequencer {
@@ -255,6 +258,8 @@ pub struct QsoSequencer {
     pub logged_current_dx: bool,
     /// Completed TX attempts on the current QSO step (resets on step change / reply / new QSO).
     pub step_attempts: u32,
+    /// RR73 / 73 sends to the current DX: a station repeating itself stops being answered.
+    pub final_sends: u32,
     /// Max TX attempts on any single QSO step before halting and moving on (`0` = unlimited).
     pub max_step_attempts: u32,
 }
@@ -281,6 +286,7 @@ impl QsoSequencer {
             qso_started_utc: None,
             logged_current_dx: false,
             step_attempts: 0,
+            final_sends: 0,
             max_step_attempts: 3,
         };
         s.rebuild_messages();
@@ -336,6 +342,7 @@ impl QsoSequencer {
         self.qso_started_utc = Some(Utc::now());
         self.logged_current_dx = false;
         self.step_attempts = 0;
+        self.final_sends = 0;
         self.rebuild_messages();
     }
 
@@ -373,6 +380,7 @@ impl QsoSequencer {
         self.tx_even = !dx_was_even;
         self.tx_enabled = true;
         self.step_attempts = 0;
+        self.final_sends = 0;
 
         let mut completed = None;
         match payload {
@@ -419,6 +427,7 @@ impl QsoSequencer {
         self.qso_started_utc = None;
         self.logged_current_dx = false;
         self.step_attempts = 0;
+        self.final_sends = 0;
         self.rebuild_messages();
     }
 
@@ -434,6 +443,7 @@ impl QsoSequencer {
         self.qso_started_utc = None;
         self.logged_current_dx = false;
         self.step_attempts = 0;
+        self.final_sends = 0;
         self.rebuild_messages();
     }
 
@@ -485,6 +495,8 @@ impl QsoSequencer {
         }
 
         if !is_current_dx {
+            self.final_sends = 0;
+            self.step_attempts = 0;
             self.dx_call = from_up.clone();
             self.dx_grid.clear();
             self.rst_rcvd = None;
@@ -499,8 +511,8 @@ impl QsoSequencer {
         }
         self.tx_even = !dx_was_even;
 
+        let step_before = self.active_tx;
         let mut completed = None;
-        self.step_attempts = 0;
         match payload {
             DirectedPayload::Grid(g) => {
                 self.dx_grid = g.clone();
@@ -534,6 +546,13 @@ impl QsoSequencer {
             }
             DirectedPayload::Other(_) => {}
         }
+        // Attempts restart only when the exchange advances, not when they repeat themselves.
+        if self.active_tx != step_before {
+            self.step_attempts = 0;
+        }
+        if self.final_sends >= MAX_FINAL_SENDS && matches!(self.active_tx, TxSlot::Tx4 | TxSlot::Tx5) {
+            self.tx_enabled = false;
+        }
 
         self.rebuild_messages();
         completed
@@ -545,12 +564,14 @@ impl QsoSequencer {
     pub fn on_tx_slot_completed(&mut self) {
         if self.active_tx == TxSlot::Tx5 && self.stage == QsoStage::Completed {
             // Sent final 73 -> stop TX
+            self.final_sends += 1;
             self.tx_enabled = false;
             self.step_attempts = 0;
             return;
         }
         if self.active_tx == TxSlot::Tx4 && self.stage == QsoStage::Rr73Sent {
             // Sent RR73 -> stop TX after sending RR73 (if they don't ask again)
+            self.final_sends += 1;
             self.tx_enabled = false;
             self.stage = QsoStage::Completed;
             self.step_attempts = 0;
