@@ -82,7 +82,8 @@ pub fn render_heard_screen(frame: &mut Frame, area: Rect, snap: &UiSnapshot, sel
     let body = if wide {
         Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(44), Constraint::Percentage(56)])
+            // Wide enough for every list column where possible; the map takes the rest.
+            .constraints([Constraint::Length(62.min(inner.width * 3 / 5)), Constraint::Min(20)])
             .split(rows[1])
     } else {
         Layout::default()
@@ -151,6 +152,11 @@ fn spot_line(s: &HeardSpot, now: i64, slim: bool) -> Line<'static> {
     let mut spans = vec![
         Span::styled(format!("{:<9}", s.call), Style::default().add_modifier(Modifier::BOLD)),
     ];
+    // US state or DX country.
+    spans.push(Span::styled(
+        format!(" {:<10.10}", s.region.unwrap_or("?")),
+        Style::default().fg(Color::Magenta),
+    ));
     if !slim {
         spans.push(Span::styled(format!(" {:<6}", s.grid), Style::default().fg(Color::Gray)));
     }

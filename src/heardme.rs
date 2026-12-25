@@ -53,6 +53,8 @@ pub struct HeardSpot {
     pub lon: f64,
     pub dist_km: Option<f64>,
     pub bearing_deg: Option<f64>,
+    /// US state or country of the reporter, from its grid.
+    pub region: Option<&'static str>,
 }
 
 /// A decoded MQTT payload before geography is attached.
@@ -192,6 +194,7 @@ impl HeardStore {
             lon,
             dist_km: me.map(|m| distance_km(m, (lat, lon))),
             bearing_deg: me.map(|m| bearing_deg(m, (lat, lon))),
+            region: crate::region::region_for(lat, lon),
         };
         self.total += 1;
         // One row per reporter / band / mode: keep the newest.

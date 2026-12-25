@@ -2205,6 +2205,7 @@ mod tests {
         let mut snap = sample_snapshot(ModalState::HeardMe { sel: 0 });
         let now = 1_700_000_000;
         let mk = |call: &str, grid: &str, band: &str, lat: f64, lon: f64, d: f64| crate::heardme::HeardSpot {
+            region: crate::region::region_for(lat, lon),
             call: call.into(),
             grid: grid.into(),
             snr_db: -9,
