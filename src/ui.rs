@@ -1211,14 +1211,9 @@ fn render_answering_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
 }
 
 /// US state or DX country for a grid, padded to `width`; blank if unknown.
-fn region_cell(grid: Option<&str>, width: usize) -> Span<'static> {
-    let name = grid.and_then(crate::region::region_for_grid).unwrap_or("");
-    Span::styled(format!(" {name:<width$.width$}"), Style::default().fg(Color::Magenta))
-}
-
-/// Narrow panes get a shorter state/country column.
-fn region_width(pane_width: u16) -> usize {
-    if pane_width >= 55 { 10 } else { 6 }
+fn region_cell(grid: Option<&str>) -> Span<'static> {
+    let code = grid.and_then(crate::region::region_for_grid).unwrap_or("");
+    Span::styled(format!(" {code:<3}"), Style::default().fg(Color::Magenta))
 }
 
 fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
@@ -1339,7 +1334,7 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                 ),
                 Span::styled(format!("{:<6}", entry.call), call_style),
                 Span::styled(note_part, Style::default().fg(Color::Gray)),
-                region_cell(entry.grid.as_deref(), region_width(list_area.width)),
+                region_cell(entry.grid.as_deref()),
                 Span::styled(
                     format!(" [{}]", entry.attempts),
                     Style::default().fg(Color::DarkGray),
@@ -1470,9 +1465,13 @@ fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot, sli
                     format!("{:<8}", cq.call),
                     base_style.add_modifier(Modifier::BOLD),
                 ),
-                region_cell(known_grid, region_width(list_area.width)),
+                region_cell(known_grid),
                 Span::styled(
-                    format!(" {:<4}", cq.directive.as_deref().unwrap_or("")),
+                    // Slim view keeps three letters of the directive.
+                    {
+                        let d = cq.directive.as_deref().unwrap_or("");
+                        if slim { format!(" {d:<3.3}") } else { format!(" {d:<4}") }
+                    },
                     Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD),
                 ),
                 // Slim view drops the grid to save width.
@@ -2385,7 +2384,7 @@ mod tests {
             last_seen: Instant::now(),
             worked_today: false,
         };
-        snap.recent_cqs = vec![cq("W5ABC", Some("EM12")), cq("JA1XYZ", Some("PM95")), cq("K9ZZZ", None)];
+        snap.recent_cqs = vec![crate::queue::RecentCq { directive: Some("POTA".into()), ..cq("W5ABC", Some("EM12")) }, cq("JA1XYZ", Some("PM95")), cq("K9ZZZ", None)];
         snap.queue_entries = vec![(
             crate::queue::QueueKey::new("ANY", "ANY"),
             crate::queue::QueueEntry {
@@ -2402,7 +2401,8 @@ mod tests {
             let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
             t.draw(|f| render(f, &snap)).unwrap();
             let screen: String = t.backend().buffer().content.iter().map(|c| c.symbol()).collect();
-            for want in ["W5ABC    TX", "JA1XYZ   Japan", "DL1QQ  German"] {
+            let directive = if w < 80 { "W5ABC    TX  POT " } else { "W5ABC    TX  POTA" };
+            for want in [directive, "JA1XYZ   JPN", "DL1QQ  DEU"] {
                 assert!(screen.contains(want), "{want} missing at width {w}");
             }
         }

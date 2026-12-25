@@ -158,7 +158,7 @@ fn spot_line(s: &HeardSpot, now: i64, slim: bool, units: Units) -> Line<'static>
     ];
     // US state or DX country.
     spans.push(Span::styled(
-        format!(" {:<10.10}", s.region.unwrap_or("?")),
+        format!(" {:<3}", s.region.unwrap_or("?")),
         Style::default().fg(Color::Magenta),
     ));
     if !slim {
