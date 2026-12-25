@@ -1,7 +1,8 @@
 //! US state or country for a position, from embedded Natural Earth outlines
 //! (public domain; regenerate with `scripts/gen_regions.py`).
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 const DATA: &str = include_str!("../data/regions.txt");
 
@@ -76,6 +77,18 @@ pub fn region_for(lat: f64, lon: f64) -> Option<&'static str> {
         .filter(|(_, d)| *d <= NEAR_DEG)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(label, _)| label)
+}
+
+/// [`region_for`] a Maidenhead grid, remembered: the panes ask on every redraw.
+pub fn region_for_grid(grid: &str) -> Option<&'static str> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<&'static str>>>> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(hit) = cache.get(grid) {
+        return *hit;
+    }
+    let found = crate::queue::grid_to_latlon(grid).and_then(|(lat, lon)| region_for(lat, lon));
+    cache.insert(grid.to_string(), found);
+    found
 }
 
 #[cfg(test)]

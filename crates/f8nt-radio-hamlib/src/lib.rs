@@ -940,7 +940,12 @@ mod tests {
                     vox_ptt,
                     vox_lead_ms: 0,
                 };
-                run_radio(&addr, &audio, tx, RadioState::default(), &cmd_rx, &evt_tx);
+                // As the driver starts it: a TX can arrive before the first poll.
+                let state = RadioState {
+                    rf_mode: "PKTUSB".to_string(),
+                    ..Default::default()
+                };
+                run_radio(&addr, &audio, tx, state, &cmd_rx, &evt_tx);
             });
             let mut rig = Self {
                 cmd,

@@ -1201,6 +1201,17 @@ fn render_answering_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     }
 }
 
+/// US state or DX country for a grid, padded to `width`; blank if unknown.
+fn region_cell(grid: Option<&str>, width: usize) -> Span<'static> {
+    let name = grid.and_then(crate::region::region_for_grid).unwrap_or("");
+    Span::styled(format!(" {name:<width$.width$}"), Style::default().fg(Color::Magenta))
+}
+
+/// Narrow panes get a shorter state/country column.
+fn region_width(pane_width: u16) -> usize {
+    if pane_width >= 55 { 10 } else { 6 }
+}
+
 fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     let focused = snap.focused == Pane::Queue;
 
@@ -1317,8 +1328,9 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                     if snap.single_band { String::new() } else { format!("[{}] ", key.label()) },
                     Style::default().fg(Color::Cyan),
                 ),
-                Span::styled(entry.call.clone(), call_style),
+                Span::styled(format!("{:<6}", entry.call), call_style),
                 Span::styled(note_part, Style::default().fg(Color::Gray)),
+                region_cell(entry.grid.as_deref(), region_width(list_area.width)),
                 Span::styled(
                     format!(" [{}]", entry.attempts),
                     Style::default().fg(Color::DarkGray),
@@ -1437,11 +1449,19 @@ fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot, sli
             } else {
                 Style::default().fg(Color::Green)
             };
+            // A message without a grid can still be placed if the queue knows the station's.
+            let known_grid = cq.grid.as_deref().or_else(|| {
+                snap.queue_entries
+                    .iter()
+                    .find(|(_, e)| e.call.eq_ignore_ascii_case(&cq.call))
+                    .and_then(|(_, e)| e.grid.as_deref())
+            });
             let mut spans = vec![
                 Span::styled(
-                    format!("{:<10}", cq.call),
+                    format!("{:<8}", cq.call),
                     base_style.add_modifier(Modifier::BOLD),
                 ),
+                region_cell(known_grid, region_width(list_area.width)),
                 Span::styled(
                     format!(" {:<4}", cq.directive.as_deref().unwrap_or("")),
                     Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD),
@@ -2325,6 +2345,53 @@ mod tests {
         assert!(text.contains("Queue Sort"), "missing title");
         for s in QueueSort::ALL {
             assert!(text.contains(s.describe()), "missing {}", s.label());
+        }
+    }
+
+    #[test]
+    fn queue_and_heard_panes_show_state_or_country() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = dir.path().join("s.json");
+        let adif = dir.path().join("l.adi");
+        let app = crate::app::App::new(<crate::config::Config as clap::Parser>::parse_from([
+            "f8nt", "--radio", "sim", "--call", "N0CALL", "--grid", "FN31",
+            "--state-file", state.to_str().unwrap(), "--adif", adif.to_str().unwrap(),
+        ]));
+        let mut snap = app.snapshot();
+        let cq = |call: &str, grid: Option<&str>| crate::queue::RecentCq {
+            call: call.into(),
+            grid: grid.map(Into::into),
+            directive: None,
+            message: String::new(),
+            snr: -10,
+            dt: 0.0,
+            df: 1500.0,
+            band: "20M".into(),
+            mode: "FT8".into(),
+            is_even: true,
+            last_seen: Instant::now(),
+            worked_today: false,
+        };
+        snap.recent_cqs = vec![cq("W5ABC", Some("EM12")), cq("JA1XYZ", Some("PM95")), cq("K9ZZZ", None)];
+        snap.queue_entries = vec![(
+            crate::queue::QueueKey::new("ANY", "ANY"),
+            crate::queue::QueueEntry {
+                call: "DL1QQ".into(),
+                note: String::new(),
+                attempts: 0,
+                last_snr: None,
+                grid: Some("JO62".into()),
+                last_heard_unix: None,
+            },
+        )];
+        for (w, h, view) in [(160, 40, crate::view::ViewMode::Full), (60, 40, crate::view::ViewMode::Slim)] {
+            snap.view_mode = view;
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            t.draw(|f| render(f, &snap)).unwrap();
+            let screen: String = t.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+            for want in ["W5ABC    TX", "JA1XYZ   Japan", "DL1QQ  German"] {
+                assert!(screen.contains(want), "{want} missing at width {w}");
+            }
         }
     }
 }
