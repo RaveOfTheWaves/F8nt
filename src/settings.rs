@@ -63,8 +63,6 @@ pub struct UserSettings {
     pub view: String,
     #[serde(default = "default_queue_mode")]
     pub queue_mode: String,
-    #[serde(default = "default_queue_pick")]
-    pub queue_pick: String,
     pub max_tx_watts: f32,
     pub max_swr: f32,
     #[serde(default)]
@@ -121,7 +119,6 @@ impl Default for UserSettings {
             heard_me: false,
             view: default_view(),
             queue_mode: default_queue_mode(),
-            queue_pick: default_queue_pick(),
             max_tx_watts: 35.0,
             max_swr: 2.0,
             queue_max_calls: 0,
@@ -224,7 +221,6 @@ impl UserSettings {
             heard_me: cfg.heard_me,
             view: cfg.view.clone(),
             queue_mode: cfg.queue_mode.clone(),
-            queue_pick: cfg.queue_pick.clone(),
             max_tx_watts: cfg.max_tx_watts,
             max_swr: cfg.max_swr,
             queue_max_calls: cfg.queue_max_calls,
@@ -335,9 +331,6 @@ impl UserSettings {
         if !cli.has("max_swr") {
             cfg.max_swr = self.max_swr;
         }
-        if !cli.has("queue_pick") {
-            cfg.queue_pick = self.queue_pick.clone();
-        }
         if !cli.has("queue_mode") {
             cfg.queue_mode = self.queue_mode.clone();
         }
@@ -431,10 +424,6 @@ mod tests {
         assert_eq!(cfg2.grid, "FN42");
         assert_eq!(cfg2.tci_url, "ws://192.168.1.50:50001");
     }
-}
-
-fn default_queue_pick() -> String {
-    "top".into()
 }
 
 fn default_queue_mode() -> String {

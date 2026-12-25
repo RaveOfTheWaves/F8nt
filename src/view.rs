@@ -226,7 +226,6 @@ pub struct UiSnapshot {
     pub session_qsos: u32,
     pub log_total: u32,
     pub queue_sort: QueueSort,
-    pub queue_random: bool,
     pub queue_max_calls: u32,
     pub queue_expire_s: u64,
     pub hide_logged: bool,

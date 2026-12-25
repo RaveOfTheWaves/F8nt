@@ -10,7 +10,6 @@ The call queue lets F8nt reply to the stations you want, hands-off, while you st
 - **Answering machine first**: stations calling *you* while you are busy are answered before any queue pick; see [Answering machine](#answering-machine).
 - **Pounce / Hunt modes** (`P`, `:queue-mode pounce|hunt`, `--queue-mode`; saved by `:save`): in **pounce** (default) the armed queue replies only when a fresh CQ (heard in the last 45 s) from a queued station or lever match arrives. In **hunt** the queue also keeps calling queued stations whose CQ is still listed in Recent CQs, without waiting for a new CQ, working down the queue in order. In hunt mode the Recent CQs pane becomes **Heard**: it lists every station decoded *transmitting* (CQs and directed messages), not only CQs, so any queued station you hear can be called. Switching mode in either direction **clears the roster** so it rebuilds fresh. Hunt can only call stations heard on the current band and mode within the retention (`[`/`]`); stations never heard are skipped. The top bar shows a `[HUNT]` pill when hunting. Watchdogs, skip cooldown and the call-count/unheard removal rules apply in both modes.
 - **Top-down priority**: the queue is called **in the order the pane shows it, top first**. The sort (press `s`) is the priority: `5:Near` calls the nearest station first, `1:Called↑` the least-called first, `3:Loud` the strongest first, and `0:Manual` your own order (`[` / `]` move entries). Entries across all queues that match the current band and mode are ranked as one list. There are no exceptions: levers are just the `7:Lever` sort.
-- **Random pick** (`o` in the Queue pane, `:queue-pick top|random`, `--queue-pick`; saved by `:save`): instead of the top entry, call a **random** eligible queued station each time. Levers still go first. The pane title shows `RANDOM` while it is on.
 - **Auto-pick** scores fresh CQs on the current band and mode that match a queued call or lever. Stations already worked today on that band are skipped unless `--call-b4` is set.
 
 ## Priority and sorting at a glance
@@ -48,11 +47,8 @@ flowchart TD
         C7 -- yes --> C6
     end
 
-    CAND --> RND{"Random pick on?<br/>key o"}
-    RND -- yes --> RPICK(["Call a random eligible queued station"])
-    RND -- no --> TPICK(["Call the eligible station<br/>highest in the queue, rank 1 first"])
+    CAND --> TPICK(["Call the eligible station<br/>highest in the queue, rank 1 first"])
 
-    RPICK --> GO
     TPICK --> GO
     GO(["Send Tx1 and count the attempt"])
 ```
@@ -62,7 +58,6 @@ Reading it:
 - **Sort is priority.** Changing the sort reorders both the pane and the calling order. Stations with no known SNR or grid sort last.
 - **Top-down means top among stations that are on the air.** If rank 1 is not being heard, rank 2 is called, and so on. Pounce only counts CQs heard in the last 45 seconds; Hunt also counts queued stations still on the roster.
 - **Levers are a sort.** `7:Lever` orders the queue by lever weight (`:lever DX 50`), so a lever is no different from `5:Near` or `3:Loud`. They never jump the line in any other sort.
-- **Random pick** (`o`, not the same as the Random sort) replaces only the last step: instead of the top eligible station, any eligible station is chosen.
 - **After a call**, the watchdogs, skip cooldown and the "remove after N calls" and "unheard" rules (see below) rotate to the next station.
 
 ## What the pane shows

@@ -209,9 +209,6 @@ pub struct Config {
     #[arg(long)]
     pub heard_me: bool,
 
-    /// Queue pick order: top (call the top entry first, in the order the pane shows) or random
-    #[arg(long, default_value = "top")]
-    pub queue_pick: String,
 
     /// Layout: auto (slim below 80 columns), slim (force phone layout) or full
     #[arg(long, default_value = "auto")]

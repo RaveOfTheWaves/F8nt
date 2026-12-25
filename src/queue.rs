@@ -293,8 +293,6 @@ pub struct CallQueue {
     /// Hunt mode: keep calling queued stations we have heard CQ (even if not fresh)
     /// instead of waiting for a new CQ trigger (pounce mode).
     pub hunt: bool,
-    /// Pick a random eligible queued station instead of the top one.
-    pub random_pick: bool,
     rng: u64,
     /// Order seed for the Random sort.
     shuffle_seed: u64,
@@ -340,7 +338,6 @@ impl CallQueue {
             call_b4,
             armed,
             hunt: false,
-            random_pick: false,
             rng: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos() as u64)
@@ -1002,16 +999,8 @@ impl CallQueue {
                 cands.push((score, cq.clone(), reason, key));
             }
         }
-        // The top-ranked eligible station wins, unless random picking is on, which chooses
-        // any eligible station.
-        let chosen = if self.random_pick && !cands.is_empty() {
-            let i = (self.next_rand() % cands.len() as u64) as usize;
-            let (s, c, r, k) = cands.swap_remove(i);
-            Some((s, c, format!("random: {r}"), k))
-        } else {
-            cands.into_iter().max_by_key(|c| c.0)
-        };
-        let (_, cq, reason, key) = chosen?;
+        // The top-ranked eligible station wins.
+        let (_, cq, reason, key) = cands.into_iter().max_by_key(|c| c.0)?;
         // Increment attempt count if from queue
         if let Some(ref k) = key {
             if let Some(list) = self.queues.get_mut(k) {
@@ -1308,30 +1297,6 @@ mod tests {
         assert_eq!(pick(&mut q), "NEAR1");
         q.sort = QueueSort::Far;
         assert_eq!(pick(&mut q), "FAR1");
-    }
-
-    #[test]
-    fn random_pick_varies_between_eligible_stations() {
-        let mut q = CallQueue::new(3, 90, 600, true, true);
-        for c in ["AA1AA", "BB2BB", "CC3CC", "DD4DD"] {
-            q.add(c, "", QueueKey::any());
-        }
-        let now = Instant::now();
-        for (c, g) in [("AA1AA", "FN42"), ("BB2BB", "FN43"), ("CC3CC", "FN44"), ("DD4DD", "FN45")] {
-            heard_cq(&mut q, c, g, now);
-        }
-        q.random_pick = true;
-        let mut seen = std::collections::HashSet::new();
-        for _ in 0..60 {
-            q.clear_active();
-            if let Some(QueueAction::ReplyToCq { cq, reason, .. }) =
-                q.try_pick_next("20M", "FT8", false, Instant::now())
-            {
-                assert!(reason.starts_with("random:"));
-                seen.insert(cq.call);
-            }
-        }
-        assert!(seen.len() > 1, "random pick should not always choose the same station: {seen:?}");
     }
 
     #[test]
