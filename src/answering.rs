@@ -25,6 +25,8 @@ pub struct AmEntry {
     pub first_heard: Instant,
     pub last_heard: Instant,
     pub count: u32,
+    /// Answered without success; waiting for them to call again.
+    pub tried: bool,
 }
 
 impl AmEntry {
@@ -87,6 +89,7 @@ impl AnsweringMachine {
         if let Some(e) = self.entries.iter_mut().find(|e| e.call == call) {
             e.last_heard = now;
             e.count += 1;
+            e.tried = false;
             e.payload = payload.clone();
             e.snr = snr;
             e.freq_hz = freq_hz;
@@ -117,6 +120,7 @@ impl AnsweringMachine {
             first_heard: now,
             last_heard: now,
             count: 1,
+            tried: false,
         });
         true
     }
@@ -141,9 +145,20 @@ impl AnsweringMachine {
             .entries
             .iter()
             .enumerate()
+            .filter(|(_, e)| !e.tried)
             .max_by_key(|(_, e)| (e.last_heard, e.count))
             .map(|(i, _)| i)?;
         Some(self.entries.remove(i))
+    }
+
+    /// Put back a caller we answered but did not complete. They stay listed (until
+    /// [`AM_TTL`] after they were last heard) and are retried once they call again.
+    pub fn give_back(&mut self, mut entry: AmEntry) {
+        if self.entries.len() >= AM_MAX || self.entries.iter().any(|e| e.call == entry.call) {
+            return;
+        }
+        entry.tried = true;
+        self.entries.push(entry);
     }
 
     pub fn take(&mut self, call: &str) -> Option<AmEntry> {

@@ -116,6 +116,8 @@ pub struct App {
     safety_backoffs: u8,
     /// Queue pane shows only the current band/mode, without the band/mode tags.
     single_band: bool,
+    /// The answering-machine caller being worked, so it can go back on the list if it fails.
+    am_active: Option<crate::answering::AmEntry>,
     /// When the current transmission began (for the key-down grace period).
     tx_active_since: Option<Instant>,
     /// Last logged QSO + when, for the banner/flash.
@@ -221,6 +223,7 @@ impl App {
             safety_alert_dismissed: false,
             safety_backoffs: 0,
             single_band: cfg.single_band,
+            am_active: None,
             tx_active_since: None,
             logged: None,
             started: Instant::now(),
@@ -477,6 +480,7 @@ impl App {
         }
         let sent_rr73 = self.qso.active_tx == crate::qso::TxSlot::Tx4
             && self.qso.stage == QsoStage::Rr73Sent;
+        let dx_before = self.qso.dx_call.clone();
         let slot_result = self.qso.on_tx_slot_completed();
         if sent_rr73 && slot_result.is_none() && !self.qso.logged_current_dx {
             // Reports exchanged both ways and our RR73 is out: the QSO is complete.
@@ -497,11 +501,15 @@ impl App {
             if self.queue.active_call.is_some() {
                 self.queue.skip_active();
             }
+            self.return_to_am(&dx_before);
             self.resume_operating_state();
             return;
         }
         if self.qso.stage == QsoStage::Completed && !self.qso.tx_enabled {
             self.queue.clear_active();
+        }
+        if self.preempt_for_am() {
+            return;
         }
         if let Some(QueueAction::HaltAndRotate { reason }) = self.queue.on_tx_turn_completed() {
             self.on_halt_and_rotate(reason);
@@ -612,6 +620,7 @@ impl App {
             .on_directed_to_me(&e.call, &e.payload, e.snr, e.freq_hz, e.is_even, dial, mode);
         if self.qso.dx_call.eq_ignore_ascii_case(&e.call) {
             self.queue.on_directed_to_me(&e.call, Instant::now());
+            self.am_active = Some(e.clone());
         }
         let msg = format!(
             "AM: answering {} ({}, called {}x) -> {}",
@@ -625,6 +634,44 @@ impl App {
         if let Some(rec) = rec {
             self.record_logged_qso(rec);
         }
+    }
+
+    /// The QSO with `call` ran out of TX turns: if it came from the answering machine,
+    /// list it again for the rest of its time.
+    fn return_to_am(&mut self, call: &str) {
+        let Some(e) = self.am_active.take() else { return };
+        if !e.call.eq_ignore_ascii_case(call)
+            || self.am.disabled
+            || e.last_heard.elapsed() >= crate::answering::AM_TTL
+        {
+            return;
+        }
+        self.log(format!("AM: {} back on the answering machine — will retry when they call again", e.call));
+        self.am.give_back(e);
+    }
+
+    /// A caller waiting on the answering machine beats a queue call nobody has answered yet:
+    /// after that call turn, drop it and answer the caller. A QSO in progress is left alone.
+    fn preempt_for_am(&mut self) -> bool {
+        let dx = self.qso.dx_call.clone();
+        let unanswered = self.qso.stage == QsoStage::Calling
+            && self.queue.active_call.as_deref() == Some(dx.as_str())
+            && !self.queue.active_heard_reply
+            && !self.queue.active_is_callback;
+        let band = self.cur_band();
+        let waiting = self
+            .am
+            .entries
+            .iter()
+            .any(|e| !e.tried && !self.queue.was_worked_today(&e.call, band));
+        if !unanswered || !waiting || self.am.disabled || self.tx_lockout.is_some() || !self.qso.auto_seq {
+            return false;
+        }
+        self.log(format!("AM: caller waiting — leaving {dx} to answer it"));
+        self.queue.clear_active();
+        self.qso.halt_tx();
+        self.qso.clear_dx();
+        self.try_answering_machine()
     }
 
     /// Answer the best waiting caller if we are free. Takes priority over the call queue.
@@ -876,6 +923,20 @@ impl App {
         );
         if self.qso.dx_call == from {
             self.queue.on_directed_to_me(from, now);
+            // Keep the answering-machine record current, including a listed caller we
+            // are now working because they called while we were free.
+            if let Some(e) = self.am.take(from) {
+                self.am_active = Some(e);
+            }
+            if let Some(e) = self.am_active.as_mut().filter(|e| e.call.eq_ignore_ascii_case(from)) {
+                if crate::answering::AnsweringMachine::is_call(payload) {
+                    e.payload = payload.clone();
+                    e.snr = snr;
+                    e.freq_hz = freq;
+                    e.is_even = batch.is_even;
+                    e.last_heard = now;
+                }
+            }
         } else if matches!(
             payload,
             DirectedPayload::Rrr | DirectedPayload::Rr73 | DirectedPayload::RReport(_)
@@ -2599,6 +2660,7 @@ impl App {
                         count: e.count,
                         age_s: now.saturating_duration_since(e.last_heard).as_secs(),
                         kind: e.kind(),
+                        tried: e.tried,
                     })
                     .collect()
             },
@@ -2749,6 +2811,50 @@ mod safety_tests {
         a.record_logged_qso(rec);
         let log = std::fs::read_to_string(&a.cfg.adif).unwrap();
         assert!(log.contains("| F8NT | PWR 42%"), "{log}");
+    }
+
+    #[test]
+    fn am_caller_survives_the_tx_turn_limit_until_they_call_again() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        a.qso.max_step_attempts = 2;
+        let report = DirectedPayload::Report(1);
+        a.am.observe("N0REX", &report, -20, 1000.0, true, Instant::now());
+        assert!(a.try_answering_machine());
+        assert!(a.am.is_empty());
+        for _ in 0..2 {
+            a.tx_in_progress = true;
+            a.on_tx_finished();
+        }
+        assert_eq!(a.am.len(), 1, "back on the list");
+        assert!(a.am.entries[0].tried);
+        assert!(!a.try_answering_machine(), "not retried until heard again");
+        a.am.observe("N0REX", &report, -18, 1000.0, true, Instant::now());
+        assert!(a.try_answering_machine());
+    }
+
+    #[test]
+    fn waiting_caller_preempts_an_unanswered_queue_call_but_not_a_qso() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        let report = DirectedPayload::Report(1);
+        let turn = |a: &mut App| {
+            a.tx_in_progress = true;
+            a.on_tx_finished();
+        };
+        // A QSO in progress (they have answered) is not interrupted.
+        a.qso.start_reply_to_cq("K1ABC", None, -5, 1000.0, true);
+        a.queue.active_call = Some("K1ABC".into());
+        a.queue.active_heard_reply = true;
+        a.am.observe("N0REX", &report, -20, 1000.0, true, Instant::now());
+        turn(&mut a);
+        assert_eq!(a.qso.dx_call, "K1ABC");
+        assert_eq!(a.am.len(), 1);
+        // An unanswered call is dropped after that turn.
+        a.queue.active_heard_reply = false;
+        turn(&mut a);
+        assert_eq!(a.qso.dx_call, "N0REX");
+        assert!(a.am.is_empty() && a.qso.tx_enabled);
     }
 
     #[test]

@@ -98,6 +98,8 @@ pub struct AmRow {
     pub snr: i32,
     pub count: u32,
     pub age_s: u64,
+    /// Already answered without success; waiting for another call.
+    pub tried: bool,
     pub kind: &'static str,
 }
 
