@@ -74,7 +74,7 @@ In single view the pane title counts what is hidden (`3 on other bands`), and `X
 
 ## Changing bands
 
-When the band changes, from `:band`, `:freq` or the radio's own dial, F8nt starts the panes fresh: Band Activity, the waterfall, Recent CQs / Heard, the answering machine and any QSO in progress are cleared, and TX is turned off (`T` enables it again). Your saved queues and the logbook are kept.
+When the band changes, from `:band`, `:freq` or the radio's own dial, F8nt starts the panes fresh: Band Activity, the waterfall, Recent CQs / Heard, the answering machine and any QSO in progress are cleared, and TX is turned off (`T` enables it again). The queue is cleared too: only entries you added for the new band (`:add CALL --band 40m`) are kept, and `ANY` entries are removed. Removed calls are written to the event log file. As a safeguard, the queue is not cleared by a frequency change in the first 10 seconds after the radio connects, so starting F8nt with the radio on another band keeps your list. The logbook is never touched.
 
 ## Sorting
 

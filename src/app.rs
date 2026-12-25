@@ -74,6 +74,8 @@ const FINAL_WAIT: std::time::Duration = std::time::Duration::from_secs(35);
 const SAFETY_BACKOFF_STEP: u8 = 5;
 /// ...up to this many times (3 x 5% = 15%) before the full lockout and pop-up.
 const SAFETY_BACKOFF_TRIES: u8 = 3;
+/// Band changes this soon after the radio connects don't clear the saved queue.
+const BAND_SETTLE: std::time::Duration = std::time::Duration::from_secs(10);
 const TX_SAFETY_GRACE: std::time::Duration = std::time::Duration::from_millis(400);
 
 pub struct App {
@@ -118,6 +120,8 @@ pub struct App {
     single_band: bool,
     /// Last known band (never "ANY" once set), to notice band changes.
     last_band: &'static str,
+    /// When the radio (re)connected; band changes right after that are just it syncing up.
+    connected_since: Option<Instant>,
     /// The answering-machine caller being worked, so it can go back on the list if it fails.
     am_active: Option<crate::answering::AmEntry>,
     /// When the current transmission began (for the key-down grace period).
@@ -230,6 +234,7 @@ impl App {
             safety_backoffs: 0,
             single_band: cfg.single_band,
             last_band: "ANY",
+            connected_since: None,
             am_active: None,
             tx_active_since: None,
             logged: None,
@@ -1209,8 +1214,13 @@ impl App {
 
     /// First press arms, second consecutive press clears Band Activity.
     /// Start the panes fresh when the band changes, however it changed (command or radio).
-    /// Saved queues and the logbook are kept.
+    /// The queue keeps only entries added for the new band; the logbook is untouched.
     fn check_band_change(&mut self) {
+        if !self.radio_state.connected {
+            self.connected_since = None;
+        } else if self.connected_since.is_none() {
+            self.connected_since = Some(Instant::now());
+        }
         let band = self.cur_band();
         if band == "ANY" || band == self.last_band {
             return;
@@ -1223,8 +1233,18 @@ impl App {
         self.halt_tx_now();
         self.return_to_cq = false;
         self.qso.clear_dx();
-        self.queue.clear_active();
         self.queue.clear_heard();
+        // Startup and reconnects move the dial on their own; only a settled radio clears the queue.
+        if self.connected_since.is_some_and(|t| t.elapsed() >= BAND_SETTLE) {
+            let gone = self.queue.keep_only_band(band);
+            if !gone.is_empty() {
+                self.log_file(&format!("band change: removed from queue: {}", gone.join(", ")));
+                self.log(format!("queue cleared ({} removed)", gone.len()));
+                self.state_dirty = true;
+            }
+        } else {
+            self.queue.clear_active();
+        }
         self.am.clear();
         self.am_active = None;
         self.pending_73.clear();
@@ -2914,6 +2934,9 @@ mod safety_tests {
         a.radio_state.dial_freq_hz = 14_074_000;
         a.check_band_change();
         a.apply_command("add K1ABC");
+        a.apply_command("add K2DEF --band 40m --mode ft8");
+        a.radio_state.connected = true;
+        a.connected_since = Some(Instant::now() - Duration::from_secs(60));
         a.am.observe("N0REX", &DirectedPayload::Report(1), -5, 1000.0, true, Instant::now());
         a.queue.on_decode_cq("W1AW", None, None, "CQ W1AW".into(), -5, 0.0, 900.0, "20M", "FT8", true, Instant::now());
         a.qso.start_reply_to_cq("W1AW", None, -5, 900.0, true);
@@ -2924,6 +2947,21 @@ mod safety_tests {
         assert!(a.am.is_empty() && a.decodes.is_empty() && a.qso.dx_call.is_empty());
         assert!(!a.qso.tx_enabled);
         assert!(a.queue.sorted_recent_cqs(Instant::now()).is_empty());
+        // Only the entry added for the new band survives.
+        let calls: Vec<_> = a.queue.flat_entries().into_iter().map(|(_, e)| e.call).collect();
+        assert_eq!(calls, ["K2DEF"]);
+    }
+
+    #[test]
+    fn band_sync_right_after_connect_keeps_the_queue() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &["--band", "20m"]);
+        a.radio_state.connected = true;
+        a.radio_state.dial_freq_hz = 14_074_000;
+        a.check_band_change();
+        a.apply_command("add K1ABC");
+        a.radio_state.dial_freq_hz = 7_074_000;
+        a.check_band_change();
         assert_eq!(a.queue.flat_entries().len(), 1);
     }
 

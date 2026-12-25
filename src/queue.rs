@@ -558,6 +558,21 @@ impl CallQueue {
         }
     }
 
+    /// Drop every entry not added specifically for `band` (ANY included). Returns the calls.
+    pub fn keep_only_band(&mut self, band: &str) -> Vec<String> {
+        let b = canon_band(band);
+        let mut gone = Vec::new();
+        self.queues.retain(|k, list| {
+            let keep = k.band == b;
+            if !keep {
+                gone.extend(list.iter().map(|e| format!("{} ({})", e.call, k.label())));
+            }
+            keep
+        });
+        self.clear_active();
+        gone
+    }
+
     pub fn set_lever(&mut self, directive: &str, weight: i32) -> String {
         let d = directive.trim().to_ascii_uppercase();
         if d.is_empty() {
