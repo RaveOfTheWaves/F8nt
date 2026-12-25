@@ -284,9 +284,66 @@ pub fn parse_tci_text(text: &str) -> Vec<TciTextCmd> {
     cmds
 }
 
+/// Slack on top of the audio duration before the driver unkeys on its own.
+/// Also covers the 150 ms fallback start.
+const TX_DEADLINE_MARGIN: Duration = Duration::from_millis(1500);
+
+/// A `trx:false` this soon after keying may be the echo of an earlier unkey.
+const TRX_ECHO_GRACE: Duration = Duration::from_secs(1);
+
+/// How long to wait for `TxChrono` before the driver paces the audio itself.
+const FALLBACK_DELAY: Duration = Duration::from_millis(150);
+
+/// The transmission in progress.
+struct Tx {
+    queue: VecDeque<f32>,
+    started_at: Instant,
+    deadline: Instant,
+    /// Audio already sent by fallback pacing.
+    fallback_sent: Duration,
+    count: u32,
+    saw_chrono: bool,
+    /// The server's latest `trx` report for us was `false`.
+    server_unkeyed: bool,
+}
+
+/// End the transmission, if any: unkey first, then report it (exactly once).
+/// Returns `false` if the unkey could not be sent.
+fn finish_tx(
+    ws: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+    trx: u32,
+    tx: &mut Option<Tx>,
+    state: &mut RadioState,
+    evt_tx: &Sender<RadioEvent>,
+) -> bool {
+    if tx.take().is_none() {
+        return true;
+    }
+    let sent = ws
+        .send(Message::Text(format!("trx:{trx},false,tci;")))
+        .is_ok();
+    state.ptt = false;
+    let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
+    let _ = evt_tx.send(RadioEvent::TxFinished);
+    sent
+}
+
+/// Report state. Never blocks while transmitting: a stalled consumer must not
+/// hold up the TX deadline.
+fn publish(evt_tx: &Sender<RadioEvent>, state: &RadioState, transmitting: bool) {
+    let evt = RadioEvent::StateChanged(state.clone());
+    if transmitting {
+        let _ = evt_tx.try_send(evt);
+    } else {
+        let _ = evt_tx.send(evt);
+    }
+}
+
 fn configure_socket_timeout(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>) {
     if let MaybeTlsStream::Plain(ref tcp) = ws.get_ref() {
         let _ = tcp.set_read_timeout(Some(Duration::from_millis(20)));
+        // A server that stops reading must not block us while keyed.
+        let _ = tcp.set_write_timeout(Some(Duration::from_secs(2)));
         let _ = tcp.set_nodelay(true);
     }
 }
@@ -381,6 +438,8 @@ fn run_tci_loop(
     let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
 
     let mut backoff_ms = 500u64;
+    // Set when the radio may not have received our unkey.
+    let mut unkey_pending = false;
 
     loop {
         // Check for shutdown before attempting connect
@@ -407,6 +466,7 @@ fn run_tci_loop(
                     &mut state,
                     &cmd_rx,
                     &evt_tx,
+                    &mut unkey_pending,
                 );
                 let _ = ws.close(None);
                 if shutdown {
@@ -448,19 +508,25 @@ fn run_connected_session(
     state: &mut RadioState,
     cmd_rx: &Receiver<RadioCommand>,
     evt_tx: &Sender<RadioEvent>,
+    unkey_pending: &mut bool,
 ) -> bool {
+    if *unkey_pending {
+        if ws
+            .send(Message::Text(format!("trx:{trx},false,tci;")))
+            .is_err()
+        {
+            return false;
+        }
+        *unkey_pending = false;
+    }
+
     let mut negotiated_rate = desired_sample_rate;
     let mut negotiated_format = SampleFormat::Float32;
     let mut negotiated_channels: u32 = 2; // safe default; updated from server
     let mut negotiated_samples: usize = 1024;
     let mut audio_started;
 
-    let mut tx_queue: VecDeque<f32> = VecDeque::new();
-    let mut tx_active = false;
-    let mut tx_count: u32 = 0;
-    let mut saw_tx_chrono = false;
-    let mut tx_started_at: Option<Instant> = None;
-    let mut last_fallback_tx = Instant::now();
+    let mut tx: Option<Tx> = None;
 
     let send_text = |ws: &mut WebSocket<MaybeTlsStream<TcpStream>>, s: String| -> bool {
         ws.send(Message::Text(s)).is_ok()
@@ -493,117 +559,134 @@ fn run_connected_session(
     }
     audio_started = true;
 
-    loop {
+    let shutdown = 'session: loop {
         // 1. Drain outbound RadioCommands
         loop {
             match cmd_rx.try_recv() {
                 Ok(RadioCommand::Shutdown) | Err(TryRecvError::Disconnected) => {
                     let _ = send_text(ws, format!("trx:{trx},false,tci;"));
                     let _ = send_text(ws, format!("audio_stop:{trx};"));
-                    return true;
+                    break 'session true;
                 }
                 Ok(RadioCommand::SetFreq(hz)) => {
                     if !send_text(ws, format!("vfo:{trx},0,{hz};")) {
-                        return false;
+                        break 'session false;
                     }
                     state.dial_freq_hz = hz;
-                    let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
+                    publish(evt_tx, state, tx.is_some());
                 }
                 Ok(RadioCommand::SetMode(m)) => {
                     let mode_up = m.to_ascii_uppercase();
                     if !send_text(ws, format!("modulation:{trx},{mode_up};")) {
-                        return false;
+                        break 'session false;
                     }
                     state.rf_mode = mode_up;
-                    let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
+                    publish(evt_tx, state, tx.is_some());
+                }
+                Ok(RadioCommand::SetPtt(false)) if tx.is_some() => {
+                    if !finish_tx(ws, trx, &mut tx, state, evt_tx) {
+                        break 'session false;
+                    }
                 }
                 Ok(RadioCommand::SetPtt(on)) => {
                     let b = if on { "true" } else { "false" };
                     if !send_text(ws, format!("trx:{trx},{b},tci;")) {
-                        return false;
+                        break 'session false;
                     }
                     state.ptt = on;
-                    let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
+                    publish(evt_tx, state, tx.is_some());
                 }
                 Ok(RadioCommand::SetDrive(pct)) => {
                     let p = pct.min(100);
                     if !send_text(ws, format!("drive:{trx},{p};")) {
-                        return false;
+                        break 'session false;
                     }
                     state.tx_drive_pct = Some(p);
-                    let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
+                    publish(evt_tx, state, tx.is_some());
                 }
                 Ok(RadioCommand::TransmitAudio {
                     samples,
                     sample_rate,
                 }) => {
-                    let resampled = resample_linear(&samples, sample_rate, negotiated_rate);
-                    tx_queue.clear();
-                    tx_queue.extend(resampled);
-                    tx_active = true;
-                    tx_count = 0;
-                    saw_tx_chrono = false;
-                    tx_started_at = Some(Instant::now());
-                    last_fallback_tx = Instant::now();
-                    if !send_text(ws, format!("trx:{trx},true,tci;")) {
-                        return false;
-                    }
+                    let duration = Duration::from_secs_f64(
+                        samples.len() as f64 / sample_rate.max(1) as f64,
+                    );
+                    let queue = resample_linear(&samples, sample_rate, negotiated_rate).into();
+                    // Report before keying: a full event channel must not block us keyed.
                     state.ptt = true;
                     let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
                     let _ = evt_tx.send(RadioEvent::TxStarted);
+                    let now = Instant::now();
+                    tx = Some(Tx {
+                        queue,
+                        started_at: now,
+                        deadline: now + duration + TX_DEADLINE_MARGIN,
+                        fallback_sent: Duration::ZERO,
+                        count: 0,
+                        saw_chrono: false,
+                        server_unkeyed: false,
+                    });
+                    if !send_text(ws, format!("trx:{trx},true,tci;")) {
+                        break 'session false;
+                    }
                 }
                 Ok(RadioCommand::AbortTx) => {
-                    tx_queue.clear();
-                    if tx_active || state.ptt {
-                        tx_active = false;
-                        tx_started_at = None;
+                    if tx.is_some() {
+                        if !finish_tx(ws, trx, &mut tx, state, evt_tx) {
+                            break 'session false;
+                        }
+                    } else if state.ptt {
                         let _ = send_text(ws, format!("trx:{trx},false,tci;"));
                         state.ptt = false;
-                        let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
-                        let _ = evt_tx.send(RadioEvent::TxFinished);
+                        publish(evt_tx, state, false);
                     }
                 }
                 Err(TryRecvError::Empty) => break,
             }
         }
 
-        // 2. Fallback TX pacing if server hasn't sent TX_CHRONO within 150 ms
-        if tx_active && !saw_tx_chrono {
-            if let Some(started) = tx_started_at {
-                let frame_dur = Duration::from_secs_f64(
-                    negotiated_samples as f64 / negotiated_rate.max(8000) as f64,
-                );
-                if started.elapsed() >= Duration::from_millis(150)
-                    && last_fallback_tx.elapsed() >= frame_dur
-                {
-                    last_fallback_tx = Instant::now();
-                    let n = negotiated_samples.min(tx_queue.len());
-                    if n > 0 {
-                        let mut chunk: Vec<f32> = tx_queue.drain(..n).collect();
-                        if chunk.len() < negotiated_samples {
-                            chunk.resize(negotiated_samples, 0.0);
-                        }
-                        let pkt = encode_tx_frame(
-                            trx,
-                            negotiated_rate,
-                            negotiated_format,
-                            negotiated_channels,
-                            tx_count,
-                            &chunk,
-                        );
-                        tx_count = tx_count.wrapping_add(1);
-                        if ws.send(Message::Binary(pkt)).is_err() {
-                            return false;
-                        }
-                    } else {
-                        tx_active = false;
-                        tx_started_at = None;
-                        let _ = send_text(ws, format!("trx:{trx},false,tci;"));
-                        state.ptt = false;
-                        let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
-                        let _ = evt_tx.send(RadioEvent::TxFinished);
-                    }
+        // 2. Unkey on our own: hard deadline, or the server ended the transmission.
+        if let Some(t) = &tx {
+            let expired = Instant::now() >= t.deadline;
+            if expired || (t.server_unkeyed && t.started_at.elapsed() >= TRX_ECHO_GRACE) {
+                // After a timeout the link is suspect; unkey again if we reconnect.
+                *unkey_pending |= expired;
+                if !finish_tx(ws, trx, &mut tx, state, evt_tx) {
+                    *unkey_pending = true;
+                    break 'session false;
                 }
+            }
+        }
+
+        // Fallback TX pacing if the server hasn't sent TX_CHRONO within FALLBACK_DELAY.
+        // Frames are scheduled from the TX start, so a slow loop iteration can't
+        // accumulate delay; every frame now due is sent, and none before its time.
+        while let Some(t) = tx.as_mut().filter(|t| !t.saw_chrono) {
+            if t.started_at.elapsed() < FALLBACK_DELAY + t.fallback_sent {
+                break;
+            }
+            let n = negotiated_samples.min(t.queue.len());
+            if n == 0 {
+                if !finish_tx(ws, trx, &mut tx, state, evt_tx) {
+                    break 'session false;
+                }
+                break;
+            }
+            let mut chunk: Vec<f32> = t.queue.drain(..n).collect();
+            chunk.resize(negotiated_samples, 0.0);
+            let pkt = encode_tx_frame(
+                trx,
+                negotiated_rate,
+                negotiated_format,
+                negotiated_channels,
+                t.count,
+                &chunk,
+            );
+            t.count = t.count.wrapping_add(1);
+            t.fallback_sent +=
+                Duration::from_secs_f64(negotiated_samples as f64 / negotiated_rate as f64);
+            if ws.send(Message::Binary(pkt)).is_err() {
+                break 'session false;
             }
         }
 
@@ -629,7 +712,7 @@ fn run_connected_session(
                         "ready" => {
                             if !audio_started {
                                 if !negotiate_audio(ws, desired_sample_rate, trx) {
-                                    return false;
+                                    break 'session false;
                                 }
                                 audio_started = true;
                             }
@@ -666,9 +749,17 @@ fn run_connected_session(
                                 let t = cmd.args[0].parse::<u32>().unwrap_or(u32::MAX);
                                 if t == trx {
                                     let on = cmd.args[1].eq_ignore_ascii_case("true");
-                                    if state.ptt != on {
-                                        state.ptt = on;
-                                        changed = true;
+                                    if let Some(t) = tx.as_mut() {
+                                        // Acted on above, once it can't be a stale echo.
+                                        t.server_unkeyed = !on;
+                                    } else {
+                                        if !on {
+                                            *unkey_pending = false;
+                                        }
+                                        if state.ptt != on {
+                                            state.ptt = on;
+                                            changed = true;
+                                        }
                                     }
                                 }
                             }
@@ -798,7 +889,7 @@ fn run_connected_session(
                     }
                 }
                 if changed {
-                    let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
+                    publish(evt_tx, state, tx.is_some());
                 }
             }
             Ok(Message::Binary(bin)) => {
@@ -820,8 +911,8 @@ fn run_connected_session(
                                 }
                             }
                             Some(StreamType::TxChrono) => {
-                                saw_tx_chrono = true;
-                                if tx_active {
+                                if let Some(t) = tx.as_mut() {
+                                    t.saw_chrono = true;
                                     let ch = hdr.effective_channels();
                                     let req_frames = if hdr.length > 0 {
                                         (hdr.length as usize) / ch
@@ -836,43 +927,34 @@ fn run_connected_session(
                                     let req_fmt = SampleFormat::from_u32(hdr.format)
                                         .unwrap_or(negotiated_format);
 
-                                    if tx_queue.is_empty() {
-                                        // Send one zeroed tail frame, then unkey PTT
-                                        let silence = vec![0.0f32; req_frames];
-                                        let pkt = encode_tx_frame(
-                                            trx,
-                                            req_rate,
-                                            req_fmt,
-                                            ch as u32,
-                                            hdr.count,
-                                            &silence,
-                                        );
-                                        let _ = ws.send(Message::Binary(pkt));
-                                        tx_active = false;
-                                        tx_started_at = None;
-                                        let _ = send_text(ws, format!("trx:{trx},false,tci;"));
-                                        state.ptt = false;
-                                        let _ =
-                                            evt_tx.send(RadioEvent::StateChanged(state.clone()));
-                                        let _ = evt_tx.send(RadioEvent::TxFinished);
-                                    } else {
-                                        let n = req_frames.min(tx_queue.len());
-                                        let mut chunk: Vec<f32> = tx_queue.drain(..n).collect();
-                                        if chunk.len() < req_frames {
-                                            chunk.resize(req_frames, 0.0);
+                                    // An empty queue gets one zeroed tail frame, then we unkey.
+                                    // If TX_CHRONO turned up after fallback frames were sent, the
+                                    // audio carries on from there, and we stay keyed (sending
+                                    // silence) until those frames have had time to play.
+                                    let done = t.queue.is_empty()
+                                        && (t.fallback_sent.is_zero()
+                                            || t.started_at.elapsed()
+                                                >= FALLBACK_DELAY + t.fallback_sent);
+                                    let n = req_frames.min(t.queue.len());
+                                    let mut chunk: Vec<f32> = t.queue.drain(..n).collect();
+                                    chunk.resize(req_frames, 0.0);
+                                    let pkt = encode_tx_frame(
+                                        trx,
+                                        req_rate,
+                                        req_fmt,
+                                        ch as u32,
+                                        hdr.count,
+                                        &chunk,
+                                    );
+                                    t.count = hdr.count.wrapping_add(1);
+                                    let sent = ws.send(Message::Binary(pkt)).is_ok();
+                                    if done {
+                                        if !finish_tx(ws, trx, &mut tx, state, evt_tx) {
+                                            *unkey_pending = true;
+                                            break 'session false;
                                         }
-                                        let pkt = encode_tx_frame(
-                                            trx,
-                                            req_rate,
-                                            req_fmt,
-                                            ch as u32,
-                                            hdr.count,
-                                            &chunk,
-                                        );
-                                        tx_count = hdr.count.wrapping_add(1);
-                                        if ws.send(Message::Binary(pkt)).is_err() {
-                                            return false;
-                                        }
+                                    } else if !sent {
+                                        break 'session false;
                                     }
                                 }
                             }
@@ -884,13 +966,21 @@ fn run_connected_session(
             Ok(Message::Ping(p)) => {
                 let _ = ws.send(Message::Pong(p));
             }
-            Ok(Message::Close(_)) => return false,
+            Ok(Message::Close(_)) => break 'session false,
             Ok(_) => {}
             Err(WsError::Io(ref e))
                 if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {}
-            Err(_) => return false,
+            Err(_) => break 'session false,
         }
+    };
+
+    // Every way out of the session ends a transmission still in progress.
+    if tx.is_some() {
+        finish_tx(ws, trx, &mut tx, state, evt_tx);
+        // The link is gone, so the send above proves nothing: unkey again on reconnect.
+        *unkey_pending = true;
     }
+    shutdown
 }
 
 #[cfg(test)]
@@ -1067,6 +1157,247 @@ mod tests {
         });
 
         server.join().unwrap();
+        handle.shutdown();
+    }
+
+    type ServerWs = WebSocket<TcpStream>;
+
+    fn accept_ws(listener: &TcpListener) -> ServerWs {
+        let (stream, _) = listener.accept().unwrap();
+        let ws = accept(stream).unwrap();
+        ws.get_ref()
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        ws
+    }
+
+    /// Driver connected to a mock server, both ready for a transmission.
+    fn connected() -> (TcpListener, ServerWs, RadioHandle) {
+        connected_at(12_000)
+    }
+
+    fn connected_at(sample_rate: u32) -> (TcpListener, ServerWs, RadioHandle) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = spawn(TciConfig {
+            url: format!("ws://127.0.0.1:{port}"),
+            sample_rate,
+            ..TciConfig::default()
+        });
+        let ws = accept_ws(&listener);
+        loop {
+            match handle.evt_rx.recv_timeout(Duration::from_secs(3)).unwrap() {
+                RadioEvent::StateChanged(s) if s.connected => break,
+                _ => {}
+            }
+        }
+        (listener, ws, handle)
+    }
+
+    fn transmit(handle: &RadioHandle, millis: usize) {
+        handle.send(RadioCommand::TransmitAudio {
+            samples: vec![0.1; 12 * millis],
+            sample_rate: 12_000,
+        });
+    }
+
+    /// Read until the driver sends `trx:0,<value>`.
+    fn wait_trx(ws: &mut ServerWs, value: &str, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if let Ok(Message::Text(t)) = ws.read() {
+                if parse_tci_text(&t).iter().any(|c| {
+                    c.name == "trx" && c.args.get(1).map(String::as_str) == Some(value)
+                }) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn count_finished(handle: &RadioHandle, window: Duration) -> usize {
+        let deadline = Instant::now() + window;
+        let mut n = 0;
+        while let Ok(evt) = handle.evt_rx.recv_deadline(deadline) {
+            n += usize::from(matches!(evt, RadioEvent::TxFinished));
+        }
+        n
+    }
+
+    fn send_chrono(ws: &mut ServerWs) {
+        let hdr = TciStreamHeader {
+            receiver: 0,
+            sample_rate: 12_000,
+            format: SampleFormat::Float32 as u32,
+            codec: 0,
+            crc: 0,
+            length: 4,
+            stream_type: StreamType::TxChrono as u32,
+            channels: 1,
+            count: 1,
+        };
+        ws.send(Message::Binary(hdr.encode().to_vec())).unwrap();
+    }
+
+    #[test]
+    fn unkeys_at_deadline_when_tx_chrono_stops() {
+        let (_listener, mut ws, handle) = connected();
+        transmit(&handle, 500);
+        assert!(wait_trx(&mut ws, "true", Duration::from_secs(2)));
+        let keyed = Instant::now();
+        send_chrono(&mut ws);
+
+        assert!(wait_trx(&mut ws, "false", Duration::from_secs(4)), "left keyed");
+        assert!(keyed.elapsed() >= Duration::from_millis(1500), "cut short");
+        assert_eq!(count_finished(&handle, Duration::from_millis(500)), 1);
+        handle.shutdown();
+    }
+
+    #[test]
+    fn server_unkey_ends_the_transmission() {
+        let (_listener, mut ws, handle) = connected();
+        transmit(&handle, 10_000);
+        assert!(wait_trx(&mut ws, "true", Duration::from_secs(2)));
+        send_chrono(&mut ws);
+        ws.send(Message::Text("trx:0,true;".into())).unwrap();
+        ws.send(Message::Text("trx:0,false;".into())).unwrap();
+
+        assert!(wait_trx(&mut ws, "false", Duration::from_secs(3)), "left keyed");
+        assert_eq!(count_finished(&handle, Duration::from_millis(500)), 1);
+        handle.shutdown();
+    }
+
+    #[test]
+    fn stale_unkey_echo_does_not_end_a_fresh_transmission() {
+        let (_listener, mut ws, handle) = connected();
+        transmit(&handle, 10_000);
+        assert!(wait_trx(&mut ws, "true", Duration::from_secs(2)));
+        send_chrono(&mut ws);
+        ws.send(Message::Text("trx:0,false;".into())).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        ws.send(Message::Text("trx:0,true;".into())).unwrap();
+
+        assert!(!wait_trx(&mut ws, "false", Duration::from_millis(1800)));
+        assert_eq!(count_finished(&handle, Duration::from_millis(100)), 0);
+        handle.send(RadioCommand::AbortTx);
+        assert!(wait_trx(&mut ws, "false", Duration::from_secs(1)));
+        assert_eq!(count_finished(&handle, Duration::from_millis(500)), 1);
+        handle.shutdown();
+    }
+
+    #[test]
+    fn dropped_connection_finishes_tx_and_unkeys_on_reconnect() {
+        let (listener, mut ws, handle) = connected();
+        transmit(&handle, 10_000);
+        assert!(wait_trx(&mut ws, "true", Duration::from_secs(2)));
+        send_chrono(&mut ws);
+        drop(ws);
+
+        let mut ws = accept_ws(&listener);
+        assert!(
+            wait_trx(&mut ws, "false", Duration::from_secs(2)),
+            "no unkey on reconnect"
+        );
+        assert_eq!(count_finished(&handle, Duration::from_millis(500)), 1);
+        handle.shutdown();
+    }
+
+    #[test]
+    fn shutdown_mid_tx_unkeys_and_finishes_once() {
+        let (_listener, mut ws, handle) = connected();
+        transmit(&handle, 10_000);
+        assert!(wait_trx(&mut ws, "true", Duration::from_secs(2)));
+        handle.send(RadioCommand::Shutdown);
+
+        assert!(wait_trx(&mut ws, "false", Duration::from_secs(2)));
+        assert_eq!(count_finished(&handle, Duration::from_millis(500)), 1);
+    }
+
+    /// Read until the next TX audio frame; returns its mono samples.
+    fn next_audio(ws: &mut ServerWs, timeout: Duration) -> Option<Vec<f32>> {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if let Ok(Message::Binary(b)) = ws.read() {
+                let hdr = TciStreamHeader::parse(&b).unwrap();
+                return Some(decode_rx_payload(&hdr, &b[TCI_HEADER_LEN..]));
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn fallback_paces_all_audio_in_real_time_before_the_deadline() {
+        const RATE: usize = 48_000;
+        let (_listener, mut ws, handle) = connected_at(RATE as u32);
+        let total = 3 * RATE;
+        handle.send(RadioCommand::TransmitAudio {
+            samples: vec![0.1; total],
+            sample_rate: RATE as u32,
+        });
+        assert!(wait_trx(&mut ws, "true", Duration::from_secs(2)));
+        let keyed = Instant::now();
+
+        let (mut sent, mut audio) = (0, 0);
+        loop {
+            assert!(keyed.elapsed() < Duration::from_secs(6), "left keyed");
+            match ws.read() {
+                Ok(Message::Binary(b)) => {
+                    let hdr = TciStreamHeader::parse(&b).unwrap();
+                    let mono = decode_rx_payload(&hdr, &b[TCI_HEADER_LEN..]);
+                    sent += mono.len();
+                    audio += mono.iter().filter(|s| **s != 0.0).count();
+                    // Never more than 100 ms ahead of real time.
+                    let due = keyed.elapsed().as_secs_f64() + 0.1;
+                    assert!(sent as f64 <= due * RATE as f64, "burst ahead");
+                }
+                Ok(Message::Text(t)) if t.starts_with("trx:0,false") => break,
+                _ => {}
+            }
+        }
+        assert_eq!(audio, total, "audio cut off by the deadline");
+        assert!(keyed.elapsed() < Duration::from_millis(3600), "slow pacing");
+        assert_eq!(count_finished(&handle, Duration::from_millis(500)), 1);
+        handle.shutdown();
+    }
+
+    #[test]
+    fn late_tx_chrono_takes_over_without_cutting_fallback_audio() {
+        let (_listener, mut ws, handle) = connected();
+        // 8192 samples at 12 kHz: 683 ms per fallback frame.
+        ws.send(Message::Text("audio_stream_samples:8192;".into()))
+            .unwrap();
+        thread::sleep(Duration::from_millis(100));
+        transmit(&handle, 1000);
+
+        // The first fallback frame holds 683 ms of the 1 s of audio.
+        let first = next_audio(&mut ws, Duration::from_secs(2)).unwrap();
+        assert_eq!(first.len(), 8192);
+        // TxChrono shows up: it continues where fallback stopped.
+        send_chrono(&mut ws);
+        assert_eq!(
+            next_audio(&mut ws, Duration::from_secs(1)).unwrap(),
+            vec![0.1; 4]
+        );
+        // Fallback stays off, though its next frame falls due meanwhile.
+        assert!(next_audio(&mut ws, Duration::from_millis(900)).is_none());
+        handle.send(RadioCommand::AbortTx);
+        assert!(wait_trx(&mut ws, "false", Duration::from_secs(1)));
+        assert_eq!(count_finished(&handle, Duration::from_millis(200)), 1);
+
+        // All audio already sent by fallback: a late TxChrono must not unkey early.
+        transmit(&handle, 100);
+        next_audio(&mut ws, Duration::from_secs(2)).unwrap();
+        send_chrono(&mut ws);
+        assert_eq!(
+            next_audio(&mut ws, Duration::from_secs(1)).unwrap(),
+            vec![0.0; 4]
+        );
+        assert!(!wait_trx(&mut ws, "false", Duration::from_millis(400)));
+        thread::sleep(Duration::from_millis(400));
+        send_chrono(&mut ws);
+        assert!(wait_trx(&mut ws, "false", Duration::from_secs(1)));
+        assert_eq!(count_finished(&handle, Duration::from_millis(500)), 1);
         handle.shutdown();
     }
 }

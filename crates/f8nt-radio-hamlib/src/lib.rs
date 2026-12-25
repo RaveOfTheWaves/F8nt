@@ -15,6 +15,9 @@ pub use f8nt_audio::{list_audio_devices, SoundcardAudio};
 pub struct RigctldClient {
     reader: BufReader<TcpStream>,
     writer: TcpStream,
+    /// An I/O error, timeout or nonsense reply means later replies can no longer be
+    /// matched to commands: the connection must be dropped.
+    broken: bool,
 }
 
 impl RigctldClient {
@@ -24,25 +27,46 @@ impl RigctldClient {
         stream.set_write_timeout(Some(Duration::from_millis(800)))?;
         let writer = stream.try_clone()?;
         let reader = BufReader::new(stream);
-        Ok(Self { reader, writer })
+        Ok(Self {
+            reader,
+            writer,
+            broken: false,
+        })
+    }
+
+    fn is_broken(&self) -> bool {
+        self.broken
     }
 
     fn send_line(&mut self, cmd: &str) -> std::io::Result<()> {
-        self.writer.write_all(cmd.as_bytes())?;
-        self.writer.write_all(b"\n")?;
+        if self.broken {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
+                "rigctld connection is out of sync",
+            ));
+        }
+        let res = self.write_line(cmd);
+        self.broken = res.is_err();
+        res
+    }
+
+    fn write_line(&mut self, cmd: &str) -> std::io::Result<()> {
+        self.writer.write_all(format!("{cmd}\n").as_bytes())?;
         self.writer.flush()
     }
 
     fn read_line(&mut self) -> std::io::Result<String> {
         let mut line = String::new();
-        let n = self.reader.read_line(&mut line)?;
-        if n == 0 {
-            return Err(std::io::Error::new(
+        let res = match self.reader.read_line(&mut line) {
+            Ok(0) => Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
                 "rigctld closed connection",
-            ));
-        }
-        Ok(line.trim().to_string())
+            )),
+            Ok(_) => Ok(line.trim().to_string()),
+            Err(e) => Err(e),
+        };
+        self.broken |= res.is_err();
+        res
     }
 
     pub fn get_freq(&mut self) -> std::io::Result<u64> {
@@ -62,6 +86,13 @@ impl RigctldClient {
     pub fn get_mode(&mut self) -> std::io::Result<String> {
         self.send_line("m")?;
         let mode = self.read_line()?;
+        if mode.starts_with("RPRT ") {
+            // An error is a single line: waiting for a passband would time out.
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("bad mode: {mode}"),
+            ));
+        }
         let _passband = self.read_line()?;
         Ok(mode)
     }
@@ -86,7 +117,14 @@ impl RigctldClient {
             Some(code) if code < 0 => Err(std::io::Error::other(format!(
                 "rigctld rejected PTT (RPRT {code})"
             ))),
-            _ => Ok(()),
+            Some(_) => Ok(()),
+            None => {
+                self.broken = true;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("bad PTT reply: {resp}"),
+                ))
+            }
         }
     }
 
@@ -231,6 +269,91 @@ pub fn spawn(config: HamlibConfig) -> RadioHandle {
     })
 }
 
+/// The soundcard operations the PTT logic needs.
+trait TxAudio {
+    fn has_output(&self) -> bool;
+    fn queue_tx_with_lead(&self, samples: &[f32], sample_rate: u32, lead_ms: u16, gain: f32);
+    fn is_tx_playing(&self) -> bool;
+    fn abort_tx(&self);
+}
+
+impl TxAudio for SoundcardAudio {
+    fn has_output(&self) -> bool {
+        SoundcardAudio::has_output(self)
+    }
+    fn queue_tx_with_lead(&self, samples: &[f32], sample_rate: u32, lead_ms: u16, gain: f32) {
+        SoundcardAudio::queue_tx_with_lead(self, samples, sample_rate, lead_ms, gain);
+    }
+    fn is_tx_playing(&self) -> bool {
+        SoundcardAudio::is_tx_playing(self)
+    }
+    fn abort_tx(&self) {
+        SoundcardAudio::abort_tx(self);
+    }
+}
+
+/// What we may still owe the radio after sending `T 1`. Outlives the connection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum CatKey {
+    #[default]
+    Idle,
+    /// `T 1` was accepted, or its reply was lost: `T 0` must be delivered.
+    Keyed,
+    /// `T 1` was cleanly rejected: send one `T 0` anyway.
+    Rejected,
+    /// `T 0` was tried and not accepted: keep retrying.
+    UnkeyOwed,
+}
+
+fn key(client: &mut RigctldClient, cat: &mut CatKey) -> std::io::Result<()> {
+    let before = *cat;
+    *cat = CatKey::Keyed;
+    let res = client.set_ptt(true);
+    if res.is_err() && !client.is_broken() && before == CatKey::Idle {
+        *cat = CatKey::Rejected;
+    }
+    res
+}
+
+/// Send `T 0` if a CAT key may be outstanding.
+fn unkey(client: &mut RigctldClient, cat: &mut CatKey, evt_tx: &Sender<RadioEvent>) {
+    if *cat == CatKey::Idle {
+        return;
+    }
+    match client.set_ptt(false) {
+        Ok(()) => *cat = CatKey::Idle,
+        Err(_) if *cat == CatKey::Rejected && !client.is_broken() => *cat = CatKey::Idle,
+        Err(e) => {
+            if *cat != CatKey::UnkeyOwed {
+                let _ = evt_tx.send(RadioEvent::Log(format!(
+                    "Hamlib: CAT unkey failed ({e}); will retry — check the radio is not transmitting"
+                )));
+            }
+            *cat = CatKey::UnkeyOwed;
+        }
+    }
+}
+
+/// Last chance to unkey before the worker exits without a usable connection.
+fn final_unkey(addr: &str, cat: &mut CatKey, evt_tx: &Sender<RadioEvent>) {
+    for attempt in 0..3 {
+        if *cat == CatKey::Idle {
+            return;
+        }
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(200));
+        }
+        if let Ok(mut client) = RigctldClient::connect(addr) {
+            unkey(&mut client, cat, evt_tx);
+        }
+    }
+    if *cat != CatKey::Idle {
+        let _ = evt_tx.try_send(RadioEvent::Log(
+            "Hamlib: could not unkey the radio before exiting — CHECK THE RADIO".into(),
+        ));
+    }
+}
+
 fn run_hamlib_loop(
     addr: String,
     audio_in: Option<String>,
@@ -254,7 +377,7 @@ fn run_hamlib_loop(
         ));
     }
 
-    let mut state = RadioState {
+    let state = RadioState {
         backend_name: format!("Hamlib ({addr})"),
         connected: false,
         device_info: "Connecting...".to_string(),
@@ -268,36 +391,84 @@ fn run_hamlib_loop(
         audio_sample_rate: audio.rx_sample_rate,
         last_error: None,
     };
+    run_radio(&addr, &audio, tx, state, &cmd_rx, &evt_tx);
+}
+
+/// Connect to `rigctld`, serve commands, and reconnect until shut down.
+fn run_radio<A: TxAudio>(
+    addr: &str,
+    audio: &A,
+    tx: TxMode,
+    mut state: RadioState,
+    cmd_rx: &Receiver<RadioCommand>,
+    evt_tx: &Sender<RadioEvent>,
+) {
     let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
 
     let mut backoff_ms = 500u64;
+    let mut cat = CatKey::Idle;
 
-    loop {
+    'reconnect: loop {
         match cmd_rx.try_recv() {
-            Ok(RadioCommand::Shutdown) | Err(TryRecvError::Disconnected) => return,
+            Ok(RadioCommand::Shutdown) | Err(TryRecvError::Disconnected) => break,
             _ => {}
         }
 
         let _ = evt_tx.send(RadioEvent::Log(format!("Hamlib: connecting to {addr} ...")));
-        match RigctldClient::connect(&addr) {
+        let connected = RigctldClient::connect(addr).and_then(|mut client| {
+            // An interrupted transmission is unkeyed before anything else is said.
+            unkey(&mut client, &mut cat, evt_tx);
+            if client.is_broken() {
+                Err(std::io::Error::other("lost rigctld while unkeying"))
+            } else {
+                Ok(client)
+            }
+        });
+        match connected {
             Ok(mut client) => {
                 backoff_ms = 500;
+                // Whatever is queued by now was sent while we were not connected.
+                let stale = cmd_rx.len();
                 state.connected = true;
                 state.last_error = None;
                 state.device_info = "rigctld".to_string();
                 let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
                 let _ = evt_tx.send(RadioEvent::Log(format!("Hamlib: connected to {addr}")));
 
-                let shutdown =
-                    run_connected_hamlib(&mut client, &audio, tx, &mut state, &cmd_rx, &evt_tx);
-                if shutdown {
+                let mut tx_active = false;
+                let shutdown = run_connected_hamlib(
+                    &mut client,
+                    audio,
+                    tx,
+                    &mut state,
+                    cmd_rx,
+                    evt_tx,
+                    stale,
+                    &mut cat,
+                    &mut tx_active,
+                );
+
+                // Leaving the session, for whatever reason: stop the audio and unkey.
+                audio.abort_tx();
+                if client.is_broken() {
+                    // Best effort only: without a reply it stays owed.
+                    if cat != CatKey::Idle {
+                        let _ = client.write_line("T 0");
+                    }
+                } else if shutdown && cat == CatKey::Idle {
                     let _ = client.set_ptt(false);
-                    audio.abort_tx();
-                    return;
+                } else {
+                    unkey(&mut client, &mut cat, evt_tx);
+                }
+                state.ptt = false;
+                if tx_active {
+                    let _ = evt_tx.send(RadioEvent::TxFinished);
+                }
+                if shutdown {
+                    break;
                 }
 
                 state.connected = false;
-                state.ptt = false;
                 state.device_info = "Disconnected".to_string();
                 let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
                 let _ = evt_tx.send(RadioEvent::Log(
@@ -313,15 +484,24 @@ fn run_hamlib_loop(
             }
         }
 
-        let deadline = Instant::now() + Duration::from_millis(backoff_ms);
+        // Don't back off far while the radio may still be keyed.
+        let wait_ms = if cat == CatKey::Idle {
+            backoff_ms
+        } else {
+            500
+        };
+        let deadline = Instant::now() + Duration::from_millis(wait_ms);
         while Instant::now() < deadline {
             match cmd_rx.try_recv() {
-                Ok(RadioCommand::Shutdown) | Err(TryRecvError::Disconnected) => return,
+                Ok(RadioCommand::Shutdown) | Err(TryRecvError::Disconnected) => break 'reconnect,
                 _ => thread::sleep(Duration::from_millis(50)),
             }
         }
         backoff_ms = (backoff_ms * 2).min(5_000);
     }
+
+    audio.abort_tx();
+    final_unkey(addr, &mut cat, evt_tx);
 }
 
 /// How TX is keyed in the hybrid CAT + soundcard mode.
@@ -331,29 +511,42 @@ struct TxMode {
     vox_lead_ms: u16,
 }
 
-fn run_connected_hamlib(
+/// Serve one connection. Returns `true` on shutdown, `false` if the connection must be
+/// replaced. The caller does the unkeying and reports an unfinished TX.
+#[allow(clippy::too_many_arguments)]
+fn run_connected_hamlib<A: TxAudio>(
     client: &mut RigctldClient,
-    audio: &SoundcardAudio,
+    audio: &A,
     tx: TxMode,
     state: &mut RadioState,
     cmd_rx: &Receiver<RadioCommand>,
     evt_tx: &Sender<RadioEvent>,
+    mut stale: usize,
+    cat: &mut CatKey,
+    tx_active: &mut bool,
 ) -> bool {
     let mut last_poll = Instant::now() - Duration::from_secs(10);
     let mut last_tx_meter_poll = Instant::now() - Duration::from_secs(10);
-    let mut tx_active = false;
     let mut tx_deadline: Option<Instant> = None;
-    let mut cat_ptt = false;
 
     loop {
         // 1. Handle outbound commands
         loop {
-            match cmd_rx.try_recv() {
-                Ok(RadioCommand::Shutdown) | Err(TryRecvError::Disconnected) => {
-                    audio.abort_tx();
-                    let _ = client.set_ptt(false);
-                    return true;
+            let cmd = cmd_rx.try_recv();
+            if stale > 0 {
+                stale -= 1;
+                if matches!(
+                    cmd,
+                    Ok(RadioCommand::TransmitAudio { .. } | RadioCommand::SetPtt(true))
+                ) {
+                    let _ = evt_tx.send(RadioEvent::Log(
+                        "Hamlib: dropped a TX command queued while disconnected".into(),
+                    ));
+                    continue;
                 }
+            }
+            match cmd {
+                Ok(RadioCommand::Shutdown) | Err(TryRecvError::Disconnected) => return true,
                 Ok(RadioCommand::SetFreq(hz)) => {
                     if client.set_freq(hz).is_err() {
                         return false;
@@ -369,7 +562,15 @@ fn run_connected_hamlib(
                     let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
                 }
                 Ok(RadioCommand::SetPtt(on)) => {
-                    if client.set_ptt(on).is_err() {
+                    let ok = if on {
+                        key(client, cat).is_ok()
+                    } else if *cat == CatKey::Idle {
+                        client.set_ptt(false).is_ok()
+                    } else {
+                        unkey(client, cat, evt_tx);
+                        *cat == CatKey::Idle
+                    };
+                    if !ok {
                         return false;
                     }
                     state.ptt = on;
@@ -388,16 +589,18 @@ fn run_connected_hamlib(
                     sample_rate,
                 }) => {
                     let mut lead_ms = tx.vox_lead_ms;
-                    if tx.vox_ptt {
-                        cat_ptt = false;
-                    } else {
-                        match client.set_ptt(true) {
-                            Ok(()) => {
-                                cat_ptt = true;
-                                lead_ms = 0;
+                    if !tx.vox_ptt {
+                        match key(client, cat) {
+                            Ok(()) => lead_ms = 0,
+                            Err(e) if client.is_broken() => {
+                                let _ = evt_tx.send(RadioEvent::Log(format!(
+                                    "Hamlib: CAT PTT failed ({e}); transmission abandoned"
+                                )));
+                                // The caller unkeys and reports this TX as finished.
+                                *tx_active = true;
+                                return false;
                             }
                             Err(e) => {
-                                cat_ptt = false;
                                 let _ = evt_tx.send(RadioEvent::Log(format!(
                                     "Hamlib: CAT PTT failed ({e}); falling back to soundcard VOX keying"
                                 )));
@@ -405,7 +608,7 @@ fn run_connected_hamlib(
                         }
                     }
                     state.ptt = true;
-                    tx_active = true;
+                    *tx_active = true;
                     let dur_s = samples.len() as f64 / sample_rate.max(1) as f64
                         + lead_ms as f64 / 1000.0;
                     tx_deadline = Some(Instant::now() + Duration::from_secs_f64(dur_s + 0.1));
@@ -417,13 +620,11 @@ fn run_connected_hamlib(
                 }
                 Ok(RadioCommand::AbortTx) => {
                     audio.abort_tx();
-                    if tx_active || state.ptt {
-                        tx_active = false;
+                    let was_active = *tx_active || state.ptt;
+                    unkey(client, cat, evt_tx);
+                    if was_active {
+                        *tx_active = false;
                         tx_deadline = None;
-                        if cat_ptt {
-                            let _ = client.set_ptt(false);
-                        }
-                        cat_ptt = false;
                         state.ptt = false;
                         let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
                         let _ = evt_tx.send(RadioEvent::TxFinished);
@@ -431,10 +632,13 @@ fn run_connected_hamlib(
                 }
                 Err(TryRecvError::Empty) => break,
             }
+            if client.is_broken() {
+                return false;
+            }
         }
 
         // 2. Check if TX playback completed & poll live TX power/SWR meters during TX
-        if tx_active {
+        if *tx_active {
             if last_tx_meter_poll.elapsed() >= Duration::from_millis(200) {
                 last_tx_meter_poll = Instant::now();
                 let mut changed = false;
@@ -453,13 +657,13 @@ fn run_connected_hamlib(
 
             let done_audio = audio.has_output() && !audio.is_tx_playing();
             let done_time = tx_deadline.map(|d| Instant::now() >= d).unwrap_or(false);
+            if client.is_broken() {
+                return false;
+            }
             if done_audio || done_time {
-                tx_active = false;
+                unkey(client, cat, evt_tx);
+                *tx_active = false;
                 tx_deadline = None;
-                if cat_ptt {
-                    let _ = client.set_ptt(false);
-                }
-                cat_ptt = false;
                 state.ptt = false;
                 let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
                 let _ = evt_tx.send(RadioEvent::TxFinished);
@@ -467,8 +671,11 @@ fn run_connected_hamlib(
         }
 
         // 3. Periodic CAT poll (every 500 ms when idle)
-        if !tx_active && last_poll.elapsed() >= Duration::from_millis(500) {
+        if !*tx_active && last_poll.elapsed() >= Duration::from_millis(500) {
             last_poll = Instant::now();
+            if *cat == CatKey::UnkeyOwed {
+                unkey(client, cat, evt_tx);
+            }
             let mut changed = false;
             match client.get_freq() {
                 Ok(hz) if hz != state.dial_freq_hz => {
@@ -503,6 +710,10 @@ fn run_connected_hamlib(
             if changed {
                 let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
             }
+        }
+
+        if client.is_broken() {
+            return false;
         }
 
         thread::sleep(Duration::from_millis(15));
@@ -598,5 +809,303 @@ mod tests {
         assert!((cli.get_swr().unwrap() - 1.35).abs() < 0.01);
         drop(cli);
         server.join().unwrap();
+    }
+
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct FakeAudio {
+        playing: Arc<AtomicBool>,
+    }
+
+    impl TxAudio for FakeAudio {
+        fn has_output(&self) -> bool {
+            true
+        }
+        fn queue_tx_with_lead(&self, _: &[f32], _: u32, _: u16, _: f32) {
+            self.playing.store(true, Ordering::SeqCst);
+        }
+        fn is_tx_playing(&self) -> bool {
+            self.playing.load(Ordering::SeqCst)
+        }
+        fn abort_tx(&self) {
+            self.playing.store(false, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Act {
+        Normal,
+        /// Close the connection without replying.
+        Drop,
+        /// Obey, but reply after the client has given up.
+        Late,
+        Reject,
+    }
+
+    /// (connection number, command line)
+    type Seen = Arc<Mutex<Vec<(usize, String)>>>;
+
+    fn mock(act: impl Fn(usize, &str) -> Act + Send + Sync + 'static) -> (String, Seen) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let seen = Seen::default();
+        let log = seen.clone();
+        let act = Arc::new(act);
+        thread::spawn(move || {
+            for (n, stream) in listener.incoming().map_while(Result::ok).enumerate() {
+                let (log, act) = (log.clone(), act.clone());
+                thread::spawn(move || {
+                    let mut writer = stream.try_clone().unwrap();
+                    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                        log.lock().unwrap().push((n, line.clone()));
+                        let reply = match line.split(' ').next().unwrap() {
+                            "f" => "14074000",
+                            "m" => "PKTUSB\n2400",
+                            "t" => "0",
+                            "l" => "1.5",
+                            _ => "RPRT 0",
+                        };
+                        let reply = match act(n, &line) {
+                            Act::Normal => reply,
+                            Act::Drop => {
+                                let _ = writer.shutdown(std::net::Shutdown::Both);
+                                return;
+                            }
+                            Act::Late => {
+                                thread::sleep(Duration::from_millis(1000));
+                                reply
+                            }
+                            Act::Reject => "RPRT -11",
+                        };
+                        let _ = writeln!(writer, "{reply}");
+                    }
+                });
+            }
+        });
+        (addr, seen)
+    }
+
+    struct Rig {
+        cmd: Sender<RadioCommand>,
+        evt: Receiver<RadioEvent>,
+        playing: Arc<AtomicBool>,
+        seen: Seen,
+        finished: usize,
+        worker: Option<thread::JoinHandle<()>>,
+    }
+
+    impl Rig {
+        fn start(vox_ptt: bool, act: impl Fn(usize, &str) -> Act + Send + Sync + 'static) -> Self {
+            let (addr, seen) = mock(act);
+            let (cmd, cmd_rx) = crossbeam_channel::unbounded();
+            let (evt_tx, evt) = crossbeam_channel::unbounded();
+            let audio = FakeAudio::default();
+            let playing = audio.playing.clone();
+            let worker = thread::spawn(move || {
+                let tx = TxMode {
+                    vox_ptt,
+                    vox_lead_ms: 0,
+                };
+                run_radio(&addr, &audio, tx, RadioState::default(), &cmd_rx, &evt_tx);
+            });
+            let mut rig = Self {
+                cmd,
+                evt,
+                playing,
+                seen,
+                finished: 0,
+                worker: Some(worker),
+            };
+            rig.wait_connected(true);
+            rig
+        }
+
+        fn next(&mut self, timeout: Duration) -> Option<RadioEvent> {
+            let e = self.evt.recv_timeout(timeout).ok();
+            self.finished += usize::from(matches!(e, Some(RadioEvent::TxFinished)));
+            e
+        }
+
+        fn wait_connected(&mut self, want: bool) {
+            loop {
+                match self.next(Duration::from_secs(5)).expect("state change") {
+                    RadioEvent::StateChanged(s) if s.connected == want => return,
+                    _ => {}
+                }
+            }
+        }
+
+        /// Collect events for a while.
+        fn settle(&mut self, ms: u64) {
+            let end = Instant::now() + Duration::from_millis(ms);
+            while let Some(left) = end.checked_duration_since(Instant::now()) {
+                self.next(left);
+            }
+        }
+
+        fn transmit(&self, seconds: f32) {
+            let _ = self.cmd.send(RadioCommand::TransmitAudio {
+                samples: vec![0.0; (seconds * 12_000.0) as usize],
+                sample_rate: 12_000,
+            });
+        }
+
+        /// PTT commands the server received, with connection numbers.
+        fn ptt(&self) -> Vec<(usize, String)> {
+            let seen = self.seen.lock().unwrap();
+            seen.iter().filter(|c| c.1.starts_with("T ")).cloned().collect()
+        }
+
+        fn first_on(&self, conn: usize) -> Option<String> {
+            let seen = self.seen.lock().unwrap();
+            seen.iter().find(|c| c.0 == conn).map(|c| c.1.clone())
+        }
+
+        fn stop(&mut self) {
+            let _ = self.cmd.send(RadioCommand::Shutdown);
+            if let Some(w) = self.worker.take() {
+                w.join().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn ptt_timeout_unkeys_on_a_fresh_connection() {
+        let mut rig = Rig::start(false, |n, c| match (n, c) {
+            (0, "T 1") => Act::Late,
+            _ => Act::Normal,
+        });
+        rig.transmit(30.0);
+        rig.wait_connected(false);
+        rig.wait_connected(true);
+        rig.settle(600);
+        assert_eq!(rig.first_on(1).as_deref(), Some("T 0"));
+        assert!(!rig.playing.load(Ordering::SeqCst));
+        assert_eq!(rig.finished, 1);
+        rig.stop();
+    }
+
+    #[test]
+    fn meter_timeout_during_tx_drops_the_connection_and_unkeys() {
+        let mut rig = Rig::start(false, |n, c| match (n, c) {
+            (0, "l SWR") => Act::Late,
+            _ => Act::Normal,
+        });
+        rig.transmit(30.0);
+        rig.wait_connected(false);
+        rig.wait_connected(true);
+        assert_eq!(rig.first_on(1).as_deref(), Some("T 0"));
+        assert_eq!(rig.finished, 1);
+        rig.stop();
+    }
+
+    #[test]
+    fn rejected_ptt_falls_back_to_vox_and_still_sends_unkey() {
+        let mut rig = Rig::start(false, |_, c| match c {
+            "T 1" | "T 0" => Act::Reject,
+            _ => Act::Normal,
+        });
+        rig.transmit(0.2);
+        rig.settle(1500);
+        assert_eq!(rig.ptt(), [(0, "T 1".into()), (0, "T 0".into())]);
+        assert_eq!(rig.finished, 1);
+        rig.stop();
+    }
+
+    #[test]
+    fn rejected_unkey_is_retried() {
+        let tries = std::sync::atomic::AtomicUsize::new(0);
+        let mut rig = Rig::start(false, move |_, c| {
+            if c == "T 0" && tries.fetch_add(1, Ordering::SeqCst) == 0 {
+                Act::Reject
+            } else {
+                Act::Normal
+            }
+        });
+        rig.transmit(0.2);
+        rig.settle(1500);
+        assert_eq!(rig.ptt().iter().filter(|c| c.1 == "T 0").count(), 2);
+        rig.stop();
+    }
+
+    #[test]
+    fn dropped_connection_mid_tx_unkeys_until_delivered() {
+        let dropped = AtomicBool::new(false);
+        let mut rig = Rig::start(false, move |n, c| match (n, c) {
+            (0, "l SWR") => {
+                dropped.store(true, Ordering::SeqCst);
+                Act::Drop
+            }
+            (1 | 2, "T 0") => Act::Drop,
+            _ => Act::Normal,
+        });
+        rig.transmit(30.0);
+        rig.wait_connected(false);
+        rig.wait_connected(true);
+        rig.settle(300);
+        for conn in 1..=3 {
+            assert_eq!(rig.first_on(conn).as_deref(), Some("T 0"), "connection {conn}");
+        }
+        assert!(!rig.playing.load(Ordering::SeqCst));
+        assert_eq!(rig.finished, 1);
+        rig.stop();
+    }
+
+    #[test]
+    fn tx_commands_queued_while_disconnected_are_not_executed() {
+        let mut rig = Rig::start(false, |n, c| match (n, c) {
+            (0, "f") => Act::Drop,
+            _ => Act::Normal,
+        });
+        rig.wait_connected(false);
+        // More than the reconnect wait can consume one by one.
+        for _ in 0..30 {
+            rig.transmit(0.1);
+            let _ = rig.cmd.send(RadioCommand::SetPtt(true));
+        }
+        rig.wait_connected(true);
+        rig.settle(600);
+        assert!(!rig.ptt().iter().any(|c| c.1 == "T 1"), "{:?}", rig.ptt());
+        rig.stop();
+    }
+
+    #[test]
+    fn vox_reconnect_sends_no_ptt() {
+        let mut rig = Rig::start(true, |n, c| match (n, c) {
+            (0, "l SWR") => Act::Drop,
+            _ => Act::Normal,
+        });
+        rig.transmit(30.0);
+        rig.wait_connected(false);
+        rig.wait_connected(true);
+        rig.settle(600);
+        assert!(rig.ptt().is_empty(), "{:?}", rig.ptt());
+        assert_eq!(rig.finished, 1);
+        rig.stop();
+    }
+
+    #[test]
+    fn abort_unkeys_a_manual_key() {
+        let mut rig = Rig::start(false, |_, _| Act::Normal);
+        let _ = rig.cmd.send(RadioCommand::SetPtt(true));
+        let _ = rig.cmd.send(RadioCommand::AbortTx);
+        rig.settle(300);
+        assert_eq!(rig.ptt(), [(0, "T 1".into()), (0, "T 0".into())]);
+        rig.stop();
+    }
+
+    #[test]
+    fn shutdown_while_disconnected_still_unkeys() {
+        let mut rig = Rig::start(false, |n, c| match (n, c) {
+            (0, "l SWR") => Act::Drop,
+            _ => Act::Normal,
+        });
+        rig.transmit(30.0);
+        rig.wait_connected(false);
+        rig.stop();
+        thread::sleep(Duration::from_millis(100));
+        assert!(rig.ptt().contains(&(1, "T 0".into())), "{:?}", rig.ptt());
     }
 }

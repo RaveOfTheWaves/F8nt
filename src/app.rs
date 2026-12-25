@@ -483,19 +483,30 @@ impl App {
 
         self.maybe_start_tx(clock);
 
-        // Safety: never stay "transmitting" across a whole missed slot.
-        if self.tx_in_progress {
-            if let Some(i) = self.last_tx_slot_index {
-                if clock.slot_index > i + 1 {
-                    self.tx_in_progress = false;
-                }
-            }
-        }
+        self.check_tx_overrun(clock);
 
         self.clamp_selections();
         if self.state_dirty {
             self.save_state();
         }
+    }
+
+    /// The radio never reported the end of a transmission: tell it to unkey. Forgetting
+    /// about it here would leave it keyed with power/SWR monitoring switched off.
+    fn check_tx_overrun(&mut self, clock: SlotClock) {
+        let Some(i) = self.last_tx_slot_index.filter(|_| self.tx_in_progress) else {
+            return;
+        };
+        // Slot numbers restart at UTC midnight.
+        let per_day = (86_400.0 / f64::from(self.mode.period_seconds())).round() as u64;
+        if (clock.slot_index + per_day).saturating_sub(i) % per_day <= 1 {
+            return;
+        }
+        self.radio.send(RadioCommand::AbortTx);
+        self.tx_in_progress = false;
+        self.tx_is_courtesy_73 = false;
+        self.tx_sent = None;
+        self.log("SAFETY: transmission overran its slot — unkey sent to radio".into());
     }
 
     /// Change the dial: show it at once and hold it until the radio catches up.
@@ -2992,6 +3003,51 @@ mod safety_tests {
         let mut a = App::new(Config::parse_from(args));
         a.radio_state.connected = true;
         a
+    }
+
+    /// Swap in a radio that only records what it is told.
+    fn record_commands(a: &mut App) -> crossbeam_channel::Receiver<RadioCommand> {
+        let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
+        let (_, evt_rx) = crossbeam_channel::unbounded();
+        std::mem::replace(&mut a.radio, RadioHandle::new(cmd_tx, evt_rx, std::thread::spawn(|| {})))
+            .shutdown();
+        cmd_rx
+    }
+
+    #[test]
+    fn overrunning_tx_unkeys_the_radio() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        let sent = record_commands(&mut a);
+        let mut clock = SlotClock::now(a.mode);
+        clock.slot_index = 100;
+        a.last_tx_slot_index = Some(100);
+        a.tx_in_progress = true;
+        a.check_tx_overrun(clock);
+        clock.slot_index = 101;
+        a.check_tx_overrun(clock);
+        assert!(a.tx_in_progress && sent.try_recv().is_err(), "a late finish is tolerated");
+        clock.slot_index = 102;
+        a.check_tx_overrun(clock);
+        assert!(!a.tx_in_progress);
+        assert!(matches!(sent.try_recv(), Ok(RadioCommand::AbortTx)));
+    }
+
+    #[test]
+    fn overrun_check_survives_utc_midnight() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        let sent = record_commands(&mut a);
+        let mut clock = SlotClock::now(a.mode);
+        a.last_tx_slot_index = Some(5759);
+        a.tx_in_progress = true;
+        clock.slot_index = 0;
+        a.check_tx_overrun(clock);
+        assert!(a.tx_in_progress, "the next slot, not an overrun");
+        clock.slot_index = 1;
+        a.check_tx_overrun(clock);
+        assert!(!a.tx_in_progress);
+        assert!(matches!(sent.try_recv(), Ok(RadioCommand::AbortTx)));
     }
 
     fn keyed(app: &mut App, watts: f32, swr: f32) {
