@@ -176,6 +176,24 @@ impl QueueSort {
         Self::ALL.into_iter().find(|s| s.key() == c)
     }
 
+    /// Stable name stored in the config; `from_name` reads it back.
+    pub fn name(self) -> &'static str {
+        match self {
+            QueueSort::Manual => "manual",
+            QueueSort::CalledLow => "called-low",
+            QueueSort::CalledHigh => "called-high",
+            QueueSort::Loudest => "loud",
+            QueueSort::Softest => "soft",
+            QueueSort::Near => "near",
+            QueueSort::Far => "far",
+            QueueSort::Lever => "lever",
+            QueueSort::HeardNewest => "recent",
+            QueueSort::HeardOldest => "oldest",
+            QueueSort::Finishing => "final",
+            QueueSort::Random => "random",
+        }
+    }
+
     pub fn from_name(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
             "manual" | "none" | "0" => Some(QueueSort::Manual),
@@ -1472,5 +1490,12 @@ mod tests {
             seen.insert(order);
         }
         assert!(seen.len() > 1);
+    }
+
+    #[test]
+    fn every_sort_name_reads_back() {
+        for s in QueueSort::ALL {
+            assert_eq!(QueueSort::from_name(s.name()), Some(s));
+        }
     }
 }

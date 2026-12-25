@@ -59,6 +59,8 @@ pub struct UserSettings {
     pub no_answering_machine: bool,
     #[serde(default)]
     pub single_band: bool,
+    #[serde(default = "default_queue_sort")]
+    pub queue_sort: String,
     #[serde(default)]
     pub heard_me: bool,
     #[serde(default = "default_view")]
@@ -119,6 +121,7 @@ impl Default for UserSettings {
             hide_helpers: false,
             no_answering_machine: false,
             single_band: false,
+            queue_sort: default_queue_sort(),
             heard_me: false,
             view: default_view(),
             queue_mode: default_queue_mode(),
@@ -222,6 +225,7 @@ impl UserSettings {
             hide_helpers: cfg.hide_helpers,
             no_answering_machine: cfg.no_answering_machine,
             single_band: cfg.single_band,
+            queue_sort: cfg.queue_sort.clone(),
             heard_me: cfg.heard_me,
             view: cfg.view.clone(),
             queue_mode: cfg.queue_mode.clone(),
@@ -344,6 +348,9 @@ impl UserSettings {
         if !cli.has("heard_me") {
             cfg.heard_me = self.heard_me;
         }
+        if !cli.has("queue_sort") {
+            cfg.queue_sort = self.queue_sort.clone();
+        }
         if !cli.has("single_band") {
             cfg.single_band = self.single_band;
         }
@@ -431,6 +438,10 @@ mod tests {
         assert_eq!(cfg2.grid, "FN42");
         assert_eq!(cfg2.tci_url, "ws://192.168.1.50:50001");
     }
+}
+
+fn default_queue_sort() -> String {
+    "manual".into()
 }
 
 fn default_queue_mode() -> String {

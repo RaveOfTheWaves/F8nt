@@ -76,6 +76,8 @@ In single view the pane title counts what is hidden (`3 on other bands`), and `X
 
 Press `s` from any pane to open the **sort window**. It lists every sort and marks the current one. Move with `j`/`k` or the arrows and press `Enter`, or press the sort's key; `Esc`, `q` or `s` closes it. With the Queue pane focused, `0`–`9` also pick a sort directly, and `:sort <name>` works anywhere. (`Shift+S` is different: it skips the current target.)
 
+The sort is saved in your config by `:save`, and on exit if the config file already exists. `--queue-sort <name>` overrides it for one run.
+
 | Key | Sort |
 |-----|------|
 | `0` | Manual (insertion order) |

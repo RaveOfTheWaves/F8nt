@@ -169,6 +169,10 @@ impl App {
         queue.hide_logged = cfg.hide_logged;
         queue.max_calls = cfg.queue_max_calls;
         queue.expire_s = cfg.queue_expire;
+        queue.sort = QueueSort::from_name(&cfg.queue_sort).unwrap_or_default();
+        if queue.sort == QueueSort::Random {
+            queue.reshuffle();
+        }
         queue.hunt = cfg.queue_mode.eq_ignore_ascii_case("hunt");
         queue.set_watch_bands(cfg.bands.as_deref());
         queue.set_watch_modes(cfg.modes.as_deref());
@@ -2702,6 +2706,7 @@ impl App {
         s.hide_helpers = !self.show_helpers;
         s.no_answering_machine = self.am.disabled;
         s.single_band = self.single_band;
+        s.queue_sort = self.queue.sort.name().into();
         s.heard_me = self.heard_client.is_some();
         s.view = self.view_mode.label().into();
         s.queue_mode = if self.queue.hunt { "hunt" } else { "pounce" }.into();

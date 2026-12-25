@@ -204,6 +204,11 @@ pub struct Config {
     #[arg(long)]
     pub no_answering_machine: bool,
 
+    /// Queue sort, which is also the calling order: manual, called-low, called-high, loud, soft,
+    /// near, far, lever, recent, oldest, final or random (key `s` in the TUI)
+    #[arg(long, default_value = "manual")]
+    pub queue_sort: String,
+
     /// Show only the current band/mode in the queue pane, without the [band/mode] tags (toggle with `b`)
     #[arg(long)]
     pub single_band: bool,

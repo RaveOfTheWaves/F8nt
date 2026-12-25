@@ -658,3 +658,17 @@ fn b_toggles_single_band_view_and_clear_spares_hidden_entries() {
     assert_eq!(snap.queue_entries.len(), 1);
     assert_eq!(snap.queue_entries[0].1.call, "K2DEF");
 }
+
+#[test]
+fn queue_sort_is_saved_in_the_config_and_restored() {
+    use f8nt::queue::QueueSort;
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("config.json");
+    let cfg_arg = path.to_str().unwrap();
+    let mut app = make_app(&dir, &["--config", cfg_arg]);
+    app.apply_command("sort recent");
+    app.apply_command("save");
+    assert!(std::fs::read_to_string(&path).unwrap().contains("\"queue_sort\": \"recent\""));
+    let saved = f8nt::settings::UserSettings::load(&path).unwrap();
+    assert_eq!(QueueSort::from_name(&saved.queue_sort), Some(QueueSort::HeardNewest));
+}
