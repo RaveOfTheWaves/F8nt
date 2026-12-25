@@ -2,7 +2,7 @@
 
 ## Live meters
 
-With a radio that reports them (FlexRadio, Hamlib, the simulator), the top bar shows live output power and SWR while transmitting, and `DRV:<n>%` for drive. After each transmission the event log records `TX meter: 28.7W SWR 1.27:1`. Soundcard-only (VOX) setups have no meters.
+With a radio that reports them (FlexRadio, Hamlib, the simulator), the top bar shows live output power and SWR while transmitting, and `DRV:<n>%` for drive. While idle on receive, when there is no output to measure, the output reading shows the drive setting instead (`OUT:45%` rather than `OUT:0.0W`), and the separate `DRV` item is hidden. This also works in the slim layout. It is the drive level, not measured power. After each transmission the event log records `TX meter: 28.7W SWR 1.27:1`. Soundcard-only (VOX) setups have no meters.
 
 ## Safety limits
 
