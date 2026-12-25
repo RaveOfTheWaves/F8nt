@@ -48,6 +48,7 @@ Every flag below can also be saved in `~/.config/f8nt/config.json` (use `:save`,
 | `--silence-timeout <SEC>` | `90` | Silence watchdog seconds before rotating active station (`0` = off) |
 | `--cq-ttl <SEC>` | `600` | Recent CQ TTL in seconds (`0` = never expire) |
 | `--queue-mode <pounce\|hunt>` | `pounce` | Queue calling mode: reply on a fresh CQ, or keep calling queued stations heard in Recent CQs |
+| `--single-band` | off | Queue pane shows only the current band and mode, without `[band/mode]` tags (key `b`) |
 | `--arm` | `false` | Start with the FT8 call queue armed |
 | `--invert-band-activity` | `false` | Show oldest decodes at top of Band Activity (default is newest on top) |
 | `--config <PATH>` | `~/.config/f8nt/config.json` | Persistent JSON config file path |

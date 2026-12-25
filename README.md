@@ -16,7 +16,7 @@
 
 - **FT8 and FT4, standalone**: real-time UTC slot clock, background decoder, TX waveform generator, and a live waterfall with RX/TX markers and a recommended clear TX frequency.
 - **Automatic QSO sequencer**: WSJT-X-style `Tx1`–`Tx6` with Auto-Seq, Hold TX Freq, even/odd slot handling, and automatic ADIF logging. A green banner and screen flash confirm every logged QSO.
-- **Call queue**: per-band/mode queues, callback pickup, the queue is called **top-down in the order shown** (press `s` to pick the sort, which sets the priority: times called, signal, distance, last heard, stations finishing a QSO, random, or the **Lever** sort, which ranks CQ directives such as `DX` or `POTA` by the weights you set with `:lever DX 50`), and auto-removal by call count or time since last heard.
+- **Call queue**: per-band/mode queues, callback pickup, the queue is called **top-down in the order shown** (press `s` to pick the sort, which sets the priority: times called, signal, distance, last heard, stations finishing a QSO, random, or the **Lever** sort, which ranks CQ directives such as `DX` or `POTA` by the weights you set with `:lever DX 50`), and auto-removal by call count or time since last heard. A **single-band** view (`b`) shows only the current band and mode and drops the tags to save room.
 - **Pounce and Hunt modes**: the armed queue works in one of two modes, toggled with `P`, `:queue-mode pounce|hunt` or `--queue-mode` (saved by `:save`). **Pounce** (default) replies only when a fresh CQ from a queued station is heard. **Hunt** also keeps calling queued stations that are still on the roster, working down the queue without waiting for a new CQ. In hunt the Recent CQs pane becomes **Heard** and lists every station decoded transmitting, not just CQs; switching mode clears the roster so it rebuilds fresh. Stations never heard on the current band and mode are skipped. A `[HUNT]` pill shows in the top bar. See [Call queue](docs/manual/call-queue.md).
 - **Phone-friendly slim view**: terminals narrower than 80 columns (a phone in portrait) switch automatically to a stacked layout with the Active QSO block and footer always visible, Band Activity on the left and the queue stacked over Recent CQs on the right. Force it on any screen with `V`, `:view slim` or `--view slim`; see [Getting started](docs/manual/getting-started.md#phone--narrow-terminals-slim-view).
 - **Band Activity**: highlights the station you're working; `→` adds the caller to the queue and `←` adds the station they were calling; `g`/`G` jump to top/bottom, `X X` clears the pane.
@@ -103,6 +103,7 @@ Inside the TUI, press `?` for the key list, `:` for the command bar, and `H` or 
 | `a` / `+` | Manual add dialog / add all Recent CQs to the queue |
 | `A` | Arm / disarm the call queue |
 | `s` | Sort window: pick the queue sort, which is the calling order |
+| `b` | Queue pane: single band (current band/mode only, no `[band/mode]` tags) / multi band |
 | `0`–`9` | Queue pane: pick a sort directly (`7` = Lever, `8` = Recent, `9` = Oldest); Final and Random are `f` and `r` in the sort window |
 | `P` | Queue mode: **pounce** (reply on a fresh CQ) / **hunt** (keep calling queued stations) |
 | `T` | Enable / disable TX |

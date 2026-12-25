@@ -66,6 +66,12 @@ Each row: `[band/mode] CALL (note) [calls] SNR distance`. The calls count `[n]` 
 
 The bottom rows show the current sort (`s` opens the sort window), the removal rules, and the remove/clear keys.
 
+## Single band and multi band
+
+Press `b` in the Queue pane (or `:bands [single|multi]`) to switch views. **Multi** (default) lists every queued station with its `[band/mode]` tag. **Single** lists only entries for the current band and mode, including `ANY` ones, and drops the tags to save room, which helps in the slim layout.
+
+In single view the pane title counts what is hidden (`3 on other bands`), and `X` twice clears only the entries you can see; `:clear` is unchanged. Calling is the same in both views, because the queue only ever calls stations that match your band and mode. `:save` remembers the view, and `--single-band` starts in single view.
+
 ## Sorting
 
 Press `s` from any pane to open the **sort window**. It lists every sort and marks the current one. Move with `j`/`k` or the arrows and press `Enter`, or press the sort's key; `Esc`, `q` or `s` closes it. With the Queue pane focused, `0`–`9` also pick a sort directly, and `:sort <name>` works anywhere. (`Shift+S` is different: it skips the current target.)
