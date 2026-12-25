@@ -1495,7 +1495,7 @@ fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot, sli
                 .any(|(_, e)| e.call.eq_ignore_ascii_case(&cq.call))
             {
                 spans.push(Span::styled(
-                    " [Q]",
+                    if slim { " Q" } else { " [Q]" },
                     Style::default()
                         .fg(Color::Yellow)
                         .add_modifier(Modifier::BOLD),
@@ -1503,7 +1503,7 @@ fn render_recent_cqs_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot, sli
             }
             if cq.worked_today {
                 spans.push(Span::styled(
-                    " [B4]",
+                    if slim { " B4" } else { " [B4]" },
                     Style::default()
                         .fg(Color::DarkGray)
                         .add_modifier(Modifier::BOLD),
@@ -2459,6 +2459,34 @@ mod tests {
             let cells = term.backend().buffer().content();
             let footer: String = cells[cells.len() - w as usize..].iter().map(|c| c.symbol()).collect();
             assert!(footer.contains("L:Log"), "{w}x{h}: {footer}");
+        }
+    }
+
+
+    #[test]
+    fn slim_heard_tags_drop_their_brackets() {
+        let mut snap = sample_snapshot(ModalState::None);
+        snap.recent_cqs = vec![crate::queue::RecentCq {
+            call: "K1ABC".into(),
+            grid: Some("FN31".into()),
+            directive: None,
+            message: String::new(),
+            snr: -10,
+            dt: 0.0,
+            df: 1500.0,
+            band: "20M".into(),
+            mode: "FT8".into(),
+            is_even: true,
+            last_seen: Instant::now(),
+            worked_today: true,
+        }];
+        // K1ABC is also in the sample queue.
+        for (view, want) in [(crate::view::ViewMode::Slim, "0s Q B4"), (crate::view::ViewMode::Full, "0s [Q] [B4]")] {
+            snap.view_mode = view;
+            let mut term = Terminal::new(TestBackend::new(160, 40)).unwrap();
+            term.draw(|f| render(f, &snap)).unwrap();
+            let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+            assert!(text.contains(want), "{want}");
         }
     }
 
