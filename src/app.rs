@@ -117,6 +117,8 @@ pub struct App {
     /// Drive back-offs applied since the last clean transmission (max `SAFETY_BACKOFF_TRIES`).
     safety_backoffs: u8,
     /// Queue pane shows only the current band/mode, without the band/mode tags.
+    /// Message slot and DX of the transmission on the air.
+    tx_sent: Option<(crate::qso::TxSlot, String)>,
     single_band: bool,
     /// Last known band (never "ANY" once set), to notice band changes.
     last_band: &'static str,
@@ -232,6 +234,7 @@ impl App {
             safety_alert_at: None,
             safety_alert_dismissed: false,
             safety_backoffs: 0,
+            tx_sent: None,
             single_band: cfg.single_band,
             last_band: "ANY",
             connected_since: None,
@@ -494,7 +497,13 @@ impl App {
             };
             self.log(format!("TX meter: {pwr}  {swr}{warn}"));
         }
+        let sent = self.tx_sent.take();
         if std::mem::take(&mut self.tx_is_courtesy_73) {
+            return;
+        }
+        // A decode can move the QSO on while we are still transmitting (their R-report
+        // arrives during our Tx2). The new message has not gone out, so don't complete it.
+        if sent.is_some_and(|(slot, dx)| slot != self.qso.active_tx || dx != self.qso.dx_call) {
             return;
         }
         let sent_rr73 = self.qso.active_tx == crate::qso::TxSlot::Tx4
@@ -1130,6 +1139,7 @@ impl App {
                 });
                 self.last_tx_slot_index = Some(clock.slot_index);
                 self.tx_in_progress = true;
+                self.tx_sent = Some((self.qso.active_tx, self.qso.dx_call.clone()));
                 let at_newest = self.is_at_newest_decode();
                 self.decodes.push(DecodeRow {
                     utc_hhmmss: hhmmss(clock.slot_utc_sec),
@@ -2963,6 +2973,30 @@ mod safety_tests {
         a.radio_state.dial_freq_hz = 7_074_000;
         a.check_band_change();
         assert_eq!(a.queue.flat_entries().len(), 1);
+    }
+
+    #[test]
+    fn rr73_is_sent_when_their_r_report_arrives_during_our_transmission() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        a.qso.start_reply_to_cq("K5RJM", None, -13, 1498.0, true);
+        let on_air = |a: &mut App| {
+            a.tx_in_progress = true;
+            a.tx_sent = Some((a.qso.active_tx, a.qso.dx_call.clone()));
+        };
+        let rx = |a: &mut App, p: DirectedPayload| {
+            a.qso.on_directed_to_me("K5RJM", &p, -13, 1498.0, true, 3_573_000, Mode::Ft8);
+        };
+        rx(&mut a, DirectedPayload::Grid("EM12".into()));
+        on_air(&mut a); // sending Tx2
+        rx(&mut a, DirectedPayload::RReport(-16)); // decoded mid-transmission
+        a.on_tx_finished();
+        assert!(a.qso.tx_enabled, "RR73 still to send");
+        assert_eq!(a.qso.active_tx, crate::qso::TxSlot::Tx4);
+        assert!(!a.qso.logged_current_dx);
+        on_air(&mut a); // sending RR73
+        a.on_tx_finished();
+        assert!(a.qso.logged_current_dx && !a.qso.tx_enabled);
     }
 
     #[test]
