@@ -329,8 +329,10 @@ pub struct CallQueue {
     pub active_is_callback: bool,
 
     // Skip cooldown
-    skip_ignore_dx: Option<String>,
-    skip_ignore_until: Option<Instant>,
+    /// Recently skipped / given-up calls and when each may be picked again.
+    skip_until: HashMap<String, Instant>,
+    /// Whether the current pick has been counted against its queue entry yet.
+    active_counted: bool,
 }
 
 impl CallQueue {
@@ -372,8 +374,8 @@ impl CallQueue {
             active_last_heard: None,
             active_heard_reply: false,
             active_is_callback: false,
-            skip_ignore_dx: None,
-            skip_ignore_until: None,
+            skip_until: HashMap::new(),
+            active_counted: false,
         }
     }
 
@@ -968,10 +970,8 @@ impl CallQueue {
             return None;
         }
         // Skip cooldown check
-        if let (Some(ref skip_call), Some(until)) = (&self.skip_ignore_dx, self.skip_ignore_until) {
-            if skip_call == &cq.call && Instant::now() < until {
-                return None;
-            }
+        if self.skip_until.get(&cq.call).is_some_and(|until| Instant::now() < *until) {
+            return None;
         }
 
         // Queue position: the order shown in the Call Queue pane (top = first). The active
@@ -1040,15 +1040,6 @@ impl CallQueue {
         }
         // The top-ranked eligible station wins.
         let (_, cq, reason, key) = cands.into_iter().max_by_key(|c| c.0)?;
-        // Increment attempt count if from queue
-        if let Some(ref k) = key {
-            if let Some(list) = self.queues.get_mut(k) {
-                if let Some(entry) = list.iter_mut().find(|e| e.call == cq.call) {
-                    entry.attempts += 1;
-                }
-            }
-        }
-
         // Random sort: a fresh order is ready for the next pick.
         if self.sort == QueueSort::Random {
             self.reshuffle();
@@ -1057,21 +1048,47 @@ impl CallQueue {
         self.active_call = Some(cq.call.clone());
         self.active_key = key.clone();
         self.active_tx_turns = 0;
-        self.active_last_heard = Some(cq.last_seen);
+        // The silence timer runs from the pick: in Hunt the last decode can be minutes old.
+        self.active_last_heard = Some(now);
+        self.active_counted = false;
         self.active_heard_reply = false;
         self.active_is_callback = false;
 
         Some(QueueAction::ReplyToCq { cq, reason, key })
     }
 
-    /// Called after each TX cycle completes; enforces TX-turn watchdog (exempt for callbacks/replied).
-    pub fn on_tx_turn_completed(&mut self) -> Option<QueueAction> {
-        let active = self.active_call.clone()?;
-        if self.active_is_callback || self.active_heard_reply {
-            return None;
+    /// The current pick has actually gone on the air: count one call against its entry.
+    pub fn count_call(&mut self, call: &str) {
+        if self.active_counted || self.active_call.as_deref() != Some(call) {
+            return;
         }
-        self.active_tx_turns += 1;
-        if self.tx_turn_limit > 0 && self.active_tx_turns >= self.tx_turn_limit {
+        self.active_counted = true;
+        let Some(k) = self.active_key.as_ref() else { return };
+        if let Some(e) = self.queues.get_mut(k).and_then(|l| l.iter_mut().find(|e| e.call == call)) {
+            e.attempts += 1;
+        }
+    }
+
+    /// Called after each TX cycle completes (callbacks and stations that replied are exempt).
+    pub fn on_tx_turn_completed(&mut self) {
+        if self.active_call.is_some() && !self.active_is_callback && !self.active_heard_reply {
+            self.active_tx_turns += 1;
+        }
+    }
+
+    /// The unanswered call has used all its TX turns (no more may be sent).
+    pub fn turns_exhausted(&self) -> bool {
+        self.active_call.is_some()
+            && !self.active_is_callback
+            && !self.active_heard_reply
+            && self.tx_turn_limit > 0
+            && self.active_tx_turns >= self.tx_turn_limit
+    }
+
+    /// TX-turn watchdog, applied once the last reply slot has passed.
+    pub fn check_turn_limit(&mut self) -> Option<QueueAction> {
+        let active = self.active_call.clone()?;
+        if self.turns_exhausted() {
             let turns = self.active_tx_turns;
             self.set_skip_cooldown(&active);
             self.clear_active();
@@ -1115,8 +1132,10 @@ impl CallQueue {
     }
 
     fn set_skip_cooldown(&mut self, call: &str) {
-        self.skip_ignore_dx = Some(call.to_ascii_uppercase());
-        self.skip_ignore_until = Some(Instant::now() + Duration::from_secs(SKIP_IGNORE_S));
+        let now = Instant::now();
+        self.skip_until.retain(|_, until| *until > now);
+        self.skip_until
+            .insert(call.to_ascii_uppercase(), now + Duration::from_secs(SKIP_IGNORE_S));
     }
 
     pub fn save_state(&self, path: &Path) -> std::io::Result<()> {
@@ -1452,12 +1471,12 @@ mod tests {
             now,
         );
         let _ = q.try_pick_next("20M", "FT8", false, now).unwrap();
-        assert!(q.on_tx_turn_completed().is_none());
-        // 2nd turn hits limit
-        assert!(matches!(
-            q.on_tx_turn_completed(),
-            Some(QueueAction::HaltAndRotate { .. })
-        ));
+        q.on_tx_turn_completed();
+        assert!(q.check_turn_limit().is_none());
+        // 2nd turn hits limit, applied once the reply slot has passed.
+        q.on_tx_turn_completed();
+        assert!(q.turns_exhausted());
+        assert!(matches!(q.check_turn_limit(), Some(QueueAction::HaltAndRotate { .. })));
     }
 
     #[test]

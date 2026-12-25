@@ -76,6 +76,8 @@ const SAFETY_BACKOFF_STEP: u8 = 5;
 const SAFETY_BACKOFF_TRIES: u8 = 3;
 /// Band changes this soon after the radio connects don't clear the saved queue.
 const BAND_SETTLE: std::time::Duration = std::time::Duration::from_secs(10);
+/// Courtesy 73s sent to one station before we stop answering its repeats.
+const MAX_COURTESY_73: u8 = 3;
 const TX_SAFETY_GRACE: std::time::Duration = std::time::Duration::from_millis(400);
 
 pub struct App {
@@ -120,6 +122,14 @@ pub struct App {
     /// Message slot and DX of the transmission on the air.
     tx_sent: Option<(crate::qso::TxSlot, String)>,
     single_band: bool,
+    /// The operator stopped transmitting (H, Esc, TX off): nothing keys until they resume.
+    operator_halt: bool,
+    /// Something has been sent this session (courtesy 73s need that).
+    tx_used: bool,
+    /// Courtesy 73s queued per call, so a station repeating itself can't key us forever.
+    courtesy_counts: std::collections::HashMap<String, u8>,
+    /// Our last transmission's reply slot has not been decoded yet (set to when it ended).
+    reply_due: Option<Instant>,
     /// Last known band (never "ANY" once set), to notice band changes.
     last_band: &'static str,
     /// When the radio (re)connected; band changes right after that are just it syncing up.
@@ -235,6 +245,10 @@ impl App {
             safety_alert_dismissed: false,
             safety_backoffs: 0,
             tx_sent: None,
+            operator_halt: false,
+            tx_used: false,
+            courtesy_counts: Default::default(),
+            reply_due: None,
             single_band: cfg.single_band,
             last_band: "ANY",
             connected_since: None,
@@ -433,11 +447,18 @@ impl App {
             }
         }
 
-        if let Some(QueueAction::HaltAndRotate { reason }) = self
-            .queue
-            .check_silence_watchdog(self.tx_in_progress, Instant::now())
-        {
-            self.on_halt_and_rotate(reason);
+        // Don't wait forever for a reply slot that never gets decoded (no audio, dropped slot).
+        let timeout = std::time::Duration::from_secs_f32(self.mode.period_seconds() * 2.0 + 5.0);
+        if self.reply_due.is_some_and(|t| t.elapsed() > timeout) {
+            self.reply_window_closed();
+        }
+        if self.reply_due.is_none() {
+            if let Some(QueueAction::HaltAndRotate { reason }) = self
+                .queue
+                .check_silence_watchdog(self.tx_in_progress, Instant::now())
+            {
+                self.on_halt_and_rotate(reason);
+            }
         }
 
         self.maybe_start_tx(clock);
@@ -508,9 +529,8 @@ impl App {
         }
         let sent_rr73 = self.qso.active_tx == crate::qso::TxSlot::Tx4
             && self.qso.stage == QsoStage::Rr73Sent;
-        let dx_before = self.qso.dx_call.clone();
-        let slot_result = self.qso.on_tx_slot_completed();
-        if sent_rr73 && slot_result.is_none() && !self.qso.logged_current_dx {
+        self.qso.on_tx_slot_completed();
+        if sent_rr73 && !self.qso.logged_current_dx {
             // Reports exchanged both ways and our RR73 is out: the QSO is complete.
             // Log now rather than waiting for a 73 that many stations never send.
             let (dial, mode) = (self.radio_state.dial_freq_hz, self.mode);
@@ -523,26 +543,35 @@ impl App {
                 self.log(format!("RR73 sent to {dx} — waiting for their 73/RR73 to log"));
             }
         }
-        if let Some(reason) = slot_result {
-            self.log(format!("QSO: {reason}"));
-            self.status_msg = Some(reason);
-            if self.queue.active_call.is_some() {
-                self.queue.skip_active();
-            }
-            self.return_to_am(&dx_before);
-            self.resume_operating_state();
-            return;
-        }
         if self.qso.stage == QsoStage::Completed && !self.qso.tx_enabled {
             self.queue.clear_active();
         }
         if self.preempt_for_am() {
             return;
         }
-        if let Some(QueueAction::HaltAndRotate { reason }) = self.queue.on_tx_turn_completed() {
+        self.queue.on_tx_turn_completed();
+        // Their answer comes in the next slot: judge limits once that has been decoded.
+        self.reply_due = Some(Instant::now());
+        self.try_queue_pick();
+    }
+
+    /// The slot that could have answered our last transmission has been handled: apply
+    /// the TX-turn limits if nothing moved the QSO on.
+    fn reply_window_closed(&mut self) {
+        if self.reply_due.take().is_none() {
+            return;
+        }
+        let dx = self.qso.dx_call.clone();
+        if let Some(reason) = self.qso.give_up_if_exhausted() {
+            self.log(format!("QSO: {reason}"));
+            self.status_msg = Some(reason);
+            if self.queue.active_call.is_some() {
+                self.queue.skip_active();
+            }
+            self.return_to_am(&dx);
+            self.resume_operating_state();
+        } else if let Some(QueueAction::HaltAndRotate { reason }) = self.queue.check_turn_limit() {
             self.on_halt_and_rotate(reason);
-        } else {
-            self.try_queue_pick();
         }
     }
 
@@ -551,6 +580,29 @@ impl App {
         self.halt_tx_now();
         self.qso.clear_dx();
         self.try_queue_pick();
+    }
+
+    /// The operator wants silence: stop now and stay stopped until they resume.
+    fn halt_by_operator(&mut self) {
+        self.halt_tx_now();
+        self.operator_halt = true;
+        self.return_to_cq = false;
+        self.pending_73.clear();
+    }
+
+    /// The operator asked to transmit again.
+    fn resume_tx(&mut self) {
+        self.operator_halt = false;
+    }
+
+    /// Arming the queue also lifts a halt; a QSO left half-done by the halt is dropped
+    /// so it can't hold the queue up.
+    fn arm_queue(&mut self) {
+        if self.operator_halt && !self.qso.tx_enabled && self.queue.active_call.is_none() {
+            self.qso.clear_dx();
+        }
+        self.resume_tx();
+        self.queue.armed = true;
     }
 
     /// Abort and lock out TX if measured power/SWR exceed the configured limits.
@@ -638,6 +690,10 @@ impl App {
         self.qso.halt_tx();
         self.radio.send(RadioCommand::AbortTx);
         self.tx_in_progress = false;
+        // Whatever was on the air never completed.
+        self.tx_is_courtesy_73 = false;
+        self.tx_sent = None;
+        self.reply_due = None;
     }
 
     /// Start (or resume) a QSO with a caller from the answering machine.
@@ -692,7 +748,7 @@ impl App {
             .entries
             .iter()
             .any(|e| !e.tried && !self.queue.was_worked_today(&e.call, band));
-        if !unanswered || !waiting || self.am.disabled || self.tx_lockout.is_some() || !self.qso.auto_seq {
+        if !unanswered || !waiting || self.operator_halt || self.am.disabled || self.tx_lockout.is_some() || !self.qso.auto_seq {
             return false;
         }
         self.log(format!("AM: caller waiting — leaving {dx} to answer it"));
@@ -705,6 +761,7 @@ impl App {
     /// Answer the best waiting caller if we are free. Takes priority over the call queue.
     fn try_answering_machine(&mut self) -> bool {
         if self.am.is_empty()
+            || self.operator_halt
             || self.am.disabled
             || self.tx_lockout.is_some()
             || !self.qso.auto_seq
@@ -724,7 +781,7 @@ impl App {
     }
 
     fn try_queue_pick(&mut self) {
-        if self.tx_lockout.is_some() {
+        if self.operator_halt || self.tx_lockout.is_some() {
             return;
         }
         if self.try_answering_machine() {
@@ -870,6 +927,10 @@ impl App {
         self.trim_decodes(at_newest, added);
         // Once per slot (every 15 s in FT8): re-analyze and offer a fresh clear TX frequency.
         self.rec_tx_freq = self.compute_recommended_tx_freq();
+        // A slot of the other parity was the chance to answer our last transmission.
+        if batch.is_even != self.qso.tx_even && !self.tx_in_progress {
+            self.reply_window_closed();
+        }
         self.try_queue_pick();
     }
 
@@ -924,7 +985,7 @@ impl App {
                     QsoStage::CallingCq | QsoStage::Idle | QsoStage::Completed
                 );
             if !is_cur
-                && (qso_busy || self.is_busy() || self.tx_lockout.is_some())
+                && (qso_busy || self.is_busy() || self.tx_lockout.is_some() || self.operator_halt)
                 && !self.queue.was_worked_today(from, self.cur_band())
             {
                 let is_new = self.am.observe(from, payload, snr, freq, batch.is_even, now);
@@ -949,6 +1010,10 @@ impl App {
             batch.dial_freq_hz,
             batch.mode,
         );
+        if self.operator_halt {
+            // Record what they sent (and log a completion), but don't turn TX back on.
+            self.qso.tx_enabled = false;
+        }
         if self.qso.dx_call == from {
             self.queue.on_directed_to_me(from, now);
             // Keep the answering-machine record current, including a listed caller we
@@ -972,7 +1037,13 @@ impl App {
         {
             // They never heard our 73 and we've moved on: owe them one more.
             let even = !batch.is_even;
-            if !self.pending_73.iter().any(|(c, _)| c == from) && self.pending_73.len() < 4 {
+            let sent = self.courtesy_counts.get(from).copied().unwrap_or(0);
+            if !self.operator_halt
+                && sent < MAX_COURTESY_73
+                && !self.pending_73.iter().any(|(c, _)| c == from)
+                && self.pending_73.len() < 4
+            {
+                self.courtesy_counts.insert(from.to_string(), sent + 1);
                 self.log(format!("73 owed to {from} (repeated {})", match payload {
                     DirectedPayload::Rrr => "RRR",
                     DirectedPayload::Rr73 => "RR73",
@@ -1085,6 +1156,8 @@ impl App {
 
     fn maybe_start_courtesy_73(&mut self, clock: SlotClock) -> bool {
         if self.tx_lockout.is_some()
+            || self.operator_halt
+            || !self.tx_used
             || self.tx_in_progress
             || clock.elapsed_s >= TX_START_WINDOW_S
             || self.last_tx_slot_index == Some(clock.slot_index)
@@ -1116,10 +1189,14 @@ impl App {
     }
 
     fn maybe_start_tx(&mut self, clock: SlotClock) {
-        if self.tx_lockout.is_some() {
+        if self.tx_lockout.is_some() || self.operator_halt {
             return;
         }
         if self.maybe_start_courtesy_73(clock) {
+            return;
+        }
+        // Out of turns: listen for the last answer instead of calling again.
+        if self.qso.attempts_exhausted() || self.queue.turns_exhausted() {
             return;
         }
         if !(self.qso.tx_enabled
@@ -1140,6 +1217,11 @@ impl App {
                 self.last_tx_slot_index = Some(clock.slot_index);
                 self.tx_in_progress = true;
                 self.tx_sent = Some((self.qso.active_tx, self.qso.dx_call.clone()));
+                self.tx_used = true;
+                self.reply_due = None;
+                let dx = self.qso.dx_call.clone();
+                self.queue.count_call(&dx);
+                self.state_dirty = true;
                 let at_newest = self.is_at_newest_decode();
                 self.decodes.push(DecodeRow {
                     utc_hhmmss: hhmmss(clock.slot_utc_sec),
@@ -1442,10 +1524,9 @@ impl App {
             KeyCode::Enter => self.on_enter(),
             KeyCode::Delete => self.remove_selected(),
             KeyCode::Esc => {
-                self.return_to_cq = false;
-                self.halt_tx_now();
+                self.halt_by_operator();
                 self.queue.clear_active();
-                self.status_msg = Some("TX halted".into());
+                self.status_msg = Some("TX halted (T to resume)".into());
             }
             KeyCode::Char(c) if !ctrl => self.handle_char(c),
             _ => {}
@@ -1509,7 +1590,11 @@ impl App {
                 self.status_msg = Some(r);
             }
             'A' => {
-                self.queue.armed = !self.queue.armed;
+                if self.queue.armed {
+                    self.queue.armed = false;
+                } else {
+                    self.arm_queue();
+                }
                 let s = if self.queue.armed { "ARMED" } else { "DISARMED" };
                 self.log(format!("call queue {s}"));
                 self.status_msg = Some(format!("queue {s}"));
@@ -1518,23 +1603,24 @@ impl App {
                 if let Some(r) = self.tx_lockout.take() {
                     self.log(format!("SAFETY: lockout cleared (was: {r})"));
                 }
-                if self.qso.tx_enabled {
-                    self.halt_tx_now();
+                if self.qso.tx_enabled && !self.operator_halt {
+                    self.halt_by_operator();
                 } else {
+                    self.resume_tx();
                     self.qso.tx_enabled = true;
                 }
                 let s = if self.qso.tx_enabled { "TX enabled" } else { "TX disabled" };
                 self.status_msg = Some(s.into());
             }
             'H' => {
-                self.return_to_cq = false;
-                self.halt_tx_now();
+                self.halt_by_operator();
                 self.queue.clear_active();
                 self.queue.armed = false;
                 self.log("HALT: TX stopped, queue disarmed".into());
                 self.status_msg = Some("HALT — queue disarmed".into());
             }
             'C' => {
+                self.resume_tx();
                 self.return_to_cq = true;
                 self.qso.start_cq(None);
                 self.status_msg = Some("calling CQ".into());
@@ -1999,6 +2085,7 @@ impl App {
                 let my = self.cfg.normalized_call();
                 if let ParsedMessage::Directed { to, from, payload } = parse_ft8_message(&row.message) {
                     if to == my && from != my {
+                        self.resume_tx();
                         let already_logged = self.queue.was_worked_today(&from, self.cur_band());
                         let rec = self.qso.start_reply_to_directed(
                             &from,
@@ -2043,6 +2130,7 @@ impl App {
                 }
                 let Some(call) = self.am.entries.get(self.am_sel).map(|e| e.call.clone()) else { return };
                 if let Some(e) = self.am.take(&call) {
+                    self.resume_tx();
                     self.halt_tx_now();
                     self.queue.clear_active();
                     self.qso.clear_dx();
@@ -2211,6 +2299,7 @@ impl App {
     }
 
     fn call_station(&mut self, call: &str, grid: Option<&str>, snr: i32, freq: f32, was_even: bool) {
+        self.resume_tx();
         self.return_to_cq = false;
         self.qso.start_reply_to_cq(call, grid, snr, freq, was_even);
         self.log(format!("calling {call}"));
@@ -2369,7 +2458,7 @@ impl App {
                 self.queue_mode_msg()
             }
             "arm" => {
-                self.queue.armed = true;
+                self.arm_queue();
                 "queue ARMED".into()
             }
             "disarm" => {
@@ -2377,8 +2466,7 @@ impl App {
                 "queue DISARMED".into()
             }
             "halt" => {
-                self.return_to_cq = false;
-                self.halt_tx_now();
+                self.halt_by_operator();
                 self.queue.clear_active();
                 "TX halted".into()
             }
@@ -2388,6 +2476,7 @@ impl App {
                 self.status_msg.take().unwrap_or_else(|| "skipped".into())
             }
             "cq" => {
+                self.resume_tx();
                 self.return_to_cq = true;
                 self.qso.start_cq(args.first().map(|s| s.to_string()));
                 match args.first() {
@@ -2906,6 +2995,8 @@ mod safety_tests {
             a.tx_in_progress = true;
             a.on_tx_finished();
         }
+        assert!(a.am.is_empty(), "still waiting for the reply slot");
+        a.reply_window_closed();
         assert_eq!(a.am.len(), 1, "back on the list");
         assert!(a.am.entries[0].tried);
         assert!(!a.try_answering_machine(), "not retried until heard again");
@@ -2997,6 +3088,69 @@ mod safety_tests {
         on_air(&mut a); // sending RR73
         a.on_tx_finished();
         assert!(a.qso.logged_current_dx && !a.qso.tx_enabled);
+    }
+
+    fn on_air_now(a: &App) -> SlotClock {
+        let mut c = SlotClock::now(a.mode);
+        c.elapsed_s = 0.1;
+        c.is_even = a.qso.tx_even;
+        c
+    }
+
+    #[test]
+    fn last_attempt_waits_for_the_reply_slot() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        a.qso.max_step_attempts = 1;
+        a.qso.start_reply_to_cq("K6JJ", None, -5, 1000.0, true);
+        a.tx_in_progress = true;
+        a.on_tx_finished();
+        assert_eq!(a.qso.dx_call, "K6JJ", "not dropped before they can answer");
+        a.maybe_start_tx(on_air_now(&a));
+        assert!(!a.tx_in_progress, "no extra call beyond the limit");
+        a.qso.on_directed_to_me("K6JJ", &DirectedPayload::Report(-3), -5, 1000.0, true, 3_573_000, Mode::Ft8);
+        a.reply_window_closed();
+        assert_eq!(a.qso.dx_call, "K6JJ", "their answer counts");
+        a.tx_in_progress = true;
+        a.on_tx_finished();
+        a.reply_window_closed();
+        assert!(a.qso.dx_call.is_empty(), "silence after the last attempt gives up");
+    }
+
+    #[test]
+    fn hunt_pick_of_an_old_cq_is_not_dropped_or_counted_before_tx() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &["--arm"]);
+        a.queue.hunt = true;
+        a.queue.max_calls = 1;
+        a.apply_command("add KD2TDA");
+        let old = Instant::now() - Duration::from_secs(200);
+        a.queue.on_decode_cq("KD2TDA", None, None, "CQ KD2TDA".into(), -5, 0.0, 900.0, "20M", "FT8", true, old);
+        a.queue.try_pick_next("20M", "FT8", false, Instant::now());
+        assert!(a.queue.check_silence_watchdog(false, Instant::now()).is_none());
+        assert_eq!(a.queue.flat_entries()[0].1.attempts, 0, "nothing sent yet");
+        a.queue.count_call("KD2TDA");
+        a.queue.count_call("KD2TDA");
+        assert_eq!(a.queue.flat_entries()[0].1.attempts, 1);
+    }
+
+    #[test]
+    fn halt_stays_off_until_the_operator_resumes() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &["--arm"]);
+        a.tx_used = true;
+        a.qso.start_reply_to_cq("K1ABC", None, -5, 1000.0, true);
+        a.handle_key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::NONE));
+        // A pending courtesy 73 and an incoming call must not key the radio.
+        a.pending_73.push(("W1AW".into(), a.qso.tx_even));
+        a.qso.on_directed_to_me("K1ABC", &DirectedPayload::Report(-3), -5, 1000.0, true, 14_074_000, Mode::Ft8);
+        a.maybe_start_tx(on_air_now(&a));
+        assert!(!a.tx_in_progress);
+        a.handle_key(KeyEvent::new(KeyCode::Char('T'), KeyModifiers::NONE));
+        assert!(!a.operator_halt && a.qso.tx_enabled);
+        a.pending_73.clear();
+        a.maybe_start_tx(on_air_now(&a));
+        assert!(a.tx_in_progress);
     }
 
     #[test]

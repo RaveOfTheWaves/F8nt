@@ -541,41 +541,53 @@ impl QsoSequencer {
 
     /// Called right after a TX slot finishes transmitting.
     ///
-    /// Returns `Some(reason)` if the current QSO step reached `max_step_attempts`
-    /// without advancing, in which case TX is halted and the active DX is cleared
-    /// so the operator/queue moves on.
-    pub fn on_tx_slot_completed(&mut self) -> Option<String> {
+    /// Only counts the attempt: giving up waits for the reply slot (see [`Self::give_up_if_exhausted`]).
+    pub fn on_tx_slot_completed(&mut self) {
         if self.active_tx == TxSlot::Tx5 && self.stage == QsoStage::Completed {
             // Sent final 73 -> stop TX
             self.tx_enabled = false;
             self.step_attempts = 0;
-            return None;
+            return;
         }
         if self.active_tx == TxSlot::Tx4 && self.stage == QsoStage::Rr73Sent {
             // Sent RR73 -> stop TX after sending RR73 (if they don't ask again)
             self.tx_enabled = false;
             self.stage = QsoStage::Completed;
             self.step_attempts = 0;
-            return None;
+            return;
         }
         if matches!(
             self.stage,
             QsoStage::Calling | QsoStage::ReportSent | QsoStage::RReportSent
         ) {
             self.step_attempts += 1;
-            if self.max_step_attempts > 0 && self.step_attempts >= self.max_step_attempts {
-                let reason = format!(
-                    "{} no reply after {} attempts on {} — moving on",
-                    self.dx_call,
-                    self.step_attempts,
-                    self.active_tx.label()
-                );
-                self.tx_enabled = false;
-                self.clear_dx();
-                return Some(reason);
-            }
         }
-        None
+    }
+
+    /// The current step has used all its TX turns (no more may be sent).
+    pub fn attempts_exhausted(&self) -> bool {
+        self.max_step_attempts > 0
+            && self.step_attempts >= self.max_step_attempts
+            && matches!(
+                self.stage,
+                QsoStage::Calling | QsoStage::ReportSent | QsoStage::RReportSent
+            )
+    }
+
+    /// Once the last reply slot has passed with no answer: halt TX, clear the DX and say why.
+    pub fn give_up_if_exhausted(&mut self) -> Option<String> {
+        if !self.attempts_exhausted() {
+            return None;
+        }
+        let reason = format!(
+            "{} no reply after {} attempts on {} — moving on",
+            self.dx_call,
+            self.step_attempts,
+            self.active_tx.label()
+        );
+        self.tx_enabled = false;
+        self.clear_dx();
+        Some(reason)
     }
 
     /// Log now if both reports have been exchanged (we hold theirs and have sent ours).
@@ -799,8 +811,8 @@ mod tests {
         seq.start_reply_to_cq("K1ABC", Some("FN42"), -10, 1400.0, true);
 
         // 2 attempts on Tx1 -> still calling
-        assert!(seq.on_tx_slot_completed().is_none());
-        assert!(seq.on_tx_slot_completed().is_none());
+        seq.on_tx_slot_completed();
+        seq.on_tx_slot_completed();
         assert!(seq.tx_enabled);
         assert_eq!(seq.step_attempts, 2);
 
@@ -810,9 +822,12 @@ mod tests {
         assert_eq!(seq.step_attempts, 0);
 
         // 3 unanswered attempts on Tx3 -> moves on (halts TX and clears DX)
-        assert!(seq.on_tx_slot_completed().is_none());
-        assert!(seq.on_tx_slot_completed().is_none());
-        let reason = seq.on_tx_slot_completed().expect("should move on after 3 attempts");
+        seq.on_tx_slot_completed();
+        seq.on_tx_slot_completed();
+        assert!(seq.give_up_if_exhausted().is_none());
+        seq.on_tx_slot_completed();
+        assert!(seq.attempts_exhausted() && !seq.dx_call.is_empty(), "waits for the reply slot");
+        let reason = seq.give_up_if_exhausted().expect("should move on after 3 attempts");
         assert!(reason.contains("K1ABC") && reason.contains("Tx3"));
         assert!(!seq.tx_enabled);
         assert!(seq.dx_call.is_empty());
