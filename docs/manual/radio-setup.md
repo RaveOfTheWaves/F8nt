@@ -10,6 +10,10 @@ Pick one backend with `--radio` (or choose it in the first-run wizard). All exam
 | Direct soundcard | `audio` / `vox` | Any radio with VOX, no CAT |
 | Simulator | `sim` | Trying F8nt with no hardware |
 
+## Soundcard names
+
+`--audio-in` / `--audio-out` match part of a device name. If a device you name is **not found**, that direction is disabled and the log says so; F8nt does not fall back to the system default. With no name given, the default device is used. 44.1 kHz and 48 kHz devices both work.
+
 ## TCI (Default — ExpertSDR3 / SunSDR2 / Thetis)
 
 Enable the TCI server in ExpertSDR3 / Thetis (default `ws://127.0.0.1:50001`), then launch:
@@ -69,6 +73,8 @@ cargo run --release -- --call W1AW --grid FN31 --radio audio \
 
 `--radio vox` is an alias for `--radio audio`.
 
+If `rigctld` stops answering (more than 0.8 s for a reply), F8nt reconnects. A transmission in progress is abandoned and the radio unkeyed, and anything queued while disconnected is dropped, not sent late.
+
 ## Built-in RF simulator (No Radio Hardware Needed)
 
 Try the full decoder, waterfall, QSO sequencer, and call queue offline:
@@ -89,6 +95,8 @@ F8nt talks to SmartSDR directly: UDP 4992 discovery, the TCP/IP control channel,
 ```bash
 cargo run --release -- --call W1AW --grid FN31 --radio flex --flex-host auto --flex-slice 0 --flex-dax-ch 1
 ```
+
+F8nt transmits only while its slice is the radio's transmit slice ([details](safety.md#when-f8nt-will-not-transmit)).
 
 See the [FlexRadio API notes](../FLEXRADIO-API.md) for the protocol details, MultiFLEX binding (`--flex-client-id`) and headless GUI mode (`--flex-gui`).
 

@@ -105,7 +105,7 @@ Notes on the last four sorts:
 ## Removing entries
 
 - **By hand**: `x` or `Delete` removes the highlighted entry; `X` twice clears the queue; `:del CALL` and `:clear [BAND/MODE]` also work.
-- **After N calls** (`m`, `:queue-max-calls N`, `--queue-max-calls`): a station is removed once you've called it N times without a QSO.
+- **After N calls** (`m`, `:queue-max-calls N`, `--queue-max-calls`): a station is removed once you've called it N times without a QSO. A call counts only when F8nt actually transmits to it.
 - **If unheard** (`t`, `:queue-expire SEC`, `--queue-expire`): a station is removed if F8nt hasn't decoded anything from it for that long.
 - The active target is never removed mid-attempt, and every automatic removal is written to the event log.
 - A station is removed automatically when you log a QSO with it.
@@ -125,13 +125,17 @@ Lists the CQs heard recently on this band and mode, newest first. The columns ar
 
 ## Watchdogs
 
-- **TX turns** (`--tx-turns`, `n` key): max transmissions per QSO step before F8nt gives up and moves on.
+- **TX turns** (`--tx-turns`, `n` key): max transmissions per QSO step before F8nt gives up and moves on. It first listens to the slot that could answer the last one.
+- **Repeat limits:** your `RR73` or `73` is sent at most three times in a QSO, and a courtesy 73 at most three times per station.
+- **Giving up twice:** after F8nt has given up on a station twice, it stops answering that station automatically for 10 minutes. You can still call it yourself.
 - **Silence timeout** (`--silence-timeout`): drops the active station if nothing is heard from it for this long.
 - A skipped or timed-out station gets a short cooldown before it can be picked again.
 
 ## Persistence
 
 Queues, levers, worked-before history, and each entry's last SNR, grid and last-heard time are saved to the queue state file (`--state-file`) and restored on start.
+
+Calling a station yourself or calling CQ takes over from the queue's current target. A queued station that calls you is picked up as your QSO only while TX is enabled.
 
 [← Manual index](README.md)
 
@@ -145,6 +149,7 @@ Stations that call **you** (a grid, report or R-report addressed to your callsig
 - If answering a caller runs out of TX turns (`n`) without a reply, they go back on the machine marked `tried`, and F8nt answers again only once they call again.
 - A caller who stays silent for 5 minutes is dropped. Closing messages (`RR73`, `RRR`, `73`) never go on the machine, and stations you have already worked today on this band are skipped. At most 12 callers are kept.
 - **On/off is remembered**: switch it with `W` or `:am on|off`, then `:save` writes `no_answering_machine` to `config.json`, so the choice survives a restart. `--no-answering-machine` starts a session with it off. Callers waiting in the pane are never saved.
+- While TX is [halted](safety.md#halting), callers wait here and are not answered.
 - A current QSO is never interrupted automatically. To jump the line yourself, focus the pane (`Tab`) and press `Enter`.
 
 | Key / command | Action |

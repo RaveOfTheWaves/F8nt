@@ -17,7 +17,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:queue-mode [pounce\|hunt]` | Set (or toggle) the queue calling mode; aliases `:pounce`, `:hunt`; `--queue-mode` |
 | `:heard [on\|off\|clear]` (aliases `:heard-me`, `:heardme`) | Heard Me: status, start/stop the PSK Reporter MQTT subscription for your call, or clear the list; `:save` persists on/off; key `B` opens the screen |
 | `:arm` / `:disarm` | Arm or disarm automatic queue replies |
-| `:halt` | Immediately abort TX and clear active target |
+| `:halt` | Immediately abort TX and clear active target; TX [stays halted](safety.md#halting) until you resume it |
 | `:drop` | Drop active QSO and return to ARMED queue or CQ mode |
 | `:skip` | Skip the active queued station and rotate |
 | `:cq [DIRECTIVE]` | Start calling CQ (optional directive, e.g. `:cq DX` or `:cq POTA`) |

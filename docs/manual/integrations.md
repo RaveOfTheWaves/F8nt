@@ -10,6 +10,8 @@ Every completed QSO is appended to the ADIF file (`--adif`, default `~/.config/f
 - FT8 is logged as `MODE=FT8`; FT4 as `MODE=MFSK` with `SUBMODE=FT4` (ADIF 3.1.4).
 - When a QSO is logged, a green banner appears in the Active QSO pane and the screen flashes briefly.
 
+If a record can't be written to the ADIF file, the status bar says so and the event log file keeps the full record on an `UNSAVED ADIF:` line. The station is still marked as worked (and still uploaded to QRZ).
+
 ## QRZ Logbook upload
 
 Set your QRZ Logbook API key and every logged QSO is uploaded in the background (the TUI never waits on the network):
@@ -21,6 +23,17 @@ Set your QRZ Logbook API key and every logged QSO is uploaded in the background 
 ```
 
 Or pass `--qrz-api-key`. The result appears in the event log and in the logged banner (`QRZ …`, `QRZ ✔`, `QRZ ✘fail`).
+
+**Retries and pending uploads.** An upload QRZ has not yet accepted is kept in a file next to your ADIF log (`f8nt.adi.qrz-pending.json` by default), so it survives a restart. The file never contains your API key.
+
+| What happens | What F8nt does |
+|--------------|----------------|
+| Network error, timeout, or server error | Retries after 30 s, doubling up to every 30 minutes |
+| QRZ refuses the **API key** | Holds every pending upload until you set a different key with `:qrz-key`. After a restart the configured key is tried once |
+| QRZ rejects the **record** | Does not retry. The contact is still in your ADIF log |
+| QRZ already has the record | Counts it as uploaded |
+
+Without a key, pending uploads are kept until one is set.
 
 The key is stored in plain text in `~/.config/f8nt/config.json`, outside the repository. F8nt saves that file readable only by you, and `config.json` is git-ignored. Never commit it.
 

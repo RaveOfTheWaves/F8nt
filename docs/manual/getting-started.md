@@ -27,6 +27,9 @@ f8nt --no-setup     # skip the first-run wizard
 | Settings (may contain your QRZ key) | `~/.config/f8nt/config.json` |
 | QSO log (ADIF) | `~/.config/f8nt/f8nt.adi` |
 | Queue state | `~/.config/f8nt/f8nt-queue-state.json` |
+| Pending QRZ uploads | next to the ADIF log, `f8nt.adi.qrz-pending.json` |
+
+If the config, queue state or pending-upload file can't be read, F8nt keeps a copy with `.bad` added to its name. An unreadable config is not overwritten on exit.
 
 Override with `--config`, `--adif` and `--state-file`. Settings changes made in the TUI are only written when you run `:save` (or on exit for the basic preferences).
 
@@ -42,7 +45,7 @@ F8nt is a compiled program: code changes need a rebuild and restart. Settings ty
 4. Choose how the armed queue calls with `P` (or `:queue-mode pounce|hunt`):
    - **Pounce** (default): reply only when a fresh CQ from a queued station is heard.
    - **Hunt**: keep calling queued stations still on the roster, working down the queue without waiting for a new CQ. Recent CQs becomes a general **Heard** list, and switching mode clears it to rebuild fresh. A `[HUNT]` pill shows in the top bar. Stations never heard on the current band and mode are skipped; see [Pounce / Hunt modes](call-queue.md#how-it-picks-stations).
-5. `H` or `Esc` halts transmission immediately. Stay attended at the radio.
+5. `H` or `Esc` halts transmission immediately, and it [stays halted](safety.md#halting) until you resume. Stay attended at the radio.
 
 The most-used keys are collected in [Quick keys](keybindings.md#quick-keys).
 
