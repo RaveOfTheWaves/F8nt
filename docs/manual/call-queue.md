@@ -109,6 +109,7 @@ Notes on the last four sorts:
 - **If unheard** (`t`, `:queue-expire SEC`, `--queue-expire`): a station is removed if F8nt hasn't decoded anything from it for that long.
 - The active target is never removed mid-attempt, and every automatic removal is written to the event log.
 - A station is removed automatically when you log a QSO with it.
+- **On a band change** the queue is cleared, except entries added for the new band; see [Changing bands](#changing-bands).
 
 ## Recent CQs pane (Heard in hunt mode)
 

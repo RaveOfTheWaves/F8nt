@@ -21,8 +21,8 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:drop` | Drop active QSO and return to ARMED queue or CQ mode |
 | `:skip` | Skip the active queued station and rotate |
 | `:cq [DIRECTIVE]` | Start calling CQ (optional directive, e.g. `:cq DX` or `:cq POTA`) |
-| `:freq <Hz\|kHz\|MHz>` | QSY dial frequency (auto-detects MHz/kHz/Hz, e.g. `:freq 14.074` or `:freq 14074000`) |
-| `:band <BAND>` | QSY to a band preset (e.g. `:band 40m`) |
+| `:freq <Hz\|kHz\|MHz>` | QSY dial frequency (auto-detects MHz/kHz/Hz, e.g. `:freq 14.074` or `:freq 14074000`). A new band [clears the panes and queue](call-queue.md#changing-bands) |
+| `:band <BAND>` | QSY to a band preset (e.g. `:band 40m`). [Clears the panes and queue](call-queue.md#changing-bands) |
 | `:mode <ft8\|ft4>` | Switch digital mode (`ft8` or `ft4`) |
 | `:tx-freq <HZ\|auto>` / `:rx-freq <HZ>` | Set TX or RX audio offset in Hz (`200..2800`), or `auto` for clear TX spot |
 | `:clear-freq` (aliases `:rec-freq`, `:auto-tx`) | Jump TX audio offset to the recommended clearest frequency (refreshed once per slot) |
