@@ -1150,6 +1150,7 @@ impl App {
                 }
             }
             ModalState::HeardMe { sel } => self.handle_heard_key(key, sel),
+            ModalState::Sort { sel } => self.handle_sort_key(key, sel),
             ModalState::Command { input } => self.handle_command_key(key, input),
             ModalState::AddCall { call, note, band, mode, field_idx } => {
                 self.handle_add_key(key, call, note, band, mode, field_idx)
@@ -1285,7 +1286,7 @@ impl App {
                 let ttl = self.queue.step_cq_ttl(if c == ']' { 1 } else { -1 });
                 self.status_msg = Some(format!("Recent CQs retention: {}", fmt_retention(ttl)));
             }
-            '0'..='7' if self.focused == Pane::Queue => {
+            '0'..='9' if self.focused == Pane::Queue => {
                 if let Some(s) = QueueSort::from_digit(c) {
                     self.set_queue_sort(s);
                 }
@@ -1350,6 +1351,10 @@ impl App {
                 self.status_msg = Some("calling CQ".into());
             }
             'S' => self.skip_current(),
+            's' => {
+                let sel = QueueSort::ALL.iter().position(|s| *s == self.queue.sort).unwrap_or(0);
+                self.modal = ModalState::Sort { sel };
+            }
             'E' => {
                 self.qso.tx_even = !self.qso.tx_even;
                 self.status_msg = Some(format!("TX {} slots", if self.qso.tx_even { "even" } else { "odd" }));
@@ -1412,6 +1417,44 @@ impl App {
             ':' => self.modal = ModalState::Command { input: String::new() },
             '?' => self.modal = ModalState::Help,
             _ => {}
+        }
+    }
+
+    /// Keys inside the queue sort pop-up.
+    fn handle_sort_key(&mut self, key: KeyEvent, sel: usize) {
+        let last = QueueSort::ALL.len() - 1;
+        let mut new_sel = sel.min(last);
+        let picked = match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('s') => {
+                self.modal = ModalState::None;
+                return;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                new_sel = (new_sel + 1) % (last + 1);
+                None
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                new_sel = new_sel.checked_sub(1).unwrap_or(last);
+                None
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                new_sel = 0;
+                None
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                new_sel = last;
+                None
+            }
+            KeyCode::Enter => Some(QueueSort::ALL[new_sel]),
+            KeyCode::Char(c) => QueueSort::from_digit(c),
+            _ => None,
+        };
+        match picked {
+            Some(s) => {
+                self.modal = ModalState::None;
+                self.set_queue_sort(s);
+            }
+            None => self.modal = ModalState::Sort { sel: new_sel },
         }
     }
 
@@ -2038,7 +2081,7 @@ impl App {
                 None => format!("usage: {cmd} CALL"),
             },
             "sort" => match args.first() {
-                None => format!("Queue sort: {} (usage: :sort manual|called-low|called-high|loud|soft|near|far)", self.queue.sort.label()),
+                None => format!("Queue sort: {} (usage: :sort manual|called-low|called-high|loud|soft|near|far|lever|recent|oldest; key s opens the list)", self.queue.sort.label()),
                 Some(n) => match QueueSort::from_name(n) {
                     Some(s) => {
                         self.set_queue_sort(s);

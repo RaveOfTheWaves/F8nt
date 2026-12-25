@@ -159,6 +159,8 @@ pub enum ModalState {
     Help,
     /// Full-screen "who is hearing me" list + world map (selected row index).
     HeardMe { sel: usize },
+    /// Queue sort picker pop-up (selected row index into `QueueSort::ALL`).
+    Sort { sel: usize },
 }
 
 /// Data for the Heard Me screen (only built while it is open).

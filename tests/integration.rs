@@ -606,3 +606,25 @@ fn answering_machine_parks_callers_and_beats_the_queue() {
     assert_eq!(app.focused, Pane::RecentCqs);
     app.shutdown();
 }
+
+#[test]
+fn s_opens_sort_window_and_picks_an_option() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use f8nt::queue::QueueSort;
+    use f8nt::view::ModalState;
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut app = make_app(&dir, &[]);
+    let press = |app: &mut App, c: KeyCode| app.handle_key(KeyEvent::new(c, KeyModifiers::NONE));
+    press(&mut app, KeyCode::Char('s'));
+    assert!(matches!(app.snapshot().modal, ModalState::Sort { sel: 0 }));
+    press(&mut app, KeyCode::Up); // wraps to the last entry
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.snapshot().queue_sort, QueueSort::HeardOldest);
+    assert!(matches!(app.snapshot().modal, ModalState::None));
+    press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Char('8'));
+    assert_eq!(app.snapshot().queue_sort, QueueSort::HeardNewest);
+    press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.snapshot().queue_sort, QueueSort::HeardNewest);
+}

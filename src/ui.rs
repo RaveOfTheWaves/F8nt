@@ -77,6 +77,7 @@ pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
             field_idx,
         } => render_add_call_modal(frame, area, call, note, band, mode, *field_idx),
         ModalState::Help => render_help_modal(frame, area),
+        ModalState::Sort { sel } => render_sort_modal(frame, area, snap.queue_sort, *sel),
         ModalState::HeardMe { sel } => crate::heard_ui::render_heard_screen(frame, area, snap, *sel),
     }
 
@@ -1263,18 +1264,16 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         frame.render_widget(Paragraph::new(rules), rules_area);
     }
 
-    // Bottom index row: sort options (active one highlighted) + clear.
-    let mut footer: Vec<Span> = Vec::new();
-    for (i, s) in QueueSort::ALL.iter().enumerate() {
-        let style = if *s == snap.queue_sort {
-            Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(Color::Gray)
-        };
-        footer.push(Span::styled(format!("{i}:{}", s.label()), style));
-        footer.push(Span::raw(" "));
-    }
-    footer.push(Span::styled("X:Clear", Style::default().fg(Color::Red)));
+    // Bottom row: current sort (key opens the full list) + clear.
+    let footer: Vec<Span> = vec![
+        Span::styled("s:Sort ", Style::default().fg(Color::Gray)),
+        Span::styled(
+            snap.queue_sort.label(),
+            Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled("X:Clear", Style::default().fg(Color::Red)),
+    ];
     if footer_rows > 0 {
         frame.render_widget(Paragraph::new(Line::from(footer)), footer_area);
     }
@@ -1626,6 +1625,46 @@ fn centered_rect(max_w: u16, max_h: u16, area: Rect) -> Rect {
     Rect::new(x, y, w, h)
 }
 
+fn render_sort_modal(frame: &mut Frame, area: Rect, current: QueueSort, sel: usize) {
+    let popup = centered_rect(44, QueueSort::ALL.len() as u16 + 3, area);
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow))
+        .title(Span::styled(
+            " Queue Sort (= calling order) ",
+            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let list_area = Rect { height: inner.height.saturating_sub(1), ..inner };
+    let hint_area = Rect { y: inner.y + list_area.height, height: inner.height - list_area.height, ..inner };
+
+    let items: Vec<ListItem> = QueueSort::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let mark = if *s == current { "\u{25cf}" } else { " " };
+            let color = if *s == current { Color::Cyan } else { Color::White };
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("{mark} {i} {:<8}", s.label()), Style::default().fg(color)),
+                Span::styled(s.describe(), Style::default().fg(Color::Gray)),
+            ]))
+        })
+        .collect();
+    let list = List::new(items)
+        .highlight_symbol("\u{25b6} ")
+        .highlight_style(outline_style(true));
+    let mut state = ListState::default();
+    state.select(Some(sel));
+    frame.render_stateful_widget(list, list_area, &mut state);
+    frame.render_widget(
+        Paragraph::new(" j/k move  Enter/0-9 pick  Esc close")
+            .style(Style::default().fg(Color::DarkGray)),
+        hint_area,
+    );
+}
+
 fn render_add_call_modal(
     frame: &mut Frame,
     area: Rect,
@@ -1722,7 +1761,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  T or Space / H    Toggle TX Enable  |  Halt TX + Disarm (Esc: Halt)"),
         Line::from("  C / S             Call CQ (Tx6)     |  Skip active queued target"),
         Line::from("  a / d (or Del)    Add call modal    |  Drop QSO (or del queue item)"),
-        Line::from("  0-7 / :sort       Queue: sort = call order (Manual/Called/Loud/Near/Lever)"),
+        Line::from("  s or 0-9 / :sort  Queue: sort window / pick sort (= calling order)"),
         Line::from("  x / X x2 / m / t  Queue: remove | clear all | max calls | unheard"),
         Line::from("  h / [ ] / a       Recent CQs: hide logged | retention | queue +/-"),
         Line::from("  [ or K / ] or J   Move selected queue entry up / down"),
@@ -2265,5 +2304,18 @@ mod tests {
         assert!(text.contains("OUT:45%"), "missing idle drive percent");
         assert!(!text.contains("0.0W"), "still shows 0.0W");
         assert!(!text.contains("DRV:45%"), "duplicate drive pill");
+    }
+
+    #[test]
+    fn sort_window_lists_every_option() {
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let snap = sample_snapshot(ModalState::Sort { sel: 8 });
+        terminal.draw(|f| render(f, &snap)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Queue Sort"), "missing title");
+        for s in QueueSort::ALL {
+            assert!(text.contains(s.describe()), "missing {}", s.label());
+        }
     }
 }

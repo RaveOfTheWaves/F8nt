@@ -90,10 +90,14 @@ pub enum QueueSort {
     Far,
     /// Highest CQ-directive lever weight first (see `:lever`).
     Lever,
+    /// Most recently heard first.
+    HeardNewest,
+    /// Longest since heard first.
+    HeardOldest,
 }
 
 impl QueueSort {
-    pub const ALL: [QueueSort; 8] = [
+    pub const ALL: [QueueSort; 10] = [
         QueueSort::Manual,
         QueueSort::CalledLow,
         QueueSort::CalledHigh,
@@ -102,6 +106,8 @@ impl QueueSort {
         QueueSort::Near,
         QueueSort::Far,
         QueueSort::Lever,
+        QueueSort::HeardNewest,
+        QueueSort::HeardOldest,
     ];
 
     pub fn label(self) -> &'static str {
@@ -114,10 +120,28 @@ impl QueueSort {
             QueueSort::Near => "Near",
             QueueSort::Far => "Far",
             QueueSort::Lever => "Lever",
+            QueueSort::HeardNewest => "Recent",
+            QueueSort::HeardOldest => "Oldest",
         }
     }
 
-    /// Digit key (`0`..`7`) that selects this sort in the Queue pane.
+    /// One-line explanation shown in the sort window.
+    pub fn describe(self) -> &'static str {
+        match self {
+            QueueSort::Manual => "your own order",
+            QueueSort::CalledLow => "fewest calls first",
+            QueueSort::CalledHigh => "most calls first",
+            QueueSort::Loudest => "strongest signal first",
+            QueueSort::Softest => "weakest signal first",
+            QueueSort::Near => "nearest first",
+            QueueSort::Far => "farthest first",
+            QueueSort::Lever => "CQ lever weight",
+            QueueSort::HeardNewest => "last heard soonest",
+            QueueSort::HeardOldest => "last heard longest ago",
+        }
+    }
+
+    /// Digit key (`0`..`9`) that selects this sort in the Queue pane.
     pub fn from_digit(c: char) -> Option<Self> {
         c.to_digit(10).and_then(|d| Self::ALL.get(d as usize).copied())
     }
@@ -132,6 +156,8 @@ impl QueueSort {
             "near" | "nearest" | "5" => Some(QueueSort::Near),
             "far" | "farthest" | "6" => Some(QueueSort::Far),
             "lever" | "levers" | "7" => Some(QueueSort::Lever),
+            "recent" | "newest" | "soonest" | "8" => Some(QueueSort::HeardNewest),
+            "oldest" | "longest" | "stale" | "9" => Some(QueueSort::HeardOldest),
             _ => None,
         }
     }
@@ -532,6 +558,11 @@ impl CallQueue {
             QueueSort::Lever => {
                 out.sort_by_key(|(_, e)| std::cmp::Reverse(self.lever_weight_of(&e.call).unwrap_or(0)));
             }
+            // Never-heard entries go last in both directions.
+            QueueSort::HeardNewest => {
+                out.sort_by_key(|(_, e)| std::cmp::Reverse(e.last_heard_unix.unwrap_or(0)));
+            }
+            QueueSort::HeardOldest => out.sort_by_key(|(_, e)| e.last_heard_unix.unwrap_or(u64::MAX)),
             QueueSort::Far => out.sort_by(|(_, a), (_, b)| {
                 let (da, db) = (dist(a), dist(b));
                 match (da, db) {
@@ -1343,5 +1374,29 @@ mod tests {
             q.on_tx_turn_completed(),
             Some(QueueAction::HaltAndRotate { .. })
         ));
+    }
+
+    #[test]
+    fn last_heard_sorts_newest_and_oldest_first() {
+        let mut q = CallQueue::new(3, 90, 600, false, false);
+        for c in ["K1AAA", "K2BBB", "K3CCC"] {
+            q.add(c, "", QueueKey::new("20M", "FT8"));
+        }
+        for list in q.queues.values_mut() {
+            for e in list.iter_mut() {
+                e.last_heard_unix = match e.call.as_str() {
+                    "K1AAA" => Some(100),
+                    "K2BBB" => Some(300),
+                    _ => None,
+                };
+            }
+        }
+        let calls = |q: &CallQueue| -> Vec<String> {
+            q.flat_entries().into_iter().map(|(_, e)| e.call).collect()
+        };
+        q.sort = QueueSort::HeardNewest;
+        assert_eq!(calls(&q), ["K2BBB", "K1AAA", "K3CCC"]);
+        q.sort = QueueSort::HeardOldest;
+        assert_eq!(calls(&q), ["K1AAA", "K2BBB", "K3CCC"]);
     }
 }
