@@ -757,6 +757,12 @@ impl CallQueue {
         true
     }
 
+    /// Forget every station heard (queues are kept); used when the band changes.
+    pub fn clear_heard(&mut self) {
+        self.recent_cqs.clear();
+        self.finishing.clear();
+    }
+
     /// Hunt mode: record any station heard transmitting (not only CQs) so it can be called.
     /// An existing CQ entry keeps its directive and message and just gets refreshed.
     #[allow(clippy::too_many_arguments)]

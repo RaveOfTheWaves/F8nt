@@ -116,6 +116,8 @@ pub struct App {
     safety_backoffs: u8,
     /// Queue pane shows only the current band/mode, without the band/mode tags.
     single_band: bool,
+    /// Last known band (never "ANY" once set), to notice band changes.
+    last_band: &'static str,
     /// The answering-machine caller being worked, so it can go back on the list if it fails.
     am_active: Option<crate::answering::AmEntry>,
     /// When the current transmission began (for the key-down grace period).
@@ -227,6 +229,7 @@ impl App {
             safety_alert_dismissed: false,
             safety_backoffs: 0,
             single_band: cfg.single_band,
+            last_band: "ANY",
             am_active: None,
             tx_active_since: None,
             logged: None,
@@ -364,7 +367,14 @@ impl App {
             }
         }
 
+        self.check_band_change();
+
         while let Ok(batch) = self.decoder.result_rx.try_recv() {
+            // A decode that was still running when the band changed belongs to the old band.
+            let band = freq_to_band(batch.dial_freq_hz);
+            if self.last_band != "ANY" && band != self.last_band {
+                continue;
+            }
             self.process_batch(batch);
         }
 
@@ -1198,6 +1208,41 @@ impl App {
     }
 
     /// First press arms, second consecutive press clears Band Activity.
+    /// Start the panes fresh when the band changes, however it changed (command or radio).
+    /// Saved queues and the logbook are kept.
+    fn check_band_change(&mut self) {
+        let band = self.cur_band();
+        if band == "ANY" || band == self.last_band {
+            return;
+        }
+        let first = self.last_band == "ANY";
+        self.last_band = band;
+        if first {
+            return;
+        }
+        self.halt_tx_now();
+        self.return_to_cq = false;
+        self.qso.clear_dx();
+        self.queue.clear_active();
+        self.queue.clear_heard();
+        self.am.clear();
+        self.am_active = None;
+        self.pending_73.clear();
+        self.awaiting_final = None;
+        self.decodes.clear();
+        self.dsp.reset_audio();
+        self.rec_tx_freq = None;
+        self.decode_sel = 0;
+        self.queue_sel = 0;
+        self.cq_sel = 0;
+        self.am_sel = 0;
+        if self.focused == Pane::Answering {
+            self.focused = Pane::Queue;
+        }
+        self.log(format!("band changed to {band} — panes cleared, TX off"));
+        self.status_msg = Some(format!("{band}: panes cleared, TX off (T to enable)"));
+    }
+
     fn clear_activity_confirm(&mut self) {
         if self.clear_armed {
             self.clear_armed = false;
@@ -2860,6 +2905,26 @@ mod safety_tests {
         turn(&mut a);
         assert_eq!(a.qso.dx_call, "N0REX");
         assert!(a.am.is_empty() && a.qso.tx_enabled);
+    }
+
+    #[test]
+    fn band_change_clears_panes_but_keeps_the_queue() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &["--band", "20m"]);
+        a.radio_state.dial_freq_hz = 14_074_000;
+        a.check_band_change();
+        a.apply_command("add K1ABC");
+        a.am.observe("N0REX", &DirectedPayload::Report(1), -5, 1000.0, true, Instant::now());
+        a.queue.on_decode_cq("W1AW", None, None, "CQ W1AW".into(), -5, 0.0, 900.0, "20M", "FT8", true, Instant::now());
+        a.qso.start_reply_to_cq("W1AW", None, -5, 900.0, true);
+        a.check_band_change(); // same band: nothing happens
+        assert_eq!(a.am.len(), 1);
+        a.radio_state.dial_freq_hz = 7_074_000;
+        a.check_band_change();
+        assert!(a.am.is_empty() && a.decodes.is_empty() && a.qso.dx_call.is_empty());
+        assert!(!a.qso.tx_enabled);
+        assert!(a.queue.sorted_recent_cqs(Instant::now()).is_empty());
+        assert_eq!(a.queue.flat_entries().len(), 1);
     }
 
     #[test]

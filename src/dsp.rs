@@ -295,6 +295,13 @@ impl RxDsp {
         }
     }
 
+    /// Forget buffered audio and the waterfall (after a band change).
+    pub fn reset_audio(&mut self) {
+        self.slot_buf.clear();
+        self.waterfall.clear();
+        self.spectrum.clear();
+    }
+
     pub fn set_mode(&mut self, mode: Mode) {
         if self.mode != mode {
             self.mode = mode;
