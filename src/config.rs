@@ -253,6 +253,10 @@ pub struct Config {
     #[arg(long)]
     pub hide_logged: bool,
 
+    /// With the Lever sort, also call CQs that match a lever even when they are not queued
+    #[arg(long)]
+    pub lever_unqueued: bool,
+
     /// Start with the per-pane helper footers hidden (toggle in the TUI with `F`)
     #[arg(long)]
     pub hide_helpers: bool,

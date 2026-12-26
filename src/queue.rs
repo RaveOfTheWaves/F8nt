@@ -313,6 +313,8 @@ pub struct CallQueue {
     pub then: Option<QueueSort>,
     /// Hide stations already logged today (UTC day) from the Recent CQs pane.
     pub hide_logged: bool,
+    /// Under the Lever sort, also call CQs that match a lever without being queued.
+    pub lever_unqueued: bool,
     /// Remove a queued call after this many calls without a QSO (0 = never).
     pub max_calls: u32,
     /// Remove a queued call not heard for this many seconds (0 = never).
@@ -360,6 +362,7 @@ impl CallQueue {
             sort: QueueSort::Manual,
             then: None,
             hide_logged: false,
+            lever_unqueued: false,
             max_calls: 0,
             expire_s: 0,
             my_grid: String::new(),
@@ -985,7 +988,7 @@ impl CallQueue {
 
     /// Score a candidate CQ: 100_000 - position in the displayed (sorted) queue, so the top
     /// entry is called first. In the Lever sort the score is lever weight first, then position,
-    /// and CQs matching a lever are eligible even when not queued.
+    /// and with `lever_unqueued` CQs matching a lever are eligible even when not queued.
     pub fn score_cq(
         &self,
         cq: &RecentCq,
@@ -1047,8 +1050,8 @@ impl CallQueue {
                     Some(k.clone()),
                 ))
             }
-            // Not queued: only the Lever sort also calls CQs that match a lever.
-            (None, QueueSort::Lever) => {
+            // Not queued: only called under the Lever sort, and only if asked for.
+            (None, QueueSort::Lever) if self.lever_unqueued => {
                 let w = weight? as i64;
                 let dir = cq.directive.as_deref().unwrap_or("");
                 Some((1_000_000 + w * 1_000 - 999, format!("lever {dir}={w}"), None))
@@ -1433,7 +1436,8 @@ mod tests {
         q.sort = QueueSort::Lever;
         assert_eq!(q.flat_entries()[0].1.call, "W1AW", "pane shows the lever order");
         assert_eq!(pick(&mut q), "W1AW");
-        // Unqueued lever matches are still eligible under the Lever sort once the queue is empty of them.
+        // Unqueued lever matches are called only when switched on.
+        q.lever_unqueued = true;
         q.remove("K1ABC", None);
         q.remove("W1AW", None);
         let p = pick(&mut q);
@@ -1446,6 +1450,7 @@ mod tests {
         q.add("K1ABC", "rare", QueueKey::new("20m", "ft8"));
         q.add("W1AW", "", QueueKey::any());
         q.set_lever("DX", 50);
+        q.lever_unqueued = true;
 
         let now = Instant::now();
         q.on_decode_cq(

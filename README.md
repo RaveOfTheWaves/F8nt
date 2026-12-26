@@ -67,7 +67,7 @@ flowchart TD
         C4 -- no --> C5{"Hunt mode and<br/>queued?"}
         C5 -- no --> C3
         C5 -- yes --> C6([Eligible])
-        C4 -- yes --> C7{"Queued, or Lever sort<br/>and matches a lever?"}
+        C4 -- yes --> C7{"Queued, or Lever sort with<br/>lever-unqueued on and a match?"}
         C7 -- no --> C3
         C7 -- yes --> C6
     end

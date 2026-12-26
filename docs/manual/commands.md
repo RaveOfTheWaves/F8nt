@@ -13,6 +13,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:clear-activity` | Clear the Band Activity list |
 | `:clear [BAND/MODE]` | Clear one `BAND/MODE` queue, or all queues if omitted |
 | `:lever <DIR> [WEIGHT]` | Set a CQ directive lever weight (default `100`, e.g. `:lever DX 50`); it orders the queue only in sort `7:Lever` |
+| `:lever-unqueued [on\|off]` | With the Lever sort, also call [unqueued lever matches](call-queue.md#unqueued-lever-matches) (default off) |
 | `:unlever <DIR>` | Remove a CQ priority lever |
 | `:queue-mode [pounce\|hunt]` | Set (or toggle) the queue calling mode; aliases `:pounce`, `:hunt`; `--queue-mode` |
 | `:heard [on\|off\|clear]` (aliases `:heard-me`, `:heardme`) | Heard Me: status, start/stop the PSK Reporter MQTT subscription for your call, or clear the list; `:save` persists on/off; key `B` opens the screen |

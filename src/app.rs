@@ -208,6 +208,7 @@ impl App {
         );
         queue.my_grid = cfg.normalized_grid();
         queue.hide_logged = cfg.hide_logged;
+        queue.lever_unqueued = cfg.lever_unqueued;
         queue.max_calls = cfg.queue_max_calls;
         queue.expire_s = cfg.queue_expire;
         let (sort, then) = QueueSort::parse_order(&cfg.queue_sort).unwrap_or_default();
@@ -2883,6 +2884,17 @@ impl App {
                 }
                 None => "usage: lever DIR [WEIGHT]".into(),
             },
+            "lever-unqueued" => {
+                match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+                    Some("on" | "1" | "true") => self.queue.lever_unqueued = true,
+                    Some("off" | "0" | "false") => self.queue.lever_unqueued = false,
+                    None => {}
+                    Some(_) => return "usage: lever-unqueued [on|off]".into(),
+                }
+                let state = if self.queue.lever_unqueued { "ON" } else { "OFF" };
+                let note = if self.queue.sort == QueueSort::Lever { "" } else { " (applies in sort 7:Lever)" };
+                format!("call unqueued lever matches: {state}{note}")
+            }
             "unlever" => match args.first() {
                 Some(d) => {
                     self.state_dirty = true;
@@ -3418,6 +3430,7 @@ impl App {
         s.silence_timeout = self.queue.silence_timeout_s;
         s.cq_ttl = self.queue.cq_ttl_s;
         s.hide_logged = self.queue.hide_logged;
+        s.lever_unqueued = self.queue.lever_unqueued;
         s.hide_helpers = !self.show_helpers;
         s.no_answering_machine = self.am.disabled;
         s.single_band = self.single_band;
@@ -4040,6 +4053,18 @@ mod safety_tests {
 
         let again = app(&dir, &["--queue-sort", "final+far"]);
         assert_eq!(again.queue.sort_label(), "Final+Far");
+    }
+
+    #[test]
+    fn lever_unqueued_is_off_by_default_and_persists() {
+        let dir = TempDir::new().unwrap();
+        let config = dir.path().join("c.json");
+        let mut a = app(&dir, &["--config", config.to_str().unwrap()]);
+        assert!(!a.queue.lever_unqueued);
+        assert!(a.apply_command("lever-unqueued maybe").starts_with("usage"));
+        assert!(a.apply_command("lever-unqueued on").contains("ON"));
+        a.apply_command("save");
+        assert!(UserSettings::load(&config).unwrap().lever_unqueued);
     }
 
     #[test]

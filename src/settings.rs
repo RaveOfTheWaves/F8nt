@@ -54,6 +54,8 @@ pub struct UserSettings {
     #[serde(default)]
     pub hide_logged: bool,
     #[serde(default)]
+    pub lever_unqueued: bool,
+    #[serde(default)]
     pub hide_helpers: bool,
     #[serde(default)]
     pub no_answering_machine: bool,
@@ -126,6 +128,7 @@ impl Default for UserSettings {
             qrz_api_key: None,
             psk_reporter: false,
             hide_logged: false,
+            lever_unqueued: false,
             hide_helpers: false,
             no_answering_machine: false,
             single_band: false,
@@ -229,6 +232,7 @@ impl UserSettings {
             qrz_api_key: cfg.qrz_api_key.clone(),
             psk_reporter: cfg.psk_reporter,
             hide_logged: cfg.hide_logged,
+            lever_unqueued: cfg.lever_unqueued,
             hide_helpers: cfg.hide_helpers,
             no_answering_machine: cfg.no_answering_machine,
             single_band: cfg.single_band,
@@ -388,6 +392,9 @@ impl UserSettings {
         if !cli.has("hide_helpers") {
             cfg.hide_helpers = self.hide_helpers;
         }
+        if !cli.has("lever_unqueued") {
+            cfg.lever_unqueued = self.lever_unqueued;
+        }
         if !cli.has("hide_logged") {
             cfg.hide_logged = self.hide_logged;
         }
@@ -440,6 +447,7 @@ mod tests {
         saved.band = Some("40M".into());
         saved.arm = true;
         saved.no_answering_machine = true;
+        saved.lever_unqueued = true;
         saved.save(&path).unwrap();
 
         let loaded = UserSettings::load(&path).unwrap();
@@ -456,6 +464,7 @@ mod tests {
         assert_eq!(cfg1.band.as_deref(), Some("40M"));
         assert!(cfg1.arm);
         assert!(cfg1.no_answering_machine);
+        assert!(cfg1.lever_unqueued);
 
         // Explicit CLI --power 60 and --call W1AW override saved values, others preserved
         let (mut cfg2, ov2) =

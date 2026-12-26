@@ -42,7 +42,7 @@ flowchart TD
         C4 -- no --> C5{"Hunt mode and<br/>queued?"}
         C5 -- no --> C3
         C5 -- yes --> C6([Eligible])
-        C4 -- yes --> C7{"Queued, or Lever sort<br/>and matches a lever?"}
+        C4 -- yes --> C7{"Queued, or Lever sort with<br/>lever-unqueued on and a match?"}
         C7 -- no --> C3
         C7 -- yes --> C6
     end
@@ -88,11 +88,17 @@ The sort is saved in your config by `:save`, and on exit if the config file alre
 | `1` / `2` | Times called, fewest / most first |
 | `3` / `4` | Last SNR, loudest / softest first |
 | `5` / `6` | Distance, nearest / farthest first |
-| `7` | **Lever**: highest CQ-directive lever weight first (`:lever DX 50`), ties in queue order. A station's weight comes from the directive on its latest CQ (`CQ DX K1ABC` is `DX`); stations with no lever count as 0. In this sort, CQs that match a lever are also called when the station is **not** queued |
+| `7` | **Lever**: highest CQ-directive lever weight first (`:lever DX 50`), ties in queue order. A station's weight comes from the directive on its latest CQ (`CQ DX K1ABC` is `DX`); stations with no lever count as 0. By default only queued stations are called; see [Unqueued lever matches](#unqueued-lever-matches) |
 | `8` | **Recent**: last heard soonest first |
 | `9` | **Oldest**: last heard longest ago first |
 | `f` (sort window) | **Final**: stations calling CQ first, then those whose QSO is wrapping up: `73`, `RR73`, `RRR`, R-report |
 | `r` (sort window) | **Random**: shuffled order, worked top down, reshuffled after each pick |
+
+### Unqueued lever matches
+
+With `7:Lever` as the first sort, F8nt can also call CQs that match a lever even though the station is **not** queued. This is **off by default**. Turn it on with `:lever-unqueued on` or `--lever-unqueued`, and keep it with `:save`.
+
+When it is on, an unqueued match is called after queued stations of the same weight and before those with a lower weight, so it can go ahead of stations shown in the queue pane. It has no effect when Lever is only the second sort, or with any other sort.
 
 ### Combining two sorts
 
