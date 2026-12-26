@@ -28,6 +28,9 @@ pub const MAX_DECODES: usize = 300;
 pub const MAX_LOG: usize = 200;
 const FREQ_STEP_HZ: f32 = 50.0;
 const TX_START_WINDOW_S: f64 = 1.5;
+/// How long into a slot to hold a transmission for the previous slot's decode, so that
+/// we answer what was just said. Later than this and we send what we have.
+const DECODE_WAIT_S: f64 = 1.2;
 /// How long to wait for the DX's 73 after sending RR73 (about two of their slots).
 const EVENT_LOG_NAME: &str = "f8nt-events.log";
 const EVENT_LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
@@ -125,6 +128,10 @@ pub struct App {
     safety_backoffs: u8,
     /// Queue pane shows only the current band/mode, without the band/mode tags.
     /// Message slot and DX of the transmission on the air.
+    /// Start time of the slot still being decoded.
+    decode_pending: Option<u32>,
+    /// Our transmissions that began while it was: they belong after its decodes.
+    tx_rows_ahead: usize,
     /// Slot, target and report of the transmission on the air.
     tx_sent: Option<(crate::qso::TxSlot, String, i32)>,
     single_band: bool,
@@ -266,6 +273,8 @@ impl App {
             safety_alert_at: None,
             safety_alert_dismissed: false,
             safety_backoffs: 0,
+            decode_pending: None,
+            tx_rows_ahead: 0,
             tx_sent: None,
             operator_halt: false,
             tx_used: false,
@@ -431,7 +440,12 @@ impl App {
 
         let clock = SlotClock::now(self.mode);
         if let Some(job) = self.dsp.poll_slot_rollover(clock, self.radio_state.dial_freq_hz) {
-            if !self.decoder.submit(job) {
+            let slot = job.utc_sec;
+            self.tx_rows_ahead = 0;
+            if self.decoder.submit(job) {
+                self.decode_pending = Some(slot);
+            } else {
+                self.decode_pending = None;
                 self.log("decoder busy — slot dropped".into());
             }
         }
@@ -439,6 +453,9 @@ impl App {
         self.check_band_change();
 
         while let Ok(batch) = self.decoder.result_rx.try_recv() {
+            if self.decode_pending == Some(batch.utc_sec) {
+                self.decode_pending = None;
+            }
             // A decode that was still running when the band changed belongs to the old band.
             let band = freq_to_band(batch.dial_freq_hz);
             if self.last_band != "ANY" && band != self.last_band {
@@ -1062,6 +1079,11 @@ impl App {
             });
         }
         let added = self.decodes.len().saturating_sub(prev_len);
+        // A late decode: keep the list in slot order, ahead of what we sent meanwhile.
+        let ahead = std::mem::take(&mut self.tx_rows_ahead).min(prev_len);
+        if ahead > 0 {
+            self.decodes[prev_len - ahead..].rotate_left(ahead);
+        }
         self.trim_decodes(at_newest, added);
         // Once per slot (every 15 s in FT8): re-analyze and offer a fresh clear TX frequency.
         self.rec_tx_freq = self.compute_recommended_tx_freq();
@@ -1365,6 +1387,10 @@ impl App {
         {
             return;
         }
+        // Decide what to send only once we have read what they just sent.
+        if self.decode_pending.is_some() && clock.elapsed_s < DECODE_WAIT_S {
+            return;
+        }
         if self.maybe_start_courtesy_73(clock) {
             return;
         }
@@ -1412,6 +1438,10 @@ impl App {
                     call: (!self.qso.dx_call.is_empty()).then(|| self.qso.dx_call.clone()),
                     grid: None,
                 });
+                if self.decode_pending.is_some() {
+                    self.tx_rows_ahead += 1;
+                    self.log_file("decode still running — transmitting without it");
+                }
                 self.trim_decodes(at_newest, 1);
                 self.log(format!("TX {} @ {:.0} Hz: {msg}", self.qso.active_tx.label(), self.qso.tx_freq_hz));
             }
@@ -4065,6 +4095,37 @@ mod safety_tests {
         assert!(a.apply_command("lever-unqueued on").contains("ON"));
         a.apply_command("save");
         assert!(UserSettings::load(&config).unwrap().lever_unqueued);
+    }
+
+    #[test]
+    fn transmission_waits_for_the_decode_and_rows_stay_in_slot_order() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        a.apply_command("cq");
+        a.decode_pending = Some(15);
+        let mut clock = on_air_now(&a);
+        a.maybe_start_tx(clock);
+        assert!(!a.tx_in_progress, "held for the decode");
+
+        // It doesn't arrive in time: send anyway, and file the late rows before ours.
+        clock.elapsed_s = DECODE_WAIT_S + 0.1;
+        a.maybe_start_tx(clock);
+        assert!(a.tx_in_progress);
+        a.process_batch(DecodeBatch {
+            utc_sec: 15,
+            is_even: false,
+            mode: Mode::Ft8,
+            dial_freq_hz: 14_074_000,
+            decodes: vec![ft8_queue_engine::Decode {
+                message: "CQ K1ABC FN42".into(),
+                snr_db: -5,
+                dt_seconds: 0.1,
+                freq_hz: 1000.0,
+                ap_type: 0,
+            }],
+        });
+        let kinds: Vec<bool> = a.decodes.iter().map(|r| r.kind == DecodeKind::MyTx).collect();
+        assert_eq!(kinds, [false, true]);
     }
 
     #[test]
