@@ -1790,7 +1790,8 @@ impl App {
             'X' if self.focused == Pane::Queue => self.clear_queue_confirm(),
             'm' if self.focused == Pane::Queue => {
                 let n = self.queue.cycle_max_calls();
-                self.status_msg = Some(format!("Queue: remove after {}", fmt_max_calls(n)));
+                let hold = if n > 0 { " (applies in 3s)" } else { "" };
+                self.status_msg = Some(format!("Queue: remove after {}{hold}", fmt_max_calls(n)));
             }
             't' if self.focused == Pane::Queue => {
                 let s = self.queue.cycle_expire();

@@ -321,6 +321,8 @@ pub struct CallQueue {
     pub expire_s: u64,
     /// Set while the unheard timeout is being stepped through: it isn't applied yet.
     expire_changed: Option<Instant>,
+    /// The same for the call limit.
+    max_calls_changed: Option<Instant>,
     /// Our own grid, used for distance sorting.
     pub my_grid: String,
 
@@ -352,8 +354,8 @@ pub struct CallQueue {
     active_counted: bool,
 }
 
-/// How long a stepped unheard timeout must be left alone before it removes anything.
-const EXPIRE_HOLD: Duration = Duration::from_secs(3);
+/// How long a stepped removal rule must be left alone before it removes anything.
+const RULE_HOLD: Duration = Duration::from_secs(3);
 
 impl CallQueue {
     pub fn new(
@@ -371,6 +373,7 @@ impl CallQueue {
             max_calls: 0,
             expire_s: 0,
             expire_changed: None,
+            max_calls_changed: None,
             my_grid: String::new(),
             queues: BTreeMap::new(),
             levers: BTreeMap::new(),
@@ -729,6 +732,7 @@ impl CallQueue {
         let s = Self::MAX_CALLS_STEPS;
         let i = s.iter().position(|v| *v == self.max_calls).map(|i| i + 1).unwrap_or(0);
         self.max_calls = s[i % s.len()];
+        self.max_calls_changed = Some(Instant::now());
         self.max_calls
     }
 
@@ -749,12 +753,14 @@ impl CallQueue {
             return Vec::new();
         }
         let active = self.active_call.clone();
-        // Passing through a short timeout on the way to another must not remove anyone.
-        if self.expire_changed.is_some_and(|t| t.elapsed() >= EXPIRE_HOLD) {
-            self.expire_changed = None;
+        // Passing through a strict rule on the way to another must not remove anyone.
+        for changed in [&mut self.expire_changed, &mut self.max_calls_changed] {
+            if changed.is_some_and(|t| t.elapsed() >= RULE_HOLD) {
+                *changed = None;
+            }
         }
         let exp = if self.expire_changed.is_some() { 0 } else { self.expire_s };
-        let max = self.max_calls;
+        let max = if self.max_calls_changed.is_some() { 0 } else { self.max_calls };
         let mut removed = Vec::new();
         for (k, list) in self.queues.iter_mut() {
             list.retain_mut(|e| {
@@ -1633,8 +1639,20 @@ mod tests {
         q.queues.get_mut(&k).unwrap()[0].last_heard_unix = Some(now - 3_600);
         assert!(q.cycle_expire() > 0);
         assert!(q.prune_entries(now).is_empty(), "held while still choosing");
-        q.expire_changed = Some(Instant::now() - EXPIRE_HOLD);
+        q.expire_changed = Some(Instant::now() - RULE_HOLD);
         assert_eq!(q.prune_entries(now).len(), 1);
+    }
+
+    #[test]
+    fn a_stepped_call_limit_waits_before_removing() {
+        let mut q = CallQueue::new(3, 90, 600, false, true);
+        let k = QueueKey::new("20m", "ft8");
+        q.add("K1AAA", "", k.clone());
+        q.queues.get_mut(&k).unwrap()[0].attempts = 2;
+        assert_eq!(q.cycle_max_calls(), 1);
+        assert!(q.prune_entries(unix_now_s()).is_empty(), "held while still choosing");
+        q.max_calls_changed = Some(Instant::now() - RULE_HOLD);
+        assert_eq!(q.prune_entries(unix_now_s()).len(), 1);
     }
 
     #[test]
