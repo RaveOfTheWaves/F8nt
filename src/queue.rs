@@ -319,6 +319,8 @@ pub struct CallQueue {
     pub max_calls: u32,
     /// Remove a queued call not heard for this many seconds (0 = never).
     pub expire_s: u64,
+    /// Set while the unheard timeout is being stepped through: it isn't applied yet.
+    expire_changed: Option<Instant>,
     /// Our own grid, used for distance sorting.
     pub my_grid: String,
 
@@ -350,6 +352,9 @@ pub struct CallQueue {
     active_counted: bool,
 }
 
+/// How long a stepped unheard timeout must be left alone before it removes anything.
+const EXPIRE_HOLD: Duration = Duration::from_secs(3);
+
 impl CallQueue {
     pub fn new(
         tx_turn_limit: u32,
@@ -365,6 +370,7 @@ impl CallQueue {
             lever_unqueued: false,
             max_calls: 0,
             expire_s: 0,
+            expire_changed: None,
             my_grid: String::new(),
             queues: BTreeMap::new(),
             levers: BTreeMap::new(),
@@ -731,6 +737,7 @@ impl CallQueue {
         let s = Self::EXPIRE_STEPS_S;
         let i = s.iter().position(|v| *v == self.expire_s).map(|i| i + 1).unwrap_or(0);
         self.expire_s = s[i % s.len()];
+        self.expire_changed = Some(Instant::now());
         self.expire_s
     }
 
@@ -742,7 +749,12 @@ impl CallQueue {
             return Vec::new();
         }
         let active = self.active_call.clone();
-        let (max, exp) = (self.max_calls, self.expire_s);
+        // Passing through a short timeout on the way to another must not remove anyone.
+        if self.expire_changed.is_some_and(|t| t.elapsed() >= EXPIRE_HOLD) {
+            self.expire_changed = None;
+        }
+        let exp = if self.expire_changed.is_some() { 0 } else { self.expire_s };
+        let max = self.max_calls;
         let mut removed = Vec::new();
         for (k, list) in self.queues.iter_mut() {
             list.retain_mut(|e| {
@@ -1610,6 +1622,19 @@ mod tests {
         assert_eq!(q.then, None);
         assert_eq!(QueueSort::parse_order("final bogus"), None);
         assert_eq!(QueueSort::parse_order("final far loud"), None);
+    }
+
+    #[test]
+    fn a_stepped_unheard_timeout_waits_before_removing() {
+        let mut q = CallQueue::new(3, 90, 600, false, true);
+        let k = QueueKey::new("20m", "ft8");
+        q.add("K1AAA", "", k.clone());
+        let now = unix_now_s();
+        q.queues.get_mut(&k).unwrap()[0].last_heard_unix = Some(now - 3_600);
+        assert!(q.cycle_expire() > 0);
+        assert!(q.prune_entries(now).is_empty(), "held while still choosing");
+        q.expire_changed = Some(Instant::now() - EXPIRE_HOLD);
+        assert_eq!(q.prune_entries(now).len(), 1);
     }
 
     #[test]

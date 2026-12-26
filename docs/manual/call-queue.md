@@ -131,7 +131,7 @@ Notes on the last four sorts:
 
 - **By hand**: `x` or `Delete` removes the highlighted entry; `X` twice clears the queue; `:del CALL` and `:clear [BAND/MODE]` also work.
 - **After N calls** (`m`, `:queue-max-calls N`, `--queue-max-calls`): a station is removed once you've called it N times without a QSO. A call counts only when F8nt actually transmits to it.
-- **If unheard** (`t`, `:queue-expire SEC`, `--queue-expire`): a station is removed if F8nt hasn't decoded anything from it for that long.
+- **If unheard** (`t`, `:queue-expire SEC`, `--queue-expire`): a station is removed if F8nt hasn't decoded anything from it for that long. Stepping through the choices with `t` waits 3 seconds after the last press before removing anything, so passing over a short value does no harm.
 - The active target is never removed mid-attempt, and every automatic removal is written to the event log.
 - A station is removed automatically when you log a QSO with it.
 - **On a band change** the queue is cleared, except entries added for the new band; see [Changing bands](#changing-bands).

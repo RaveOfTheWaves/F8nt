@@ -1794,7 +1794,8 @@ impl App {
             }
             't' if self.focused == Pane::Queue => {
                 let s = self.queue.cycle_expire();
-                self.status_msg = Some(format!("Queue: remove if unheard {}", fmt_expire(s)));
+                let hold = if s > 0 { " (applies in 3s)" } else { "" };
+                self.status_msg = Some(format!("Queue: remove if unheard {}{hold}", fmt_expire(s)));
             }
             'b' if self.focused == Pane::Queue => {
                 let r = self.set_single_band(!self.single_band);
