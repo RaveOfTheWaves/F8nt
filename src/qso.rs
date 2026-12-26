@@ -1,5 +1,8 @@
 //! FT8/FT4 message parser and automatic QSO sequencer (Tx1..Tx6).
 
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
 use chrono::{DateTime, Utc};
 use ft8_queue_engine::Mode;
 
@@ -235,6 +238,21 @@ pub fn format_snr(snr: i32) -> String {
 /// Most times RR73 / 73 is sent to one station that keeps asking.
 const MAX_FINAL_SENDS: u32 = 3;
 
+/// How long the reports of an unfinished exchange are kept, in case the station's closing
+/// message arrives after we have moved on.
+const EXCHANGE_MEMORY: Duration = Duration::from_secs(30 * 60);
+
+/// What has passed between us and one station on one band.
+#[derive(Debug, Clone)]
+struct Exchange {
+    rcvd: Option<i32>,
+    /// The report as it actually went out.
+    sent: Option<i32>,
+    grid: String,
+    started: DateTime<Utc>,
+    touched: Instant,
+}
+
 /// Active QSO state and automatic FT8/FT4 TX sequencer.
 #[derive(Debug, Clone)]
 pub struct QsoSequencer {
@@ -262,6 +280,8 @@ pub struct QsoSequencer {
     pub final_sends: u32,
     /// Max TX attempts on any single QSO step before halting and moving on (`0` = unlimited).
     pub max_step_attempts: u32,
+    /// Unfinished exchanges by (call, band). Outlives the current target.
+    exchanges: HashMap<(String, &'static str), Exchange>,
 }
 
 impl QsoSequencer {
@@ -288,9 +308,47 @@ impl QsoSequencer {
             step_attempts: 0,
             final_sends: 0,
             max_step_attempts: 3,
+            exchanges: HashMap::new(),
         };
         s.rebuild_messages();
         s
+    }
+
+    fn exchange(&mut self, call: &str, dial_freq_hz: u64) -> &mut Exchange {
+        self.exchanges.retain(|_, e| e.touched.elapsed() < EXCHANGE_MEMORY);
+        let e = self
+            .exchanges
+            .entry((call.to_ascii_uppercase(), freq_to_band(dial_freq_hz)))
+            .or_insert_with(|| Exchange {
+                rcvd: None,
+                sent: None,
+                grid: String::new(),
+                started: Utc::now(),
+                touched: Instant::now(),
+            });
+        e.touched = Instant::now();
+        e
+    }
+
+    /// Keep what a station tells us, even while we are busy with someone else.
+    pub fn remember_received(&mut self, call: &str, payload: &DirectedPayload, dial_freq_hz: u64) {
+        match payload {
+            DirectedPayload::Report(r) | DirectedPayload::RReport(r) => {
+                self.exchange(call, dial_freq_hz).rcvd = Some(*r);
+            }
+            DirectedPayload::Grid(g) => self.exchange(call, dial_freq_hz).grid = g.clone(),
+            _ => {}
+        }
+    }
+
+    /// Our report to `call` has gone out in full.
+    pub fn note_report_sent(&mut self, call: &str, report: i32, dial_freq_hz: u64) {
+        let grid = if self.dx_call.eq_ignore_ascii_case(call) { self.dx_grid.clone() } else { String::new() };
+        let e = self.exchange(call, dial_freq_hz);
+        e.sent = Some(report);
+        if !grid.is_empty() {
+            e.grid = grid;
+        }
     }
 
     pub fn rebuild_messages(&mut self) {
@@ -372,7 +430,15 @@ impl QsoSequencer {
         } else if already_logged {
             self.logged_current_dx = true;
         }
-        self.rst_sent = snr_db;
+        let is_final = matches!(
+            payload,
+            DirectedPayload::Rr73 | DirectedPayload::Rrr | DirectedPayload::SeventyThree
+        );
+        // A closing message is not a reason to change the report we are on record as sending.
+        if !(is_same_dx && is_final) {
+            self.rst_sent = snr_db;
+        }
+        self.remember_received(from, payload, dial_freq_hz);
         self.rx_freq_hz = rx_freq_hz.clamp(200.0, 2800.0);
         if !self.hold_tx_freq {
             self.tx_freq_hz = self.rx_freq_hz;
@@ -467,6 +533,8 @@ impl QsoSequencer {
             return None;
         }
 
+        self.remember_received(&from_up, payload, dial_freq_hz);
+
         // If we aren't locked on another DX, or this is a new caller answering our CQ / callback
         let is_current_dx = self.dx_call.eq_ignore_ascii_case(&from_up);
         if !is_current_dx && !self.dx_call.is_empty() && self.stage != QsoStage::CallingCq && self.stage != QsoStage::Idle && self.stage != QsoStage::Completed {
@@ -504,7 +572,10 @@ impl QsoSequencer {
             self.logged_current_dx = false;
         }
 
-        self.rst_sent = snr_db;
+        // Acknowledgements answer a report already sent; only an opening gets a new one.
+        if !is_final && !matches!(payload, DirectedPayload::RReport(_)) {
+            self.rst_sent = snr_db;
+        }
         self.rx_freq_hz = rx_freq_hz.clamp(200.0, 2800.0);
         if !self.hold_tx_freq {
             self.tx_freq_hz = self.rx_freq_hz;
@@ -537,12 +608,12 @@ impl QsoSequencer {
                 self.active_tx = TxSlot::Tx5;
                 self.stage = QsoStage::Completed;
                 self.tx_enabled = true; // transmit final 73 once, then stop
-                completed = self.build_adif_once(dial_freq_hz, mode);
+                completed = self.build_exchanged_adif(dial_freq_hz, mode);
             }
             DirectedPayload::SeventyThree => {
                 self.stage = QsoStage::Completed;
                 self.tx_enabled = false;
-                completed = self.build_adif_once(dial_freq_hz, mode);
+                completed = self.build_exchanged_adif(dial_freq_hz, mode);
             }
             DirectedPayload::Other(_) => {}
         }
@@ -614,10 +685,23 @@ impl QsoSequencer {
     /// Log now if both reports have been exchanged (we hold theirs and have sent ours).
     /// Used when our RR73 goes out: the QSO is complete even if they never send a 73.
     pub fn log_if_reports_exchanged(&mut self, dial_freq_hz: u64, mode: Mode) -> Option<AdifRecord> {
-        if self.rst_rcvd.is_none() {
+        self.build_exchanged_adif(dial_freq_hz, mode)
+    }
+
+    /// Log only a contact in which we hold their report, now or from earlier.
+    fn build_exchanged_adif(&mut self, dial_freq_hz: u64, mode: Mode) -> Option<AdifRecord> {
+        let known = self.rst_rcvd.is_some()
+            || self.remembered(dial_freq_hz).is_some_and(|e| e.rcvd.is_some());
+        if !known {
             return None;
         }
         self.build_adif_once(dial_freq_hz, mode)
+    }
+
+    fn remembered(&self, dial_freq_hz: u64) -> Option<&Exchange> {
+        self.exchanges
+            .get(&(self.dx_call.to_ascii_uppercase(), freq_to_band(dial_freq_hz)))
+            .filter(|e| e.touched.elapsed() < EXCHANGE_MEMORY)
     }
 
     fn build_adif_once(&mut self, dial_freq_hz: u64, mode: Mode) -> Option<AdifRecord> {
@@ -625,10 +709,21 @@ impl QsoSequencer {
             return None;
         }
         self.logged_current_dx = true;
+        // Fill in whatever was exchanged before we last moved on from this station.
+        let past = self.remembered(dial_freq_hz).cloned();
+        self.exchanges
+            .remove(&(self.dx_call.to_ascii_uppercase(), freq_to_band(dial_freq_hz)));
+        if let Some(p) = &past {
+            self.rst_rcvd = self.rst_rcvd.or(p.rcvd);
+            if self.dx_grid.is_empty() {
+                self.dx_grid = p.grid.clone();
+            }
+        }
         let now = Utc::now();
         let start = self.qso_started_utc.unwrap_or(now);
+        let start = past.as_ref().map_or(start, |p| start.min(p.started));
         let total_hz = dial_freq_hz + self.tx_freq_hz.round() as u64;
-        let rst_sent = format_snr(self.rst_sent);
+        let rst_sent = format_snr(past.and_then(|p| p.sent).unwrap_or(self.rst_sent));
         // Never invent a report we did not receive: leave RST_RCVD empty.
         let rst_rcvd = self.rst_rcvd.map(format_snr).unwrap_or_default();
         let shown_rcvd = if rst_rcvd.is_empty() { "--" } else { rst_rcvd.as_str() };
@@ -754,10 +849,14 @@ mod tests {
         // ...but their closing 73 after our RR73 does, with their report.
         let rec = on(&mut s, DirectedPayload::SeventyThree).expect("logs on 73");
         assert_eq!(rec.rst_rcvd, "-09");
-        // Exchange without a received report: RST_RCVD stays empty, not a made-up -10.
+        // No report from them: a closing message alone is not a contact.
         let mut s = mk();
         s.start_reply_to_cq("K1ABC", None, -8, 1200.0, true);
-        let rec = on(&mut s, DirectedPayload::Rr73).expect("logs on RR73");
+        assert!(on(&mut s, DirectedPayload::Rr73).is_none());
+        // The operator can still log it, with RST_RCVD empty rather than a made-up -10.
+        let rec = s
+            .start_reply_to_directed("K1ABC", &DirectedPayload::Rr73, -9, 1000.0, true, false, 14_074_000, Mode::Ft8)
+            .expect("logs on the operator's selection");
         assert_eq!(rec.rst_rcvd, "");
         assert!(rec.comment.contains("Rcvd: --"), "{}", rec.comment);
         // Operator selects their RRR (Enter path): that final is the log trigger.

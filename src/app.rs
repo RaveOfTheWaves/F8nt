@@ -125,7 +125,8 @@ pub struct App {
     safety_backoffs: u8,
     /// Queue pane shows only the current band/mode, without the band/mode tags.
     /// Message slot and DX of the transmission on the air.
-    tx_sent: Option<(crate::qso::TxSlot, String)>,
+    /// Slot, target and report of the transmission on the air.
+    tx_sent: Option<(crate::qso::TxSlot, String, i32)>,
     single_band: bool,
     /// Dial frequency we just commanded, until the radio reports it.
     qsy: Option<(u64, Instant)>,
@@ -635,12 +636,15 @@ impl App {
             self.log(format!("TX meter: {pwr}  {swr}{temp}{warn}"));
         }
         let sent = self.tx_sent.take();
+        if let Some((crate::qso::TxSlot::Tx2 | crate::qso::TxSlot::Tx3, dx, report)) = &sent {
+            self.qso.note_report_sent(dx, *report, self.radio_state.dial_freq_hz);
+        }
         if std::mem::take(&mut self.tx_is_courtesy_73) {
             return;
         }
         // A decode can move the QSO on while we are still transmitting (their R-report
         // arrives during our Tx2). The new message has not gone out, so don't complete it.
-        if sent.is_some_and(|(slot, dx)| slot != self.qso.active_tx || dx != self.qso.dx_call) {
+        if sent.is_some_and(|(slot, dx, _)| slot != self.qso.active_tx || dx != self.qso.dx_call) {
             return;
         }
         let sent_rr73 = self.qso.active_tx == crate::qso::TxSlot::Tx4
@@ -1123,6 +1127,7 @@ impl App {
                 && (qso_busy || self.is_busy() || self.tx_lockout.is_some() || self.operator_halt)
                 && !self.queue.was_worked_today(from, self.cur_band())
             {
+                self.qso.remember_received(from, payload, batch.dial_freq_hz);
                 let is_new = self.am.observe(from, payload, snr, freq, batch.is_even, now);
                 self.log_file(&format!("AM: {from} {snr:+} dB {payload:?} (busy with {})", self.qso.dx_call));
                 if is_new {
@@ -1203,6 +1208,12 @@ impl App {
         }
         if let Some(rec) = rec {
             self.record_logged_qso(rec);
+        } else if matches!(payload, DirectedPayload::Rrr | DirectedPayload::Rr73 | DirectedPayload::SeventyThree)
+            && self.qso.dx_call == from
+            && self.qso.stage == QsoStage::Completed
+            && !self.qso.logged_current_dx
+        {
+            self.log(format!("{from} closed without reports exchanged — not logged"));
         }
     }
 
@@ -1384,7 +1395,7 @@ impl App {
                 });
                 self.last_tx_slot_index = Some(clock.slot_index);
                 self.tx_in_progress = true;
-                self.tx_sent = Some((self.qso.active_tx, self.qso.dx_call.clone()));
+                self.tx_sent = Some((self.qso.active_tx, self.qso.dx_call.clone(), self.qso.rst_sent));
                 self.tx_used = true;
                 self.reply_due = None;
                 let dx = self.qso.dx_call.clone();
@@ -3866,7 +3877,7 @@ mod safety_tests {
         a.qso.start_reply_to_cq("K5RJM", None, -13, 1498.0, true);
         let on_air = |a: &mut App| {
             a.tx_in_progress = true;
-            a.tx_sent = Some((a.qso.active_tx, a.qso.dx_call.clone()));
+            a.tx_sent = Some((a.qso.active_tx, a.qso.dx_call.clone(), a.qso.rst_sent));
         };
         let rx = |a: &mut App, p: DirectedPayload| {
             a.qso.on_directed_to_me("K5RJM", &p, -13, 1498.0, true, 3_573_000, Mode::Ft8);
@@ -3930,6 +3941,42 @@ mod safety_tests {
         a.apply_command("cq");
         a.maybe_start_tx(on_air_now(&a));
         assert!(a.tx_in_progress);
+    }
+
+    #[test]
+    fn a_late_rr73_keeps_the_reports_already_exchanged() {
+        const DIAL: u64 = 14_074_000;
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        a.qso.start_reply_to_cq("K6JJ", Some("CM87"), -5, 1000.0, true);
+        a.qso.on_directed_to_me("K6JJ", &DirectedPayload::Report(-2), -13, 1000.0, true, DIAL, Mode::Ft8);
+        a.qso.note_report_sent("K6JJ", -13, DIAL);
+        // Gave up, worked on someone else, then their RR73 turns up and the operator takes it.
+        a.qso.clear_dx();
+        a.qso.start_reply_to_cq("W1AW", None, -1, 900.0, true);
+        let rec = a
+            .qso
+            .start_reply_to_directed("K6JJ", &DirectedPayload::Rr73, -20, 1000.0, true, false, DIAL, Mode::Ft8)
+            .expect("logged");
+        assert_eq!((rec.rst_rcvd.as_str(), rec.rst_sent.as_str()), ("-02", "-13"));
+        assert_eq!(rec.grid, "CM87");
+
+        // Another band knows nothing about it.
+        a.qso.clear_dx();
+        let rec = a
+            .qso
+            .start_reply_to_directed("K6JJ", &DirectedPayload::Rr73, -20, 1000.0, true, false, 7_074_000, Mode::Ft8)
+            .expect("the operator's choice is still logged");
+        assert_eq!(rec.rst_rcvd, "");
+    }
+
+    #[test]
+    fn closing_message_without_reports_is_not_auto_logged() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        a.qso.start_reply_to_cq("K6JJ", None, -5, 1000.0, true);
+        let rec = a.qso.on_directed_to_me("K6JJ", &DirectedPayload::Rrr, -16, 1000.0, true, 14_074_000, Mode::Ft8);
+        assert!(rec.is_none());
     }
 
     #[test]
