@@ -194,6 +194,17 @@ impl QueueSort {
         }
     }
 
+    /// Read "final", "final+far" or "final far". `None` if any part is unknown.
+    pub fn parse_order(s: &str) -> Option<(Self, Option<Self>)> {
+        let mut parts = s.split(|c: char| c == '+' || c.is_whitespace()).filter(|p| !p.is_empty());
+        let first = Self::from_name(parts.next()?)?;
+        let then = match parts.next() {
+            Some(p) => Some(Self::from_name(p)?),
+            None => None,
+        };
+        parts.next().is_none().then_some((first, then))
+    }
+
     pub fn from_name(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
             "manual" | "none" | "0" => Some(QueueSort::Manual),
@@ -298,6 +309,8 @@ pub struct CallQueue {
     pub call_b4: bool,
     /// Sort order for the Call Queue pane (display/selection only).
     pub sort: QueueSort,
+    /// Orders stations the first sort ties on. See [`CallQueue::set_sort`].
+    pub then: Option<QueueSort>,
     /// Hide stations already logged today (UTC day) from the Recent CQs pane.
     pub hide_logged: bool,
     /// Remove a queued call after this many calls without a QSO (0 = never).
@@ -345,6 +358,7 @@ impl CallQueue {
     ) -> Self {
         Self {
             sort: QueueSort::Manual,
+            then: None,
             hide_logged: false,
             max_calls: 0,
             expire_s: 0,
@@ -610,13 +624,19 @@ impl CallQueue {
                 out.push((k.clone(), e.clone()));
             }
         }
-        let dist = |e: &QueueEntry| -> Option<f64> {
-            e.grid
-                .as_deref()
-                .and_then(|g| grid_distance_km(&self.my_grid, g))
-        };
-        // Stable sorts; stations with unknown signal/distance always go last.
-        match self.sort {
+        // Stable sorts, so ordering by the second key and then the first leaves the
+        // second deciding ties.
+        if let Some(then) = self.then {
+            self.order_by(then, &mut out);
+        }
+        self.order_by(self.sort, &mut out);
+        out
+    }
+
+    /// Stations with unknown signal or distance always go last.
+    fn order_by(&self, sort: QueueSort, out: &mut [(QueueKey, QueueEntry)]) {
+        let dist = |e: &QueueEntry| -> Option<f64> { self.entry_distance_km(e) };
+        match sort {
             QueueSort::Manual => {}
             QueueSort::CalledLow => out.sort_by_key(|(_, e)| e.attempts),
             QueueSort::CalledHigh => out.sort_by_key(|(_, e)| std::cmp::Reverse(e.attempts)),
@@ -647,7 +667,36 @@ impl CallQueue {
                 }
             }),
         }
-        out
+    }
+
+    /// Choose the calling order. A second sort needs a first one to tie on, so Manual
+    /// takes none, and repeating the first (or choosing Manual) means no second.
+    pub fn set_sort(&mut self, sort: QueueSort, then: Option<QueueSort>) {
+        self.sort = sort;
+        self.then = then.filter(|t| sort != QueueSort::Manual && *t != QueueSort::Manual && *t != sort);
+        if self.uses_sort(QueueSort::Random) {
+            self.reshuffle();
+        }
+    }
+
+    pub fn uses_sort(&self, sort: QueueSort) -> bool {
+        self.sort == sort || self.then == Some(sort)
+    }
+
+    /// "Final" or "Final+Far", for titles and messages.
+    pub fn sort_label(&self) -> String {
+        match self.then {
+            Some(t) => format!("{}+{}", self.sort.label(), t.label()),
+            None => self.sort.label().to_string(),
+        }
+    }
+
+    /// Config form of the order: "final" or "final+far".
+    pub fn sort_name(&self) -> String {
+        match self.then {
+            Some(t) => format!("{}+{}", self.sort.name(), t.name()),
+            None => self.sort.name().to_string(),
+        }
     }
 
     /// Lever weight of `call`'s latest CQ directive, if it has one and a lever is set for it.
@@ -988,13 +1037,13 @@ impl CallQueue {
                 let w = weight.unwrap_or(0) as i64;
                 let score = 1_000_000 + w * 1_000 - i.min(998) as i64;
                 let k = &order[i].1;
-                Some((score, format!("queue #{} (Lever order, {})", i + 1, k.label()), Some(k.clone())))
+                Some((score, format!("queue #{} ({} order, {})", i + 1, self.sort_label(), k.label()), Some(k.clone())))
             }
-            (Some(i), sort) => {
+            (Some(i), _) => {
                 let k = &order[i].1;
                 Some((
                     100_000 - i as i64,
-                    format!("queue #{} ({} order, {})", i + 1, sort.label(), k.label()),
+                    format!("queue #{} ({} order, {})", i + 1, self.sort_label(), k.label()),
                     Some(k.clone()),
                 ))
             }
@@ -1041,7 +1090,7 @@ impl CallQueue {
         // The top-ranked eligible station wins.
         let (_, cq, reason, key) = cands.into_iter().max_by_key(|c| c.0)?;
         // Random sort: a fresh order is ready for the next pick.
-        if self.sort == QueueSort::Random {
+        if self.uses_sort(QueueSort::Random) {
             self.reshuffle();
         }
 
@@ -1530,6 +1579,32 @@ mod tests {
             seen.insert(order);
         }
         assert!(seen.len() > 1);
+    }
+
+    #[test]
+    fn a_second_sort_orders_only_the_ties() {
+        let mut q = CallQueue::new(3, 90, 600, false, true);
+        q.my_grid = "EM28".into();
+        let k = QueueKey::new("20m", "ft8");
+        for (call, grid) in [("K1AAA", "EM29"), ("W1BBB", "FN31"), ("K2CCC", "PM95"), ("W2DDD", "JN58")] {
+            q.add(call, "", k.clone());
+            q.observe(call, -10, Some(grid));
+        }
+        for e in q.queues.get_mut(&k).unwrap() {
+            e.attempts = u32::from(e.call == "K2CCC" || e.call == "W1BBB");
+        }
+        let calls = |q: &CallQueue| q.flat_entries().into_iter().map(|(_, e)| e.call).collect::<Vec<_>>();
+        q.set_sort(QueueSort::CalledLow, Some(QueueSort::Far));
+        assert_eq!(calls(&q), ["W2DDD", "K1AAA", "K2CCC", "W1BBB"]);
+        assert_eq!(q.sort_name(), "called-low+far");
+        assert_eq!(QueueSort::parse_order(&q.sort_name()), Some((QueueSort::CalledLow, Some(QueueSort::Far))));
+
+        q.set_sort(QueueSort::Manual, Some(QueueSort::Far));
+        assert_eq!(q.then, None, "Manual takes no second sort");
+        q.set_sort(QueueSort::Far, Some(QueueSort::Far));
+        assert_eq!(q.then, None);
+        assert_eq!(QueueSort::parse_order("final bogus"), None);
+        assert_eq!(QueueSort::parse_order("final far loud"), None);
     }
 
     #[test]

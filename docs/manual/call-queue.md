@@ -28,7 +28,7 @@ flowchart TD
 
     subgraph ORD [1. Build the calling order]
         direction TB
-        S1["All queues, ordered by the active sort<br/>0 Manual, 1 Called up, 2 Called down,<br/>3 Loud, 4 Soft, 5 Near, 6 Far,<br/>7 Lever = lever weight, highest first,<br/>8 Recent, 9 Oldest,<br/>f Final = CQ or QSO wrapping up, r Random"] --> S2["Keep entries whose queue matches<br/>the current band and mode"]
+        S1["All queues, ordered by the active sort<br/>0 Manual, 1 Called up, 2 Called down,<br/>3 Loud, 4 Soft, 5 Near, 6 Far,<br/>7 Lever = lever weight, highest first,<br/>8 Recent, 9 Oldest,<br/>f Final = CQ or QSO wrapping up, r Random<br/>a second sort, if set, orders the ties"] --> S2["Keep entries whose queue matches<br/>the current band and mode"]
         S2 --> S3["Rank = position in that list<br/>top row = rank 1"]
     end
 
@@ -78,7 +78,7 @@ When the band changes, from `:band`, `:freq` or the radio's own dial, F8nt start
 
 ## Sorting
 
-Press `s` from any pane to open the **sort window**. It lists every sort and marks the current one. Move with `j`/`k` or the arrows and press `Enter`, or press the sort's key; `Esc`, `q` or `s` closes it. With the Queue pane focused, `0`–`9` also pick a sort directly, and `:sort <name>` works anywhere. (`Shift+S` is different: it skips the current target.)
+Press `s` from any pane to open the **sort window**. It lists every sort and marks the current one (or two, see [Combining two sorts](#combining-two-sorts)). Move with `j`/`k` or the arrows and press `Enter`, or press the sort's key; `Esc`, `q` or `s` closes it. With the Queue pane focused, `0`–`9` also pick a sort directly, and `:sort <name>` works anywhere. (`Shift+S` is different: it skips the current target.)
 
 The sort is saved in your config by `:save`, and on exit if the config file already exists. `--queue-sort <name>` overrides it for one run.
 
@@ -93,6 +93,25 @@ The sort is saved in your config by `:save`, and on exit if the config file alre
 | `9` | **Oldest**: last heard longest ago first |
 | `f` (sort window) | **Final**: stations calling CQ first, then those whose QSO is wrapping up: `73`, `RR73`, `RRR`, R-report |
 | `r` (sort window) | **Random**: shuffled order, worked top down, reshuffled after each pick |
+
+### Combining two sorts
+
+You can add a second sort that orders the stations the first one ties on. In `Final+Far`, stations calling CQ still come before those wrapping up a QSO, and the farthest is first within each group.
+
+In the sort window, highlight the first sort and press `Tab`, which takes it and moves to **Then**; press `Enter` or the key of the second. `●` marks the first sort and `+` the second. `:sort final far` (or `final+far`) does the same, `--queue-sort final+far` sets it at start, and the queue pane shows `Final+Far`.
+
+To go back to one sort, press `x` in the window to drop the second, or choose a single sort: a first-column pick, a digit in the Queue pane, or `:sort <name>`. `Manual` takes no second sort.
+
+The second sort only matters when the first ties, so it works best after a sort with few distinct values:
+
+| First | Example |
+|-------|---------|
+| Final | `Final+Far` |
+| Called↑ | `Called↑+Loud` |
+| Lever | `Lever+Far` |
+| Recent (everyone decoded in one slot ties) | `Recent+Far` |
+
+Distances rarely tie, so a second sort after `Near` or `Far` seldom changes anything.
 
 Stations with no known SNR or grid always sort last (in the sorts that use them). While levers are set but the sort is not `7:Lever`, the pane title shows `(inactive: sort 7)`. The sort **is** the calling order (see Top-down priority above); only stations that are actually heard CQing on your band and mode are eligible at that moment, so a station lower down is called when those above it are not on the air.
 

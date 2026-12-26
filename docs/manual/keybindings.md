@@ -66,7 +66,7 @@ The keys you will use most. The sections below list everything.
 
 | Key | Action |
 |-----|--------|
-| `s` | Open the sort window (works from any pane). The sort is **also the calling priority** ([diagram](call-queue.md#priority-and-sorting-at-a-glance)) |
+| `s` | Open the sort window (works from any pane). In it, `Tab` chooses a [second sort](call-queue.md#combining-two-sorts) and `x` drops it. The sort is **also the calling priority** ([diagram](call-queue.md#priority-and-sorting-at-a-glance)) |
 | `0`–`9` | Pick a sort directly: `0` Manual, `1` Called↑, `2` Called↓, `3` Loud, `4` Soft, `5` Near, `6` Far, `7` Lever (CQ-directive weight), `8` Recent, `9` Oldest. `f` Final and `r` Random are picked in the [sort window](call-queue.md#sorting) |
 | `b` | Single band (current band/mode only, no tags) or multi band view. Saved by `:save` |
 | `x` / `Delete` | Remove the highlighted entry (works during an active QSO) |

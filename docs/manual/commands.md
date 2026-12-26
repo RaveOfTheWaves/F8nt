@@ -36,6 +36,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:cq-ttl <SEC>` | Set Recent CQ retention in seconds (`0` = never); keys `[` / `]` in the Recent CQs pane step 1m…1h/unlimited |
 | `:qrz-key [KEY\|clear]` (aliases `:qrz-api-key`, `:qrz`) | Set, view (masked), or clear QRZ Logbook API key for auto-upload on QSO completion |
 | `:psk [on\|off]` (alias `:pskreporter`) | Toggle PSK Reporter spotting of heard stations (`:save` to persist) |
+| `:sort FIRST THEN` | [Combine two sorts](call-queue.md#combining-two-sorts), for example `:sort final far` |
 | `:sort [manual\|called-low\|called-high\|loud\|soft\|near\|far\|lever\|recent\|oldest\|final\|random]` | Sort the Call Queue pane, which is also the calling order (or press `s` for the sort window); distance uses your `--grid` |
 | `:bands [single\|multi]` | Queue view: only the current band and mode without tags, or all queues; key `b` in the Queue pane; `--single-band` |
 | `:queue-max-calls <N>` | Remove a queued call after N calls without a QSO (0 = never); key `m` cycles Off/1/2/3/5/10 in the Queue pane; `--queue-max-calls` |

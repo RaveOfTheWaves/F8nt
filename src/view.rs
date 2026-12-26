@@ -162,7 +162,7 @@ pub enum ModalState {
     /// Full-screen "who is hearing me" list + world map (selected row index).
     HeardMe { sel: usize },
     /// Queue sort picker pop-up (selected row index into `QueueSort::ALL`).
-    Sort { sel: usize },
+    Sort { sel: usize, then_col: bool },
     /// Full-screen logbook: log files on top, the selected log's QSOs below.
     Logbook { log_sel: usize, qso_sel: usize, on_logs: bool, prompt: Option<LogPrompt> },
 }
@@ -254,6 +254,8 @@ pub struct UiSnapshot {
     pub session_qsos: u32,
     pub log_total: u32,
     pub queue_sort: QueueSort,
+    /// Orders what the first sort ties on.
+    pub queue_sort_then: Option<QueueSort>,
     pub queue_max_calls: u32,
     pub queue_expire_s: u64,
     pub hide_logged: bool,

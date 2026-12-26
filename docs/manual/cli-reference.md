@@ -49,7 +49,7 @@ Every flag below can also be saved in `~/.config/f8nt/config.json` (use `:save`,
 | `--silence-timeout <SEC>` | `90` | Silence watchdog seconds before rotating active station (`0` = off) |
 | `--cq-ttl <SEC>` | `600` | Recent CQ TTL in seconds (`0` = never expire) |
 | `--queue-mode <pounce\|hunt>` | `pounce` | Queue calling mode: reply on a fresh CQ, or keep calling queued stations heard in Recent CQs |
-| `--queue-sort <name>` | `manual` | Queue sort and calling order: `manual`, `called-low`, `called-high`, `loud`, `soft`, `near`, `far`, `lever`, `recent`, `oldest`, `final`, `random` |
+| `--queue-sort <name>` | `manual` | Queue sort and calling order: `manual`, `called-low`, `called-high`, `loud`, `soft`, `near`, `far`, `lever`, `recent`, `oldest`, `final`, `random`; two joined with `+` combine them (`final+far`) |
 | `--power-step <1..50>` | `5` | Percent added or removed by `-`/`+` and `:power +`/`-` |
 | `--swr-step <STEP>` | `0.1` | SWR limit change for `:swr +`/`-` (`2`/`.2` = 0.2, `02`/`.02` = 0.02) |
 | `--units <metric\|imperial>` | `metric` | Show distances in kilometres or miles (key `U`; `:save` persists) |

@@ -616,7 +616,7 @@ fn s_opens_sort_window_and_picks_an_option() {
     let mut app = make_app(&dir, &[]);
     let press = |app: &mut App, c: KeyCode| app.handle_key(KeyEvent::new(c, KeyModifiers::NONE));
     press(&mut app, KeyCode::Char('s'));
-    assert!(matches!(app.snapshot().modal, ModalState::Sort { sel: 0 }));
+    assert!(matches!(app.snapshot().modal, ModalState::Sort { sel: 0, .. }));
     press(&mut app, KeyCode::Up); // wraps to the last entry
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.snapshot().queue_sort, QueueSort::Random);

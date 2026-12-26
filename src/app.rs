@@ -210,10 +210,8 @@ impl App {
         queue.hide_logged = cfg.hide_logged;
         queue.max_calls = cfg.queue_max_calls;
         queue.expire_s = cfg.queue_expire;
-        queue.sort = QueueSort::from_name(&cfg.queue_sort).unwrap_or_default();
-        if queue.sort == QueueSort::Random {
-            queue.reshuffle();
-        }
+        let (sort, then) = QueueSort::parse_order(&cfg.queue_sort).unwrap_or_default();
+        queue.set_sort(sort, then);
         queue.hunt = cfg.queue_mode.eq_ignore_ascii_case("hunt");
         queue.set_watch_bands(cfg.bands.as_deref());
         queue.set_watch_modes(cfg.modes.as_deref());
@@ -1604,7 +1602,7 @@ impl App {
                 }
             }
             ModalState::HeardMe { sel } => self.handle_heard_key(key, sel),
-            ModalState::Sort { sel } => self.handle_sort_key(key, sel),
+            ModalState::Sort { sel, then_col } => self.handle_sort_key(key, sel, then_col),
             ModalState::Logbook { log_sel, qso_sel, on_logs, prompt } => {
                 self.handle_logbook_key(key, log_sel, qso_sel, on_logs, prompt)
             }
@@ -1744,7 +1742,7 @@ impl App {
             }
             '0'..='9' if self.focused == Pane::Queue => {
                 if let Some(s) = QueueSort::from_digit(c) {
-                    self.set_queue_sort(s);
+                    self.set_queue_sort(s, None);
                 }
             }
             'F' => {
@@ -1825,7 +1823,7 @@ impl App {
             'S' => self.skip_current(),
             's' => {
                 let sel = QueueSort::ALL.iter().position(|s| *s == self.queue.sort).unwrap_or(0);
-                self.modal = ModalState::Sort { sel };
+                self.modal = ModalState::Sort { sel, then_col: false };
             }
             'E' => {
                 self.qso.tx_even = !self.qso.tx_even;
@@ -1894,7 +1892,7 @@ impl App {
     }
 
     /// Keys inside the queue sort pop-up.
-    fn handle_sort_key(&mut self, key: KeyEvent, sel: usize) {
+    fn handle_sort_key(&mut self, key: KeyEvent, sel: usize, then_col: bool) {
         let last = QueueSort::ALL.len() - 1;
         let mut new_sel = sel.min(last);
         let picked = match key.code {
@@ -1919,26 +1917,53 @@ impl App {
                 None
             }
             KeyCode::Enter => Some(QueueSort::ALL[new_sel]),
+            KeyCode::Tab | KeyCode::BackTab => {
+                let row = |s: QueueSort| QueueSort::ALL.iter().position(|x| *x == s).unwrap_or(0);
+                if then_col {
+                    self.modal = ModalState::Sort { sel: row(self.queue.sort), then_col: false };
+                    return;
+                }
+                // Leaving the first column takes the highlighted row as the first sort.
+                let first = QueueSort::ALL[new_sel];
+                if first != self.queue.sort {
+                    self.set_queue_sort(first, self.queue.then);
+                }
+                if first == QueueSort::Manual {
+                    self.status_msg = Some("Manual takes no second sort".into());
+                    self.modal = ModalState::Sort { sel: new_sel, then_col: false };
+                } else {
+                    let sel = self.queue.then.map_or(new_sel, row);
+                    self.modal = ModalState::Sort { sel, then_col: true };
+                }
+                return;
+            }
+            KeyCode::Char('x') => {
+                if self.queue.then.is_some() {
+                    self.set_queue_sort(self.queue.sort, None);
+                }
+                None
+            }
             KeyCode::Char(c) => QueueSort::from_key(c),
             _ => None,
         };
         match picked {
             Some(s) => {
                 self.modal = ModalState::None;
-                self.set_queue_sort(s);
+                if then_col {
+                    self.set_queue_sort(self.queue.sort, Some(s));
+                } else {
+                    self.set_queue_sort(s, None);
+                }
             }
-            None => self.modal = ModalState::Sort { sel: new_sel },
+            None => self.modal = ModalState::Sort { sel: new_sel, then_col },
         }
     }
 
-    fn set_queue_sort(&mut self, sort: QueueSort) {
-        self.queue.sort = sort;
-        if sort == QueueSort::Random {
-            self.queue.reshuffle();
-        }
+    fn set_queue_sort(&mut self, sort: QueueSort, then: Option<QueueSort>) {
+        self.queue.set_sort(sort, then);
         self.queue_sel = 0;
         self.clear_armed = false;
-        let msg = format!("Queue sort: {}", sort.label());
+        let msg = format!("Queue sort: {}", self.queue.sort_label());
         self.log(msg.clone());
         self.status_msg = Some(msg);
     }
@@ -2778,14 +2803,17 @@ impl App {
                 _ => "usage: bands [single|multi]".into(),
             },
             "sort" => match args.first() {
-                None => format!("Queue sort: {} (usage: :sort manual|called-low|called-high|loud|soft|near|far|lever|recent|oldest|final|random; key s opens the list)", self.queue.sort.label()),
-                Some(n) => match QueueSort::from_name(n) {
-                    Some(s) => {
-                        self.set_queue_sort(s);
-                        format!("Queue sort: {}", s.label())
+                None => format!("Queue sort: {} (usage: :sort FIRST [THEN] with manual|called-low|called-high|loud|soft|near|far|lever|recent|oldest|final|random; key s opens the list)", self.queue.sort_label()),
+                Some(_) => {
+                    let order = args.join(" ");
+                    match QueueSort::parse_order(&order) {
+                        Some((first, then)) => {
+                            self.set_queue_sort(first, then);
+                            format!("Queue sort: {}", self.queue.sort_label())
+                        }
+                        None => format!("unknown sort '{order}'"),
                     }
-                    None => format!("unknown sort '{n}'"),
-                },
+                }
             },
             "view" | "layout" => match args.first() {
                 Some(a) => match crate::view::ViewMode::parse(a) {
@@ -2847,7 +2875,7 @@ impl App {
                     };
                     self.state_dirty = true;
                     let r = self.queue.set_lever(d, w);
-                    if self.queue.sort == QueueSort::Lever {
+                    if self.queue.uses_sort(QueueSort::Lever) {
                         r
                     } else {
                         format!("{r} (levers only order the queue in sort 7:Lever)")
@@ -3332,6 +3360,7 @@ impl App {
             session_qsos: self.session_qsos,
             log_total: self.log_total,
             queue_sort: self.queue.sort,
+            queue_sort_then: self.queue.then,
             queue_max_calls: self.queue.max_calls,
             queue_expire_s: self.queue.expire_s,
             hide_logged: self.queue.hide_logged,
@@ -3392,7 +3421,7 @@ impl App {
         s.hide_helpers = !self.show_helpers;
         s.no_answering_machine = self.am.disabled;
         s.single_band = self.single_band;
-        s.queue_sort = self.queue.sort.name().into();
+        s.queue_sort = self.queue.sort_name();
         s.heard_me = self.heard_client.is_some();
         s.view = self.view_mode.label().into();
         s.queue_mode = if self.queue.hunt { "hunt" } else { "pounce" }.into();
@@ -3977,6 +4006,40 @@ mod safety_tests {
         a.qso.start_reply_to_cq("K6JJ", None, -5, 1000.0, true);
         let rec = a.qso.on_directed_to_me("K6JJ", &DirectedPayload::Rrr, -16, 1000.0, true, 14_074_000, Mode::Ft8);
         assert!(rec.is_none());
+    }
+
+    #[test]
+    fn sort_window_and_command_set_a_pair() {
+        let dir = TempDir::new().unwrap();
+        let config = dir.path().join("c.json");
+        let mut a = app(&dir, &["--config", config.to_str().unwrap()]);
+        a.focused = Pane::Queue;
+        // Highlight Final, Tab to the second column, pick Far by its key.
+        press(&mut a, KeyCode::Char('s'));
+        for _ in 0..10 {
+            press(&mut a, KeyCode::Down);
+        }
+        press(&mut a, KeyCode::Tab);
+        press(&mut a, KeyCode::Char('6'));
+        assert_eq!(a.queue.sort_label(), "Final+Far");
+        assert!(matches!(a.modal, ModalState::None));
+        a.apply_command("save");
+        assert_eq!(UserSettings::load(&config).unwrap().queue_sort, "final+far");
+
+        // x clears the second sort; a first-column or digit pick is a single sort.
+        press(&mut a, KeyCode::Char('s'));
+        press(&mut a, KeyCode::Char('x'));
+        assert_eq!(a.queue.sort_label(), "Final");
+        press(&mut a, KeyCode::Esc);
+        a.apply_command("sort called-low loud");
+        assert_eq!(a.queue.sort_label(), "Called\u{2191}+Loud");
+        press(&mut a, KeyCode::Char('3'));
+        assert_eq!(a.queue.sort_label(), "Loud");
+        assert!(a.apply_command("sort final bogus").starts_with("unknown"));
+        assert_eq!(a.queue.sort_label(), "Loud");
+
+        let again = app(&dir, &["--queue-sort", "final+far"]);
+        assert_eq!(again.queue.sort_label(), "Final+Far");
     }
 
     #[test]

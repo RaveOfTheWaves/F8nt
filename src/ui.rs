@@ -77,7 +77,9 @@ pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
             field_idx,
         } => render_add_call_modal(frame, area, call, note, band, mode, *field_idx),
         ModalState::Help => render_help_modal(frame, area),
-        ModalState::Sort { sel } => render_sort_modal(frame, area, snap.queue_sort, *sel),
+        ModalState::Sort { sel, then_col } => {
+            render_sort_modal(frame, area, snap.queue_sort, snap.queue_sort_then, *sel, *then_col)
+        }
         ModalState::HeardMe { sel } => crate::heard_ui::render_heard_screen(frame, area, snap, *sel),
         ModalState::Logbook { log_sel, qso_sel, on_logs, prompt } => {
             if let Some(view) = &snap.logbook {
@@ -1278,7 +1280,7 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             .map(|(k, w)| format!("{k}={w}"))
             .collect();
         title.push_str(&format!(" | Levers: {}", levers_str.join(" ")));
-        if snap.queue_sort != QueueSort::Lever {
+        if snap.queue_sort != QueueSort::Lever && snap.queue_sort_then != Some(QueueSort::Lever) {
             title.push_str(" (inactive: sort 7)");
         }
     }
@@ -1327,7 +1329,10 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     let footer: Vec<Span> = vec![
         Span::styled("s:Sort ", Style::default().fg(Color::Gray)),
         Span::styled(
-            snap.queue_sort.label(),
+            match snap.queue_sort_then {
+                Some(then) => format!("{}+{}", snap.queue_sort.label(), then.label()),
+                None => snap.queue_sort.label().to_string(),
+            },
             Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
@@ -1698,8 +1703,15 @@ fn centered_rect(max_w: u16, max_h: u16, area: Rect) -> Rect {
     Rect::new(x, y, w, h)
 }
 
-fn render_sort_modal(frame: &mut Frame, area: Rect, current: QueueSort, sel: usize) {
-    let popup = centered_rect(44, QueueSort::ALL.len() as u16 + 3, area);
+fn render_sort_modal(
+    frame: &mut Frame,
+    area: Rect,
+    current: QueueSort,
+    then: Option<QueueSort>,
+    sel: usize,
+    then_col: bool,
+) {
+    let popup = centered_rect(44, QueueSort::ALL.len() as u16 + 4, area);
     frame.render_widget(Clear, popup);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1710,14 +1722,36 @@ fn render_sort_modal(frame: &mut Frame, area: Rect, current: QueueSort, sel: usi
         ));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
-    let list_area = Rect { height: inner.height.saturating_sub(1), ..inner };
-    let hint_area = Rect { y: inner.y + list_area.height, height: inner.height - list_area.height, ..inner };
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(0), Constraint::Length(1)])
+        .split(inner);
+    let (list_area, hint_area) = (rows[1], rows[2]);
+    let column = |active: bool| {
+        if active {
+            Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        }
+    };
+    let header = Line::from(vec![
+        Span::raw(" "),
+        Span::styled(format!(" First: {} ", current.label()), column(!then_col)),
+        Span::raw("  "),
+        Span::styled(format!(" Then: {} ", then.map_or("-", QueueSort::label)), column(then_col)),
+    ]);
+    frame.render_widget(Paragraph::new(header), rows[0]);
 
     let items: Vec<ListItem> = QueueSort::ALL
         .iter()
         .map(|s| {
-            let mark = if *s == current { "\u{25cf}" } else { " " };
-            let color = if *s == current { Color::Cyan } else { Color::White };
+            let (mark, color) = if *s == current {
+                ("\u{25cf}", Color::Cyan)
+            } else if Some(*s) == then {
+                ("+", Color::Green)
+            } else {
+                (" ", Color::White)
+            };
             ListItem::new(Line::from(vec![
                 Span::styled(format!("{mark} {} {:<8}", s.key(), s.label()), Style::default().fg(color)),
                 Span::styled(s.describe(), Style::default().fg(Color::Gray)),
@@ -1731,7 +1765,7 @@ fn render_sort_modal(frame: &mut Frame, area: Rect, current: QueueSort, sel: usi
     state.select(Some(sel));
     frame.render_stateful_widget(list, list_area, &mut state);
     frame.render_widget(
-        Paragraph::new(" j/k move  Enter/key pick  Esc close")
+        Paragraph::new(" Tab first/then  key pick  x clear  Esc")
             .style(Style::default().fg(Color::DarkGray)),
         hint_area,
     );
@@ -1956,6 +1990,7 @@ mod tests {
             session_qsos: 4,
             log_total: 128,
             queue_sort: crate::queue::QueueSort::Manual,
+            queue_sort_then: None,
             queue_max_calls: 3,
             queue_expire_s: 1800,
             hide_logged: false,
@@ -2392,7 +2427,7 @@ mod tests {
     fn sort_window_lists_every_option() {
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).unwrap();
-        let snap = sample_snapshot(ModalState::Sort { sel: 8 });
+        let snap = sample_snapshot(ModalState::Sort { sel: 8, then_col: false });
         terminal.draw(|f| render(f, &snap)).unwrap();
         let text = buffer_text(&terminal);
         assert!(text.contains("Queue Sort"), "missing title");
