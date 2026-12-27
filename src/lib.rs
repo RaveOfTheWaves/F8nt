@@ -3,6 +3,7 @@
 pub mod panics;
 pub mod adif;
 pub mod answering;
+pub mod awards;
 pub mod app;
 pub mod band;
 pub mod config;

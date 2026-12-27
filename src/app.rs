@@ -9,6 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ft8_queue_engine::Mode;
 
 use crate::adif::{append_adif_record, load_adif_worked, AdifRecord};
+use crate::awards::{Award, Worked};
 use crate::band::{band_dial_freq, canon_band, freq_to_band, mode_name, parse_digital_mode};
 use crate::config::{Config, DigitalModeArg, Units, parse_swr_step};
 use crate::dsp::{
@@ -216,6 +217,9 @@ impl App {
         queue.my_grid = cfg.normalized_grid();
         queue.hide_logged = cfg.hide_logged;
         queue.lever_unqueued = cfg.lever_unqueued;
+        if let Some(awards) = Award::parse_list(&cfg.awards) {
+            queue.awards = awards;
+        }
         queue.max_calls = cfg.queue_max_calls;
         queue.expire_s = cfg.queue_expire;
         let (sort, then) = QueueSort::parse_order(&cfg.queue_sort).unwrap_or_default();
@@ -336,6 +340,7 @@ impl App {
                 }
             }
         }
+        app.queue.worked_awards = Worked::load(&app.cfg.adif);
         match load_adif_worked(&app.cfg.adif) {
             Ok(list) => {
                 let n = list.len();
@@ -1246,6 +1251,11 @@ impl App {
         }
         match append_adif_record(&self.cfg.adif, &rec) {
             Ok(()) => {
+                let grid = Some(rec.grid.as_str())
+                    .filter(|g| !g.is_empty())
+                    .or_else(|| self.queue.recent_cqs.get(&rec.call)?.grid.as_deref())
+                    .map(str::to_string);
+                self.queue.worked_awards.add(&rec.call, grid.as_deref(), &rec.band, &rec.qso_date);
                 self.session_qsos += 1;
                 self.log_total += 1;
                 let has_key = self
@@ -1522,6 +1532,9 @@ impl App {
             self.connected_since = Some(Instant::now());
         }
         let band = self.cur_band();
+        if self.queue.band != band {
+            self.queue.band = band.to_string();
+        }
         if band == "ANY" {
             if self.radio_state.dial_freq_hz > 0 && (self.tx_in_progress || self.qso.tx_enabled) {
                 self.halt_tx_now();
@@ -2675,6 +2688,7 @@ impl App {
     /// Log to `path` from now on, and remember it in the config. Returns any warning.
     fn use_log(&mut self, path: std::path::PathBuf) -> String {
         self.cfg.adif = path;
+        self.queue.worked_awards = Worked::load(&self.cfg.adif);
         let mut warning = String::new();
         if let Err(e) = self.qrz.set_pending_file(pending_path(&self.cfg.adif)) {
             warning = format!(" — could not move the pending QRZ uploads: {e}");
@@ -2836,7 +2850,7 @@ impl App {
                 _ => "usage: bands [single|multi]".into(),
             },
             "sort" => match args.first() {
-                None => format!("Queue sort: {} (usage: :sort FIRST [THEN] with manual|called-low|called-high|loud|soft|near|far|lever|recent|oldest|final|random; key s opens the list)", self.queue.sort_label()),
+                None => format!("Queue sort: {} (usage: :sort FIRST [THEN] with manual|called-low|called-high|loud|soft|near|far|lever|recent|oldest|final|random|wanted; key s opens the list)", self.queue.sort_label()),
                 Some(_) => {
                     let order = args.join(" ");
                     match QueueSort::parse_order(&order) {
@@ -2926,6 +2940,25 @@ impl App {
                 let state = if self.queue.lever_unqueued { "ON" } else { "OFF" };
                 let note = if self.queue.sort == QueueSort::Lever { "" } else { " (applies in sort 7:Lever)" };
                 format!("call unqueued lever matches: {state}{note}")
+            }
+            "awards" => {
+                if args.is_empty() {
+                    let rows = self.queue_rows();
+                    let wanted = rows.iter().filter(|(k, e)| self.queue.wanted_tag(k, e).is_some()).count();
+                    return format!(
+                        "awards: {} — {wanted} of {} queued wanted on {}",
+                        Award::list_name(&self.queue.awards),
+                        rows.len(),
+                        self.cur_band()
+                    );
+                }
+                match Award::parse_list(&args.join(" ")) {
+                    Some(list) => {
+                        self.queue.awards = list;
+                        format!("awards: {} (:save to persist)", Award::list_name(&self.queue.awards))
+                    }
+                    None => "usage: awards [a250 was dxcc grid wpx]".into(),
+                }
             }
             "unlever" => match args.first() {
                 Some(d) => {
@@ -3430,6 +3463,11 @@ impl App {
             view_mode: self.view_mode,
             cq_ttl_s: self.queue.cq_ttl_s,
             units: self.cfg.units,
+            queue_wanted: if self.queue.uses_sort(QueueSort::Wanted) {
+                self.queue_rows().iter().map(|(k, e)| self.queue.wanted_tag(k, e)).collect()
+            } else {
+                Vec::new()
+            },
             queue_dist_km: self.queue_rows()
                 .iter()
                 .map(|(_, e)| self.queue.entry_distance_km(e))
@@ -3463,6 +3501,7 @@ impl App {
         s.cq_ttl = self.queue.cq_ttl_s;
         s.hide_logged = self.queue.hide_logged;
         s.lever_unqueued = self.queue.lever_unqueued;
+        s.awards = Award::list_name(&self.queue.awards);
         s.hide_helpers = !self.show_helpers;
         s.no_answering_machine = self.am.disabled;
         s.single_band = self.single_band;
@@ -4128,6 +4167,40 @@ mod safety_tests {
         });
         let kinds: Vec<bool> = a.decodes.iter().map(|r| r.kind == DecodeKind::MyTx).collect();
         assert_eq!(kinds, [false, true]);
+    }
+
+    #[test]
+    fn wanted_sort_follows_the_log_and_the_band() {
+        let dir = TempDir::new().unwrap();
+        let adif = dir.path().join("log.adi");
+        let mut worked = qso("K5ABC");
+        worked.grid = "EM12".into();
+        worked.band = "20m".into();
+        append_adif_record(&adif, &worked).unwrap();
+        let mut a = app(&dir, &[]);
+        a.queue.band = "20M".into();
+        let k = QueueKey::new("ANY", "ANY");
+        for (call, grid) in [("K5XYZ", "EM12"), ("K4AAA", "EM77")] {
+            a.queue.add(call, "", k.clone());
+            a.queue.observe(call, -5, Some(grid));
+        }
+        a.apply_command("sort wanted");
+        let snap = a.snapshot();
+        assert_eq!(snap.queue_entries[0].1.call, "K4AAA", "Kentucky is new, Texas is not");
+        assert_eq!(snap.queue_wanted, [Some("ST"), None]);
+        assert!(a.apply_command("awards").contains("1 of 2 queued"));
+
+        // On another band Texas is new again, and logging a state removes the want.
+        a.queue.band = "40M".into();
+        assert!(a.snapshot().queue_wanted.iter().all(Option::is_some));
+        let mut ky = qso("K4ZZZ");
+        ky.grid = "EM77".into();
+        ky.band = "40m".into();
+        a.record_logged_qso(ky);
+        assert_eq!(a.snapshot().queue_entries[0].1.call, "K5XYZ");
+
+        assert!(a.apply_command("awards nope").starts_with("usage"));
+        assert!(a.apply_command("awards dxcc,was").contains("dxcc,was"));
     }
 
     #[test]

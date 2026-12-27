@@ -5,6 +5,7 @@
 //! - Arm/Disarm auto-reply, Callback mode, TX-turn watchdog, Silence watchdog, Skip cooldown
 //! - JSON state persistence
 
+use crate::awards::{Award, Worked};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -101,10 +102,12 @@ pub enum QueueSort {
     Finishing,
     /// Shuffled order, reshuffled after every pick.
     Random,
+    /// Stations that would advance an award on this band first.
+    Wanted,
 }
 
 impl QueueSort {
-    pub const ALL: [QueueSort; 12] = [
+    pub const ALL: [QueueSort; 13] = [
         QueueSort::Manual,
         QueueSort::CalledLow,
         QueueSort::CalledHigh,
@@ -117,6 +120,7 @@ impl QueueSort {
         QueueSort::HeardOldest,
         QueueSort::Finishing,
         QueueSort::Random,
+        QueueSort::Wanted,
     ];
 
     pub fn label(self) -> &'static str {
@@ -133,6 +137,7 @@ impl QueueSort {
             QueueSort::HeardOldest => "Oldest",
             QueueSort::Finishing => "Final",
             QueueSort::Random => "Random",
+            QueueSort::Wanted => "Wanted",
         }
     }
 
@@ -151,6 +156,7 @@ impl QueueSort {
             QueueSort::HeardOldest => "last heard longest ago",
             QueueSort::Finishing => "CQ, then QSOs wrapping up",
             QueueSort::Random => "shuffled after each pick",
+            QueueSort::Wanted => "new for an award, this band",
         }
     }
 
@@ -164,6 +170,7 @@ impl QueueSort {
         match self {
             QueueSort::Finishing => 'f',
             QueueSort::Random => 'r',
+            QueueSort::Wanted => 'w',
             _ => Self::ALL
                 .iter()
                 .position(|s| *s == self)
@@ -191,6 +198,7 @@ impl QueueSort {
             QueueSort::HeardOldest => "oldest",
             QueueSort::Finishing => "final",
             QueueSort::Random => "random",
+            QueueSort::Wanted => "wanted",
         }
     }
 
@@ -219,6 +227,7 @@ impl QueueSort {
             "oldest" | "longest" | "stale" | "9" => Some(QueueSort::HeardOldest),
             "final" | "finishing" | "f" => Some(QueueSort::Finishing),
             "random" | "shuffle" | "r" => Some(QueueSort::Random),
+            "wanted" | "want" | "w" => Some(QueueSort::Wanted),
             _ => None,
         }
     }
@@ -315,6 +324,10 @@ pub struct CallQueue {
     pub hide_logged: bool,
     /// Under the Lever sort, also call CQs that match a lever without being queued.
     pub lever_unqueued: bool,
+    /// For the Wanted sort: award priority, what is worked, and the band we are on.
+    pub awards: Vec<Award>,
+    pub worked_awards: Worked,
+    pub band: String,
     /// Remove a queued call after this many calls without a QSO (0 = never).
     pub max_calls: u32,
     /// Remove a queued call not heard for this many seconds (0 = never).
@@ -370,6 +383,9 @@ impl CallQueue {
             then: None,
             hide_logged: false,
             lever_unqueued: false,
+            awards: Award::parse_list(crate::awards::DEFAULT_AWARDS).unwrap_or_default(),
+            worked_awards: Worked::default(),
+            band: String::new(),
             max_calls: 0,
             expire_s: 0,
             expire_changed: None,
@@ -669,6 +685,18 @@ impl CallQueue {
                 out.sort_by_key(|(_, e)| std::cmp::Reverse(self.finishing_stage(&e.call)));
             }
             QueueSort::Random => out.sort_by_key(|(_, e)| self.shuffle_key(&e.call)),
+            QueueSort::Wanted => {
+                let today = Utc::now().format("%Y%m%d").to_string();
+                out.sort_by_cached_key(|(k, e)| {
+                    std::cmp::Reverse(self.worked_awards.score(
+                        &self.awards,
+                        &e.call,
+                        self.entry_grid(e),
+                        self.award_band(k),
+                        &today,
+                    ))
+                });
+            }
             QueueSort::Far => out.sort_by(|(_, a), (_, b)| {
                 let (da, db) = (dist(a), dist(b));
                 match (da, db) {
@@ -709,6 +737,28 @@ impl CallQueue {
             Some(t) => format!("{}+{}", self.sort.name(), t.name()),
             None => self.sort.name().to_string(),
         }
+    }
+
+    fn entry_grid<'a>(&'a self, e: &'a QueueEntry) -> Option<&'a str> {
+        e.grid.as_deref().or_else(|| self.recent_cqs.get(&e.call)?.grid.as_deref())
+    }
+
+    /// Needs are judged on the band we are on; an `ANY` entry has none of its own.
+    fn award_band<'a>(&'a self, key: &'a QueueKey) -> &'a str {
+        if self.band.is_empty() || self.band == "ANY" {
+            &key.band
+        } else {
+            &self.band
+        }
+    }
+
+    /// Mark for a queued station that is wanted: the highest-priority award it advances.
+    pub fn wanted_tag(&self, key: &QueueKey, e: &QueueEntry) -> Option<&'static str> {
+        let today = Utc::now().format("%Y%m%d").to_string();
+        self.worked_awards
+            .wanted(&self.awards, &e.call, self.entry_grid(e), self.award_band(key), &today)
+            .first()
+            .map(|a| a.tag())
     }
 
     /// Lever weight of `call`'s latest CQ directive, if it has one and a lever is set for it.

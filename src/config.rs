@@ -257,6 +257,10 @@ pub struct Config {
     #[arg(long)]
     pub lever_unqueued: bool,
 
+    /// Awards the Wanted sort chases, highest priority first: a250, was, dxcc, grid, wpx
+    #[arg(long, default_value = crate::awards::DEFAULT_AWARDS)]
+    pub awards: String,
+
     /// Start with the per-pane helper footers hidden (toggle in the TUI with `F`)
     #[arg(long)]
     pub hide_helpers: bool,

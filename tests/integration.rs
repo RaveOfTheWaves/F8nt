@@ -619,7 +619,7 @@ fn s_opens_sort_window_and_picks_an_option() {
     assert!(matches!(app.snapshot().modal, ModalState::Sort { sel: 0, .. }));
     press(&mut app, KeyCode::Up); // wraps to the last entry
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.snapshot().queue_sort, QueueSort::Random);
+    assert_eq!(app.snapshot().queue_sort, QueueSort::Wanted);
     assert!(matches!(app.snapshot().modal, ModalState::None));
     press(&mut app, KeyCode::Char('s'));
     press(&mut app, KeyCode::Char('8'));

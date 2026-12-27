@@ -93,6 +93,29 @@ The sort is saved in your config by `:save`, and on exit if the config file alre
 | `9` | **Oldest**: last heard longest ago first |
 | `f` (sort window) | **Final**: stations calling CQ first, then those whose QSO is wrapping up: `73`, `RR73`, `RRR`, R-report |
 | `r` (sort window) | **Random**: shuffled order, worked top down, reshuffled after each pick |
+| `w` (sort window) | **Wanted**: stations that would advance an award on the current band first; see [Wanted](#wanted-awards) |
+
+### Wanted (awards)
+
+The **Wanted** sort (`w` in the sort window, or `:sort wanted`) puts stations that would add something towards an award **on the band you are on** at the top. Each wanted station is marked in the queue:
+
+| Mark | Name in `--awards` | Wanted when, on this band, you have not worked |
+|------|------|------|
+| `250` | `a250` | the `W1AW/` portable for that state (ARRL America250, 2026 only, not 60 m) |
+| `ST` | `was` | that US state (Worked All States) |
+| `DX` | `dxcc` | that country (DXCC) |
+| `GR` | `grid` | that 4-character grid square |
+| `PX` | `wpx` | that callsign prefix (off unless you add it) |
+
+The default priority is `a250,was,dxcc,grid`; change it with `:awards was dxcc` or `--awards`, and keep it with `:save`. An earlier award outranks all the later ones together. The mark shows the highest one. `:awards` shows the list and how many queued stations are wanted. It combines with other sorts, for example `:sort wanted loud`.
+
+What to expect:
+
+- **Worked, not confirmed.** The log has no confirmation data.
+- **Only these logs:** the active one and previous ones listed on the [logbook screen](logbook.md). Contacts logged elsewhere are not known, so they still show as wanted.
+- **Estimates:** states and countries come from the grid square, which can be wrong near a border, and countries do not follow every DXCC entity rule. A station with no grid can't be judged, except `W1AW/` calls that name a state.
+
+Check current rules with the award sponsor (for example [America250 WAS](https://www.arrl.org/america250-was)).
 
 ### Unqueued lever matches
 

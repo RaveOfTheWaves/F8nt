@@ -55,6 +55,8 @@ pub struct UserSettings {
     pub hide_logged: bool,
     #[serde(default)]
     pub lever_unqueued: bool,
+    #[serde(default = "default_awards")]
+    pub awards: String,
     #[serde(default)]
     pub hide_helpers: bool,
     #[serde(default)]
@@ -129,6 +131,7 @@ impl Default for UserSettings {
             psk_reporter: false,
             hide_logged: false,
             lever_unqueued: false,
+            awards: default_awards(),
             hide_helpers: false,
             no_answering_machine: false,
             single_band: false,
@@ -233,6 +236,7 @@ impl UserSettings {
             psk_reporter: cfg.psk_reporter,
             hide_logged: cfg.hide_logged,
             lever_unqueued: cfg.lever_unqueued,
+            awards: cfg.awards.clone(),
             hide_helpers: cfg.hide_helpers,
             no_answering_machine: cfg.no_answering_machine,
             single_band: cfg.single_band,
@@ -392,6 +396,9 @@ impl UserSettings {
         if !cli.has("hide_helpers") {
             cfg.hide_helpers = self.hide_helpers;
         }
+        if !cli.has("awards") {
+            cfg.awards = self.awards.clone();
+        }
         if !cli.has("lever_unqueued") {
             cfg.lever_unqueued = self.lever_unqueued;
         }
@@ -483,6 +490,10 @@ fn default_power_step() -> u8 {
 
 fn default_swr_step() -> f32 {
     crate::config::DEFAULT_SWR_STEP
+}
+
+fn default_awards() -> String {
+    crate::awards::DEFAULT_AWARDS.into()
 }
 
 fn default_queue_sort() -> String {

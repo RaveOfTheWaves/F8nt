@@ -267,6 +267,8 @@ pub struct UiSnapshot {
     pub view_mode: ViewMode,
     pub cq_ttl_s: u64,
     /// Distance in km per queue entry (same order as `queue_entries`).
+    /// Wanted marks beside `queue_entries`; empty unless the Wanted sort is in use.
+    pub queue_wanted: Vec<Option<&'static str>>,
     pub queue_dist_km: Vec<Option<f64>>,
     pub units: crate::config::Units,
     pub levers: Vec<(String, i32)>,

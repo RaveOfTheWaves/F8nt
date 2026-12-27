@@ -1379,6 +1379,14 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                 Span::styled(note_part, Style::default().fg(Color::Gray)),
                 region_cell(entry.grid.as_deref()),
                 Span::styled(
+                    if snap.queue_wanted.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {:<3}", snap.queue_wanted.get(idx).copied().flatten().unwrap_or(""))
+                    },
+                    Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
                     format!(" [{}]", entry.attempts),
                     Style::default().fg(Color::DarkGray),
                 ),
@@ -1387,7 +1395,11 @@ fn render_queue_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                         " {}",
                         entry
                             .last_snr
-                            .map(|s| format!("{s:+}dB"))
+                            .map(|s| {
+                                // The Wanted mark takes the room of the unit.
+                                let unit = if snap.queue_wanted.is_empty() { "dB" } else { "" };
+                                format!("{s:+}{unit}")
+                            })
                             .unwrap_or_else(|| "--dB".into())
                     ),
                     Style::default().fg(Color::White),
@@ -2001,6 +2013,7 @@ mod tests {
             heard: None,
             view_mode: crate::view::ViewMode::Auto,
             cq_ttl_s: 600,
+            queue_wanted: Vec::new(),
             queue_dist_km: vec![Some(1234.0)],
             units: Default::default(),
             levers: vec![("DX".to_string(), 50), ("POTA".to_string(), 30)],
