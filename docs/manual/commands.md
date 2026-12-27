@@ -21,6 +21,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:halt` | Immediately abort TX and clear active target; TX [stays halted](safety.md#halting) until you resume it |
 | `:drop` | Drop active QSO and return to ARMED queue or CQ mode |
 | `:skip` | Skip the active queued station and rotate |
+| `:run [on\|off] [DIRECTIVE]` | [Run mode](call-queue.md#run-mode-activating): CQ loop on a held TX frequency (key `O`); directive `POTA` by default, `none` for plain CQ |
 | `:cq [DIRECTIVE]` | Start calling CQ (optional directive, e.g. `:cq DX` or `:cq POTA`) |
 | `:freq <Hz\|kHz\|MHz>` | QSY dial frequency (auto-detects MHz/kHz/Hz, e.g. `:freq 14.074` or `:freq 14074000`). A new band [clears the panes and queue](call-queue.md#changing-bands) |
 | `:band <BAND>` | QSY to a band preset (e.g. `:band 40m`). [Clears the panes and queue](call-queue.md#changing-bands) |

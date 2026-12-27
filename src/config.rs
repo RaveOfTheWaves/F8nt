@@ -257,6 +257,14 @@ pub struct Config {
     #[arg(long)]
     pub lever_unqueued: bool,
 
+    /// CQ directive sent in Run mode (`none` for a plain CQ)
+    #[arg(long, default_value = "POTA")]
+    pub run_directive: String,
+
+    /// TX audio offset held in Run mode, in Hz (default: the current offset)
+    #[arg(long)]
+    pub run_freq: Option<f32>,
+
     /// Awards the Wanted sort chases, highest priority first: a250, was, dxcc, grid, wpx
     #[arg(long, default_value = crate::awards::DEFAULT_AWARDS)]
     pub awards: String,

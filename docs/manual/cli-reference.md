@@ -50,6 +50,8 @@ Every flag below can also be saved in `~/.config/f8nt/config.json` (use `:save`,
 | `--cq-ttl <SEC>` | `600` | Recent CQ TTL in seconds (`0` = never expire) |
 | `--queue-mode <pounce\|hunt>` | `pounce` | Queue calling mode: reply on a fresh CQ, or keep calling queued stations heard in Recent CQs |
 | `--queue-sort <name>` | `manual` | Queue sort and calling order: `manual`, `called-low`, `called-high`, `loud`, `soft`, `near`, `far`, `lever`, `recent`, `oldest`, `final`, `random`, `wanted`; two joined with `+` combine them (`final+far`) |
+| `--run-directive <D>` | `POTA` | CQ directive sent in [Run mode](call-queue.md#run-mode-activating); `none` for plain CQ |
+| `--run-freq <HZ>` | current offset | TX audio offset held in Run mode |
 | `--awards <list>` | `a250,was,dxcc,grid` | Priority for the [Wanted sort](call-queue.md#wanted-awards): `a250`, `was`, `dxcc`, `grid`, `wpx` |
 | `--lever-unqueued` | off | With the Lever sort, also call CQs that match a lever but are not queued |
 | `--power-step <1..50>` | `5` | Percent added or removed by `-`/`+` and `:power +`/`-` |

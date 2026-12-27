@@ -226,6 +226,8 @@ pub struct UiSnapshot {
     pub rx_freq_hz: f32,
     pub recommended_tx_freq_hz: Option<f32>,
     pub hold_tx_freq: bool,
+    /// Run (activator) mode is on.
+    pub run: bool,
     pub auto_seq: bool,
     pub tx_gain: f32,
     pub qso_step_attempts: u32,

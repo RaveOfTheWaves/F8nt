@@ -194,6 +194,22 @@ Calling a station yourself or calling CQ takes over from the queue's current tar
 
 [← Manual index](README.md)
 
+## Run mode (activating)
+
+For POTA and other activations, where you only call CQ. Press `O` or type `:run`. The top bar shows `[RUN]`.
+
+F8nt calls `CQ POTA`, works whoever answers, logs the contact, then works anyone waiting on the [answering machine](#answering-machine) and goes back to CQ when nobody is left.
+
+- **Simpler screen:** the Call Queue and Recent CQs / Heard panes are hidden, and the answering machine takes their place, even while nobody is waiting.
+- **The queue is not called** during a Run. Its contents are kept.
+- **The TX frequency and slot are held.** Callers do not move you. Change them with `<` / `>`, `r`, `:tx-freq` or `E`.
+- **Directive:** `POTA` by default. `:run SOTA` changes it and `:run on none` sends a plain `CQ`.
+- `:save` keeps the directive and the frequency. Run itself is never saved, so F8nt does not start transmitting at launch.
+- `Esc` or `T` pauses; `T` again resumes. `H`, `O`, `:run off`, a band change or a safety lockout ends the Run.
+- There is no time limit: the CQ repeats until you stop it. Stay with the radio.
+
+Activation references (park numbers) are not written to the log. Set `:grid` to the activation site before you start.
+
 ## Answering machine
 
 Stations that call **you** (a grid, report or R-report addressed to your callsign) while you are busy, or while TX is locked out, are no longer ignored. They are parked on the **answering machine**, which has priority over the call queue:

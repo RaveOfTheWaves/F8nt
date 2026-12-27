@@ -57,6 +57,10 @@ pub struct UserSettings {
     pub lever_unqueued: bool,
     #[serde(default = "default_awards")]
     pub awards: String,
+    #[serde(default = "default_run_directive")]
+    pub run_directive: String,
+    #[serde(default)]
+    pub run_freq: Option<f32>,
     #[serde(default)]
     pub hide_helpers: bool,
     #[serde(default)]
@@ -132,6 +136,8 @@ impl Default for UserSettings {
             hide_logged: false,
             lever_unqueued: false,
             awards: default_awards(),
+            run_directive: default_run_directive(),
+            run_freq: None,
             hide_helpers: false,
             no_answering_machine: false,
             single_band: false,
@@ -237,6 +243,8 @@ impl UserSettings {
             hide_logged: cfg.hide_logged,
             lever_unqueued: cfg.lever_unqueued,
             awards: cfg.awards.clone(),
+            run_directive: cfg.run_directive.clone(),
+            run_freq: cfg.run_freq,
             hide_helpers: cfg.hide_helpers,
             no_answering_machine: cfg.no_answering_machine,
             single_band: cfg.single_band,
@@ -396,6 +404,12 @@ impl UserSettings {
         if !cli.has("hide_helpers") {
             cfg.hide_helpers = self.hide_helpers;
         }
+        if !cli.has("run_directive") {
+            cfg.run_directive = self.run_directive.clone();
+        }
+        if !cli.has("run_freq") {
+            cfg.run_freq = self.run_freq;
+        }
         if !cli.has("awards") {
             cfg.awards = self.awards.clone();
         }
@@ -490,6 +504,10 @@ fn default_power_step() -> u8 {
 
 fn default_swr_step() -> f32 {
     crate::config::DEFAULT_SWR_STEP
+}
+
+fn default_run_directive() -> String {
+    "POTA".into()
 }
 
 fn default_awards() -> String {

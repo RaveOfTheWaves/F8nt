@@ -317,7 +317,17 @@ fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool) 
     }
     pills.push(Span::raw(" "));
 
-    if snap.armed && snap.hunt {
+    // Run replaces the queue pills: the queue is not called while it is on.
+    if snap.run {
+        pills.push(Span::styled(
+            "[RUN]",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if !snap.run && snap.armed && snap.hunt {
         pills.push(Span::styled(
             "[HUNT]",
             Style::default()
@@ -327,7 +337,8 @@ fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot, slim: bool) 
         ));
         pills.push(Span::raw(" "));
     }
-    if snap.armed {
+    if snap.run {
+    } else if snap.armed {
         pills.push(Span::styled(
             "[ARMED]",
             Style::default()
@@ -715,7 +726,8 @@ fn render_slim(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     render_top_bar(frame, root[0], snap, true);
     render_waterfall_strip(frame, root[1], snap);
     // Active QSO block; the answering machine sits to its right while callers wait.
-    if am_panel_height(snap) > 0 {
+    // In Run mode it takes the whole right column instead.
+    if !snap.run && am_panel_height(snap) > 0 {
         let top = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Min(34), Constraint::Percentage(40)])
@@ -731,12 +743,16 @@ fn render_slim(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
         .split(root[3]);
     render_band_activity(frame, cols[0], snap, true);
+    if snap.run {
+        render_answering_panel(frame, cols[1], snap);
+    } else {
     let right = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(cols[1]);
     render_queue_panel(frame, right[0], snap);
     render_recent_cqs_panel(frame, right[1], snap, true);
+    }
     if log_h > 0 {
         render_event_log(frame, root[4], snap);
     }
@@ -784,6 +800,16 @@ fn render_main_area(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     } else {
         Constraint::Percentage(40)
     };
+    // Run mode: just the QSO and the callers waiting for one.
+    if snap.run {
+        let right = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([tx_h, Constraint::Min(4)])
+            .split(cols[1]);
+        render_tx_panel(frame, right[0], snap, false);
+        render_answering_panel(frame, right[1], snap);
+        return;
+    }
     let right_stack = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -1184,7 +1210,7 @@ fn am_panel_height(snap: &UiSnapshot) -> u16 {
 
 /// Callers that rang us while we were busy; answered before the call queue.
 fn render_answering_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
-    if area.height < 3 || snap.answering.is_empty() {
+    if area.height < 3 || (snap.answering.is_empty() && !snap.run) {
         return;
     }
     let focused = snap.focused == Pane::Answering;
@@ -1192,6 +1218,11 @@ fn render_answering_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         .border_style(Style::default().fg(if focused { Color::Cyan } else { Color::Magenta }));
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    if snap.answering.is_empty() {
+        let note = if snap.am_enabled { "no callers waiting" } else { "off (W turns it on)" };
+        frame.render_widget(Paragraph::new(note).style(Style::default().fg(Color::DarkGray)), inner);
+        return;
+    }
     let helper = snap.show_helpers && inner.height >= 2;
     let list_area = Rect { height: inner.height - u16::from(helper), ..inner };
     let narrow = inner.width < 30;
@@ -1877,7 +1908,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  Enter             Call selected decode/CQ/queued entry, or pick TX slot"),
         Line::from("  A                 Toggle FT8 Call Queue Arm / Disarm"),
         Line::from("  T or Space / H    Toggle TX Enable  |  Halt TX + Disarm (Esc: Halt)"),
-        Line::from("  C / S             Call CQ (Tx6)     |  Skip active queued target"),
+        Line::from("  C / O / S         Call CQ (Tx6)  |  Run (CQ loop)  |  Skip target"),
         Line::from("  a / d (or Del)    Add call modal    |  Drop QSO (or del queue item)"),
         Line::from("  s or 0-9 / :sort  Queue: sort window / pick sort (= calling order)"),
         Line::from("  x/X x2/m/t/b  Queue: remove | clear | max | unheard | 1 band"),
@@ -1969,6 +2000,7 @@ mod tests {
             rx_freq_hz: 1200.0,
             recommended_tx_freq_hz: Some(1820.0),
             hold_tx_freq: true,
+            run: false,
             auto_seq: true,
             tx_gain: 0.5,
             qso_step_attempts: 1,

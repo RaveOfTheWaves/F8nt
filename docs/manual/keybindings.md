@@ -22,6 +22,7 @@ The keys you will use most. The sections below list everything.
 | `B` | Heard Me: who is hearing you, list + map |
 | `L` | Logbook: view, rename, start a new one |
 | `W` | Answering machine on / off |
+| `O` | [Run mode](call-queue.md#run-mode-activating) on / off |
 | `U` | Distances in km / miles |
 | `V` | Layout: auto / slim / full |
 | `F` | Show / hide the per-pane helper footers |

@@ -33,6 +33,12 @@ const TX_START_WINDOW_S: f64 = 1.5;
 /// we answer what was just said. Later than this and we send what we have.
 const DECODE_WAIT_S: f64 = 1.2;
 /// How long to wait for the DX's 73 after sending RR73 (about two of their slots).
+/// The CQ directive a Run sends; `none` means a plain CQ.
+fn run_directive(setting: &str) -> Option<String> {
+    let d = setting.trim();
+    (!d.is_empty() && !d.eq_ignore_ascii_case("none")).then(|| d.to_ascii_uppercase())
+}
+
 const EVENT_LOG_NAME: &str = "f8nt-events.log";
 const EVENT_LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
 
@@ -190,6 +196,14 @@ pub struct App {
     /// True when the operator started CQ mode (`C` / `:cq`), so dropping or
     /// timing out on an answering QSO returns straight back to calling CQ.
     pub return_to_cq: bool,
+    /// Run (activator) mode. Never saved: F8nt must not start transmitting at launch.
+    run: Option<RunState>,
+}
+
+/// What a Run holds fixed, and what to put back when it ends.
+struct RunState {
+    tx_even: bool,
+    previous_hold: bool,
 }
 
 /// Tests must never reach the real qrz.com: theirs is a local port nothing listens on.
@@ -319,6 +333,7 @@ impl App {
             tx_is_courtesy_73: false,
             state_dirty: false,
             return_to_cq: false,
+            run: None,
             cfg,
         };
 
@@ -483,7 +498,7 @@ impl App {
         for call in self.am.prune(Instant::now()) {
             self.log(format!("AM: {call} gave up (no answer for 5 min)"));
         }
-        if self.focused == Pane::Answering && self.am.is_empty() {
+        if self.focused == Pane::Answering && self.am.is_empty() && self.run.is_none() {
             self.focused = Pane::Queue;
         }
         self.try_answering_machine();
@@ -828,6 +843,7 @@ impl App {
         self.queue.armed = false;
         self.queue.clear_active();
         self.pending_73.clear();
+        self.stop_run();
         self.return_to_cq = false;
         self.tx_is_courtesy_73 = false;
         self.tx_active_since = None;
@@ -945,6 +961,10 @@ impl App {
             return;
         }
         if self.try_answering_machine() {
+            return;
+        }
+        if self.run.is_some() {
+            self.run_next_cq();
             return;
         }
         let busy = self.is_busy();
@@ -1174,6 +1194,10 @@ impl App {
             self.qso.stage, self.qso.dx_call, self.qso.rst_rcvd
         );
         self.log_file(&format!("RX to me from {from} {snr:+} dB: {payload:?} [{before}]"));
+        // A logged station repeating its R-report gets another RR73, not a second log entry.
+        let repeat = matches!(payload, DirectedPayload::RReport(_))
+            && !self.qso.dx_call.eq_ignore_ascii_case(from)
+            && self.queue.was_worked_today(from, self.cur_band());
         let rec = self.qso.on_directed_to_me(
             from,
             payload,
@@ -1183,6 +1207,9 @@ impl App {
             batch.dial_freq_hz,
             batch.mode,
         );
+        if repeat && self.qso.dx_call == from {
+            self.qso.logged_current_dx = true;
+        }
         if self.operator_halt {
             // Record what they sent (and log a completion), but don't turn TX back on.
             self.qso.tx_enabled = false;
@@ -1552,6 +1579,7 @@ impl App {
             return;
         }
         self.halt_tx_now();
+        self.stop_run();
         self.return_to_cq = false;
         self.qso.clear_dx();
         self.queue.clear_heard();
@@ -1578,7 +1606,7 @@ impl App {
         self.cq_sel = 0;
         self.am_sel = 0;
         if self.focused == Pane::Answering {
-            self.focused = Pane::Queue;
+            self.focused = Pane::Queue; // any Run has just ended
         }
         self.log(format!("band changed to {band} — panes cleared, TX off"));
         self.status_msg = Some(format!("{band}: panes cleared, TX off (T to enable)"));
@@ -1737,13 +1765,13 @@ impl App {
             KeyCode::Char('c') if ctrl => self.quit(),
             KeyCode::Tab => {
                 self.focused = self.focused.next();
-                if self.focused == Pane::Answering && self.am.is_empty() {
+                while !self.pane_shown(self.focused) {
                     self.focused = self.focused.next();
                 }
             }
             KeyCode::BackTab => {
                 self.focused = self.focused.prev();
-                if self.focused == Pane::Answering && self.am.is_empty() {
+                while !self.pane_shown(self.focused) {
                     self.focused = self.focused.prev();
                 }
             }
@@ -1853,11 +1881,16 @@ impl App {
                 self.status_msg = Some(s.into());
             }
             'H' => {
+                self.stop_run();
                 self.halt_by_operator();
                 self.queue.clear_active();
                 self.queue.armed = false;
                 self.log("HALT: TX stopped, queue disarmed".into());
                 self.status_msg = Some("HALT — queue disarmed".into());
+            }
+            'C' if self.run.is_some() => {
+                let r = self.start_run(None);
+                self.status_msg = Some(r);
             }
             'C' => {
                 self.resume_tx();
@@ -1871,8 +1904,15 @@ impl App {
                 let sel = QueueSort::ALL.iter().position(|s| *s == self.queue.sort).unwrap_or(0);
                 self.modal = ModalState::Sort { sel, then_col: false };
             }
+            'O' => {
+                let r = self.toggle_run();
+                self.status_msg = Some(r);
+            }
             'E' => {
                 self.qso.tx_even = !self.qso.tx_even;
+                if let Some(r) = &mut self.run {
+                    r.tx_even = self.qso.tx_even;
+                }
                 self.status_msg = Some(format!("TX {} slots", if self.qso.tx_even { "even" } else { "odd" }));
             }
             'B' => self.modal = ModalState::HeardMe { sel: 0 },
@@ -1892,6 +1932,9 @@ impl App {
             'V' => {
                 self.view_mode = self.view_mode.next();
                 self.status_msg = Some(format!("view: {}", self.view_mode.label()));
+            }
+            'f' if self.run.is_some() => {
+                self.status_msg = Some("TX freq is held while Run is on".into());
             }
             'f' => {
                 self.qso.hold_tx_freq = !self.qso.hold_tx_freq;
@@ -2149,8 +2192,102 @@ impl App {
         self.resume_operating_state();
     }
 
+    /// Run mode: go back to CQ as soon as nothing is left to send to anyone.
+    fn run_next_cq(&mut self) {
+        let Some(tx_even) = self.run.as_ref().map(|r| r.tx_even) else { return };
+        let calling = self.qso.tx_enabled
+            && (self.qso.stage == QsoStage::CallingCq || !self.qso.dx_call.is_empty());
+        if calling || self.tx_in_progress || self.holding_for_final() {
+            return;
+        }
+        self.queue.clear_active();
+        self.qso.tx_even = tx_even;
+        self.qso.start_cq(run_directive(&self.cfg.run_directive));
+    }
+
+    /// Start a Run: CQ, work each answer and the answering machine, then CQ again.
+    /// The queue is left alone and the TX frequency is held.
+    fn start_run(&mut self, directive: Option<&str>) -> String {
+        if let Some(r) = &self.tx_lockout {
+            return format!("Run not started — TX locked out: {r} (:safety reset)");
+        }
+        if let Some(d) = directive {
+            let d = d.to_ascii_uppercase();
+            let letters = (1..=4).contains(&d.len()) && d.chars().all(|c| c.is_ascii_uppercase());
+            let khz = d.len() == 3 && d.chars().all(|c| c.is_ascii_digit());
+            if d != "NONE" && !letters && !khz {
+                return "usage: run [on|off] [DIRECTIVE: 1-4 letters, or none]".into();
+            }
+            self.cfg.run_directive = d;
+        }
+        if self.run.is_none() {
+            self.run = Some(RunState { tx_even: self.qso.tx_even, previous_hold: self.qso.hold_tx_freq });
+            if let Some(f) = self.cfg.run_freq.filter(|f| (200.0..=2800.0).contains(f)) {
+                self.qso.tx_freq_hz = f;
+            }
+            self.qso.hold_tx_freq = true;
+            // Drop a call of ours that nobody has answered; a QSO under way finishes first.
+            if self.qso.stage == QsoStage::Calling {
+                self.halt_tx_now();
+                self.qso.clear_dx();
+            }
+            self.queue.clear_active();
+            if !self.pane_shown(self.focused) {
+                self.focused = Pane::Answering;
+            }
+        }
+        self.cfg.run_freq = Some(self.qso.tx_freq_hz);
+        self.return_to_cq = false;
+        self.resume_tx();
+        // A new directive replaces the CQ already being called.
+        if self.qso.stage == QsoStage::CallingCq {
+            self.qso.tx_enabled = false;
+        }
+        self.try_queue_pick();
+        let cq = run_directive(&self.cfg.run_directive).map_or_else(|| "CQ".to_string(), |d| format!("CQ {d}"));
+        let am = if self.am.disabled { " — answering machine is OFF (W)" } else { "" };
+        let msg = format!("RUN on: {cq} @ {:.0} Hz held{am}", self.qso.tx_freq_hz);
+        self.log(msg.clone());
+        msg
+    }
+
+    /// End a Run. A QSO under way carries on; a CQ is stopped.
+    fn stop_run(&mut self) {
+        let Some(run) = self.run.take() else { return };
+        self.cfg.run_freq = Some(self.qso.tx_freq_hz);
+        self.qso.hold_tx_freq = run.previous_hold;
+        if !self.pane_shown(self.focused) {
+            self.focused = Pane::Queue;
+        }
+        if self.qso.stage == QsoStage::CallingCq {
+            self.halt_tx_now();
+            self.qso.clear_dx();
+        }
+        self.log("RUN off".into());
+    }
+
+    /// Run mode shows the answering machine in place of the queue and Recent CQs.
+    fn pane_shown(&self, pane: Pane) -> bool {
+        match pane {
+            Pane::Queue | Pane::RecentCqs => self.run.is_none(),
+            Pane::Answering => self.run.is_some() || !self.am.is_empty(),
+            Pane::BandActivity | Pane::TxMessages => true,
+        }
+    }
+
+    fn toggle_run(&mut self) -> String {
+        if self.run.is_some() {
+            self.stop_run();
+            "RUN off".into()
+        } else {
+            self.start_run(None)
+        }
+    }
+
     fn resume_operating_state(&mut self) {
-        if self.queue.armed {
+        if self.run.is_some() {
+            self.try_queue_pick();
+        } else if self.queue.armed {
             self.try_queue_pick();
         } else if self.return_to_cq {
             let dir = self.qso.cq_directive.clone();
@@ -2995,6 +3132,16 @@ impl App {
                 self.skip_current();
                 self.status_msg.take().unwrap_or_else(|| "skipped".into())
             }
+            "run" => match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
+                None => self.toggle_run(),
+                Some("off") => {
+                    self.stop_run();
+                    "RUN off".into()
+                }
+                Some("on") => self.start_run(args.get(1).copied()),
+                Some(_) => self.start_run(args.first().copied()),
+            },
+            "cq" if self.run.is_some() => self.start_run(args.first().copied()),
             "cq" => {
                 self.resume_tx();
                 self.return_to_cq = true;
@@ -3394,6 +3541,7 @@ impl App {
             rx_freq_hz: q.rx_freq_hz,
             recommended_tx_freq_hz: self.recommended_tx_freq_hz(),
             hold_tx_freq: q.hold_tx_freq,
+            run: self.run.is_some(),
             auto_seq: q.auto_seq,
             tx_gain: self.tx_gain,
             qso_step_attempts: q.step_attempts,
@@ -3487,6 +3635,9 @@ impl App {
         s.power = self.radio_state.tx_drive_pct.or(self.cfg.power);
         s.tx_gain = self.tx_gain;
         s.tx_freq = self.qso.tx_freq_hz;
+        if self.run.is_some() {
+            s.run_freq = Some(self.qso.tx_freq_hz);
+        }
         s.rx_freq = self.qso.rx_freq_hz;
         s.mode = match self.mode {
             Mode::Ft8 => DigitalModeArg::Ft8,
@@ -3582,6 +3733,119 @@ mod safety_tests {
             my_gridsquare: "FN31".into(),
             comment: "F8nt".into(),
         }
+    }
+
+    fn directed(a: &mut App, from: &str, payload: DirectedPayload) {
+        let batch = DecodeBatch {
+            utc_sec: 0,
+            dial_freq_hz: a.radio_state.dial_freq_hz,
+            mode: a.mode,
+            is_even: !a.qso.tx_even,
+            decodes: Vec::new(),
+        };
+        a.handle_directed_to_me(from, &payload, -5, 900.0, &batch, Instant::now());
+    }
+
+    /// The message for the current step has gone out.
+    fn sent(a: &mut App) {
+        a.tx_in_progress = true;
+        a.tx_sent = Some((a.qso.active_tx, a.qso.dx_call.clone(), a.qso.rst_sent));
+        a.on_tx_finished();
+    }
+
+    #[test]
+    fn run_shows_the_answering_machine_in_place_of_queue_and_heard() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(&dir, &[]);
+        a.focused = Pane::Queue;
+        press(&mut a, KeyCode::Char('O'));
+        assert_eq!(a.focused, Pane::Answering);
+        for _ in 0..6 {
+            press(&mut a, KeyCode::Tab);
+            assert!(!matches!(a.focused, Pane::Queue | Pane::RecentCqs));
+        }
+        for (w, h) in [(50, 40), (120, 32)] {
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            t.draw(|f| crate::ui::render(f, &a.snapshot())).unwrap();
+            let screen: String = t.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+            assert!(screen.contains("Answering Machine (0)") && screen.contains("no callers waiting"));
+            assert!(!screen.contains("Call Queue (") && !screen.contains("Recent CQs ("));
+        }
+        a.focused = Pane::Answering;
+        press(&mut a, KeyCode::Char('O'));
+        assert_eq!(a.focused, Pane::Queue);
+    }
+
+    #[test]
+    fn run_returns_to_cq_after_each_contact_on_the_held_frequency() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(&dir, &[]);
+        a.apply_command("tx-freq 1800");
+        a.queue.armed = true;
+        press(&mut a, KeyCode::Char('O'));
+        let even = a.qso.tx_even;
+        assert_eq!(a.qso.stage, QsoStage::CallingCq);
+        assert!(a.qso.current_tx_message().starts_with("CQ POTA "));
+        assert_eq!(a.qso.tx_freq_hz, 1800.0);
+
+        directed(&mut a, "W1AW", DirectedPayload::Grid("FN31".into()));
+        directed(&mut a, "K1ABC", DirectedPayload::Grid("FN42".into()));
+        assert_eq!(a.qso.dx_call, "W1AW");
+        assert_eq!(a.qso.tx_freq_hz, 1800.0);
+        sent(&mut a);
+        directed(&mut a, "W1AW", DirectedPayload::RReport(-8));
+        sent(&mut a); // our RR73: logged, and the waiting caller is next
+        assert_eq!(a.session_qsos, 1);
+        assert_eq!(a.qso.dx_call, "K1ABC");
+
+        directed(&mut a, "K1ABC", DirectedPayload::RReport(-3));
+        sent(&mut a);
+        assert_eq!(a.session_qsos, 2);
+        assert_eq!(a.qso.stage, QsoStage::CallingCq);
+        assert!(a.qso.tx_enabled);
+        assert_eq!(a.qso.tx_even, even);
+        assert!(a.qso.current_tx_message().starts_with("CQ POTA "));
+
+        // They missed our RR73: send it again without logging them twice.
+        directed(&mut a, "K1ABC", DirectedPayload::RReport(-3));
+        assert_eq!(a.qso.active_tx, TxSlot::Tx4);
+        sent(&mut a);
+        assert_eq!(a.session_qsos, 2);
+        assert_eq!(a.qso.stage, QsoStage::CallingCq);
+    }
+
+    #[test]
+    fn run_stops_on_halt_and_holds_its_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let mut a = app(&dir, &["--config", config.to_str().unwrap()]);
+        a.apply_command("run SOTA");
+        a.apply_command("tx-freq 2100");
+        press(&mut a, KeyCode::Char('f'));
+        assert!(a.qso.hold_tx_freq);
+        a.save_user_settings().unwrap();
+        let s = UserSettings::load(&config).unwrap();
+        assert_eq!((s.run_directive.as_str(), s.run_freq), ("SOTA", Some(2100.0)));
+
+        // Esc pauses; T resumes the CQ.
+        press(&mut a, KeyCode::Esc);
+        a.try_queue_pick();
+        assert!(!a.qso.tx_enabled);
+        press(&mut a, KeyCode::Char('T'));
+        a.try_queue_pick();
+        assert!(a.qso.tx_enabled && a.run.is_some());
+
+        press(&mut a, KeyCode::Char('H'));
+        a.try_queue_pick();
+        assert!(a.run.is_none() && !a.qso.tx_enabled && !a.qso.hold_tx_freq);
+
+        a.apply_command("run on none");
+        assert!(a.qso.current_tx_message().starts_with("CQ "));
+        assert!(!a.qso.current_tx_message().contains("SOTA"));
+        a.trip_tx_safety("test".into());
+        assert!(a.run.is_none());
+        assert!(a.apply_command("run").contains("locked out"));
+        assert!(a.run.is_none() && !a.qso.tx_enabled);
     }
 
     #[test]
@@ -3990,6 +4254,7 @@ mod safety_tests {
         a.qso.start_reply_to_cq("K5RJM", None, -13, 1498.0, true);
         let on_air = |a: &mut App| {
             a.tx_in_progress = true;
+        a.tx_in_progress = true;
             a.tx_sent = Some((a.qso.active_tx, a.qso.dx_call.clone(), a.qso.rst_sent));
         };
         let rx = |a: &mut App, p: DirectedPayload| {
