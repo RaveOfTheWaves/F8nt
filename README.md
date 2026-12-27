@@ -15,7 +15,7 @@
 ## Features
 
 - **FT8 and FT4, standalone**: real-time UTC slot clock, background decoder, TX waveform generator, and a live waterfall with RX/TX markers and a recommended clear TX frequency.
-- **Automatic QSO sequencer**: WSJT-X-style `Tx1`–`Tx6` with Auto-Seq, Hold TX Freq, even/odd slot handling, and automatic ADIF logging. A green banner and screen flash confirm every logged QSO.
+- **Automatic QSO sequencer**: WSJT-X-style `Tx1`–`Tx6` with Auto-Seq, Hold TX Freq, even/odd slot handling, and automatic ADIF logging. A green banner and screen flash confirm every logged QSO, and the bottom-right counter shows the session total and how many are on the current band.
 - **Call queue**: per-band/mode queues, callback pickup, the queue is called **top-down in the order shown** (press `s` to pick the sort, which sets the priority: times called, signal, distance, last heard, stations calling CQ or finishing a QSO, random, or the **Lever** sort, which ranks CQ directives such as `DX` or `POTA` by the weights you set with `:lever DX 50`; the **Wanted** sort puts stations new for an award on the band first ([details](docs/manual/call-queue.md#wanted-awards)); a second sort can order the ties, as in [`Final+Far`](docs/manual/call-queue.md#combining-two-sorts)), and auto-removal by call count or time since last heard. A **single-band** view (`b`) shows only the current band and mode and drops the tags to save room.
 - **Pounce and Hunt modes**: the armed queue works in one of two modes, toggled with `P`, `:queue-mode pounce|hunt` or `--queue-mode` (saved by `:save`). **Pounce** (default) replies only when a fresh CQ from a queued station is heard. **Hunt** also keeps calling queued stations that are still on the roster, working down the queue without waiting for a new CQ. In hunt the Recent CQs pane becomes **Heard** and lists every station decoded transmitting, not just CQs; switching mode clears the roster so it rebuilds fresh. Stations never heard on the current band and mode are skipped. A `[HUNT]` pill shows in the top bar. See [Call queue](docs/manual/call-queue.md).
 - **Clean band changes**: switching bands (`:band`, `:freq` or the radio's dial) clears Band Activity, the waterfall, Recent CQs / Heard, the answering machine and any QSO in progress, and turns TX off until you press `T`. The queue is cleared too, except entries added for the new band; the logbook is untouched.
@@ -28,6 +28,7 @@
 - **Run mode (activators)**: `O` or `:run` calls `CQ POTA` on a held TX frequency, works each answer and the answering machine, then returns to CQ. In a pileup it still [sends a CQ at intervals](docs/manual/call-queue.md#cq-during-a-pileup) (every 5 QSOs or 10 minutes, `:cq-every`). It has a status line, an operator watchdog, a selectable pileup order (`o` in the answering machine) and size, and an activation form (`:act`) that starts a new activation or continues an earlier one, with a separate log for each POTA activation or [special event](docs/manual/call-queue.md#special-events), including 1x1 calls and stroke calls such as `W1AW/0KS`. See [Run mode](docs/manual/call-queue.md#run-mode-activating).
 - **Where they are**: the call queue and the Recent CQs / Heard pane show each station's US state, or a three-letter country code outside the US, worked out on your computer from the grid square ([details](docs/manual/call-queue.md#state-or-country)).
 - **Recent CQs**: see CQ directives at a glance, hide stations already logged today (UTC day), and add or remove them from the queue with `→` / `←`. `a` opens the manual add dialog from any pane, and `Enter` calls the highlighted station immediately.
+- **Built-in manual**: press `i` (or `:manual WORD`) for the whole manual full screen, with contents and search, offline and readable on a phone. See [In-app manual](docs/manual/keybindings.md#in-app-manual).
 - **Logbook**: press `L` to see your logged QSOs, rename the log (suggested name prefixed with the date it was created) or start a new one. Previous logs move to `logbooks/`, and F8nt records where each was last put. See [Logbook](docs/manual/logbook.md).
 - **Metric or imperial**: press `U` (or `:units`, `--units`) to show distances in kilometres or miles; `:save` keeps the choice.
 - **Radio backends**: TCI (ExpertSDR3 / SunSDR2 / Thetis), native FlexRadio SmartSDR, Hamlib `rigctld` + soundcard, direct soundcard with VOX, and a built-in RF simulator.
@@ -122,6 +123,7 @@ Inside the TUI, press `?` for the key list, `:` for the command bar, and `H` or 
 | `S` | Skip the current queue target |
 | `B` | Heard Me: who is hearing you, list + map |
 | `O` | Run mode on / off (`O:Op` in the bottom bar) |
+| `i` | Full manual (`?` is the one-page help) |
 | `L` | Logbook: view, rename, start a new one |
 | `W` | Answering machine on / off |
 | `U` | Distances in km / miles |

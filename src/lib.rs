@@ -11,6 +11,7 @@ pub mod dsp;
 pub mod heard_ui;
 pub mod logbook;
 pub mod logbook_ui;
+pub mod manual;
 pub mod heardme;
 pub mod region;
 pub mod fsutil;

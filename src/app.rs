@@ -9,6 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ft8_queue_engine::Mode;
 
 use crate::answering::AmOrder;
+use crate::manual::ManualView;
 use crate::adif::{append_adif_record, load_adif_worked, AdifRecord};
 use crate::awards::{Award, Worked};
 use crate::band::{band_dial_freq, canon_band, freq_to_band, mode_name, parse_digital_mode};
@@ -189,6 +190,8 @@ pub struct App {
     started: Instant,
     /// QSOs logged since launch.
     session_qsos: u32,
+    /// The band of each QSO logged this session.
+    session_bands: Vec<String>,
     /// QSOs in the ADIF log (loaded at start + logged this session).
     log_total: u32,
     /// True after the first `X` press; a second consecutive `X` clears the queue.
@@ -352,6 +355,7 @@ impl App {
             logged: None,
             started: Instant::now(),
             session_qsos: 0,
+            session_bands: Vec::new(),
             log_total: 0,
             clear_armed: false,
             show_helpers: !cfg.hide_helpers,
@@ -1443,6 +1447,7 @@ impl App {
                     self.queue.worked_awards.add(&rec.call, grid.as_deref(), &rec.band, &rec.qso_date);
                 }
                 self.session_qsos += 1;
+                self.session_bands.push(rec.band.clone());
                 self.log_total += 1;
                 let has_key = !no_upload
                     && self
@@ -1841,7 +1846,16 @@ impl App {
             ModalState::Help => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Char('?')) {
                     self.modal = ModalState::None;
+                } else if matches!(key.code, KeyCode::Enter | KeyCode::Char('i') | KeyCode::Char('I')) {
+                    self.modal = ModalState::Manual(ManualView::default());
                 }
+            }
+            // Halting TX must work from anywhere, unless H is being typed into a search.
+            ModalState::Manual(view) if view.input.is_none() && key.code == KeyCode::Char('H') => {
+                self.handle_char('H');
+            }
+            ModalState::Manual(view) => {
+                self.modal = view.key(key).map_or(ModalState::None, ModalState::Manual);
             }
             ModalState::HeardMe { sel } => self.handle_heard_key(key, sel),
             ModalState::Sort { sel, then_col } => self.handle_sort_key(key, sel, then_col),
@@ -2180,6 +2194,7 @@ impl App {
             '+' | '=' => self.adjust_radio_power(i16::from(self.cfg.power_step)),
             ':' => self.modal = ModalState::Command { input: String::new() },
             '?' => self.modal = ModalState::Help,
+            'i' | 'I' => self.modal = ModalState::Manual(ManualView::default()),
             _ => {}
         }
     }
@@ -4019,6 +4034,10 @@ impl App {
                     ),
                 }
             }
+            "man" | "manual" | "help" => {
+                self.modal = ModalState::Manual(ManualView::open(&args.join(" ")));
+                "manual".into()
+            }
             "run-timeout" => match args.first().map(|a| a.parse::<u64>()) {
                 Some(Ok(m)) => {
                     self.cfg.run_timeout = m;
@@ -4472,6 +4491,7 @@ impl App {
             },
             session_secs: self.started.elapsed().as_secs(),
             session_qsos: self.session_qsos,
+            session_band_qsos: self.session_bands.iter().filter(|b| b.eq_ignore_ascii_case(self.cur_band())).count() as u32,
             log_total: self.log_total,
             queue_sort: self.queue.sort,
             queue_sort_then: self.queue.then,
@@ -4750,6 +4770,25 @@ mod safety_tests {
         assert!(a.try_answering_machine());
         assert_eq!(a.qso.dx_call, "K1ABC");
         assert!(a.qso.logged_current_dx, "no second log entry");
+    }
+
+    #[test]
+    fn the_manual_opens_from_a_key_help_or_command_and_can_still_halt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(&dir, &[]);
+        press(&mut a, KeyCode::Char('i'));
+        assert!(matches!(a.modal, ModalState::Manual(_)));
+        a.qso.tx_enabled = true;
+        press(&mut a, KeyCode::Char('H'));
+        assert!(!a.qso.tx_enabled && matches!(a.modal, ModalState::Manual(_)));
+        press(&mut a, KeyCode::Char('q'));
+        assert_eq!(a.modal, ModalState::None);
+        press(&mut a, KeyCode::Char('?'));
+        press(&mut a, KeyCode::Enter);
+        assert!(matches!(a.modal, ModalState::Manual(_)));
+        press(&mut a, KeyCode::Esc);
+        a.apply_command("manual lever");
+        assert!(matches!(&a.modal, ModalState::Manual(v) if v.page.is_some() && v.query == "lever"));
     }
 
     #[test]

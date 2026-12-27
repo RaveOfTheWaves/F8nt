@@ -100,6 +100,7 @@ pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
         } => render_add_call_modal(frame, area, call, note, band, mode, *field_idx),
         ModalState::Activate(form) => render_activate_modal(frame, area, form),
         ModalState::Help => render_help_modal(frame, area),
+        ModalState::Manual(view) => crate::manual::render(frame, area, view, snap.radio.ptt),
         ModalState::Sort { sel, then_col } => {
             render_sort_modal(frame, area, snap.queue_sort, snap.queue_sort_then, *sel, *then_col)
         }
@@ -1806,22 +1807,25 @@ fn format_runtime(secs: u64) -> String {
 }
 
 fn render_footer(frame: &mut Frame, full: Rect, snap: &UiSnapshot, slim: bool) {
-    // Bottom-right session stats: run time since launch, session QSOs, total log QSOs.
+    // Bottom-right session stats: run time since launch, session QSOs (and how many of
+    // them are on this band), total log QSOs.
+    let band = crate::band::freq_to_band(snap.radio.dial_freq_hz).to_ascii_lowercase();
     let stats = if full.width >= 120 {
         format!(
-            " Up {} | Session QSOs {} | Log {} ",
+            " Up {} | Session {} | {band} {} | Log {} ",
             format_runtime(snap.session_secs),
             snap.session_qsos,
+            snap.session_band_qsos,
             snap.log_total
         )
     } else {
-        // Compact form so the key hints still fit on narrow terminals.
-        format!(
-            "{} S:{} L:{} ",
-            format_runtime(snap.session_secs),
-            snap.session_qsos,
-            snap.log_total
-        )
+        // Compact form so the key hints still fit on narrow terminals; a phone has no
+        // room for the run time as well.
+        let up = match full.width >= 70 {
+            true => format!("{} ", format_runtime(snap.session_secs)),
+            false => String::new(),
+        };
+        format!("{up}S:{} {band}:{} L:{} ", snap.session_qsos, snap.session_band_qsos, snap.log_total)
     };
     let stats_w = (stats.chars().count() as u16).min(full.width / 2);
     let area = Rect { width: full.width - stats_w, ..full };
@@ -1865,7 +1869,7 @@ fn render_footer(frame: &mut Frame, full: Rect, snap: &UiSnapshot, slim: bool) {
                 Span::raw(":Log "),
                 k("F", Color::Cyan),
                 Span::raw(":Hlp "),
-                k("?", Color::Cyan),
+                k("?/i", Color::Cyan),
                 Span::raw(":Help"),
             ]);
             frame.render_widget(
@@ -1899,7 +1903,7 @@ fn render_footer(frame: &mut Frame, full: Rect, snap: &UiSnapshot, slim: bool) {
                 Span::raw(":Op "),
                 Span::styled(":", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
                 Span::raw(":Cmd "),
-                Span::styled("?", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                Span::styled("?/i", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
                 Span::raw(":Help "),
                 Span::styled("Q", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
                 Span::raw(":Quit"),
@@ -2189,7 +2193,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Cyan))
         .title(Span::styled(
-            " F8nt Help — Keybindings & Commands (Esc / ? to close) ",
+            " F8nt Help — Keybindings & Commands (Enter: full manual, Esc: close) ",
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
@@ -2219,7 +2223,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  < > r / - +       TX offset -/+50 Hz | clear TX freq | RF power -/+"),
         Line::from("  W / P / B         Answering machine | Pounce/Hunt | Heard Me map"),
         Line::from("  L / U             Logbook (r rename, n new) | km or miles"),
-        Line::from("  : / ? / Q         Command bar       |  Toggle help   | Quit"),
+        Line::from("  : / ? / i / Q     Command bar  |  Help  |  Full manual  |  Quit"),
         Line::from(""),
         Line::from(Span::styled(
             "Command Bar (:) Reference",
@@ -2336,6 +2340,7 @@ mod tests {
             safety_alert: None,
             session_secs: 3725,
             session_qsos: 4,
+            session_band_qsos: 3,
             log_total: 128,
             queue_sort: crate::queue::QueueSort::Manual,
             queue_sort_then: None,
@@ -2478,7 +2483,8 @@ mod tests {
         terminal.draw(|f| render(f, &snap)).unwrap();
         let text = buffer_text(&terminal);
         assert!(text.contains("Up 01:02:05"), "missing run time");
-        assert!(text.contains("Session QSOs 4"), "missing session count");
+        assert!(text.contains("Session 4"), "missing session count");
+        assert!(text.contains("20m 3"), "missing band count");
         assert!(text.contains("Log 128"), "missing log total");
     }
 

@@ -215,6 +215,8 @@ pub enum ModalState {
     Sort { sel: usize, then_col: bool },
     /// Answering machine order pop-up (selected row index into `AmOrder::ALL`).
     AmOrder { sel: usize },
+    /// The full-screen manual.
+    Manual(crate::manual::ManualView),
     /// Full-screen logbook: log files on top, the selected log's QSOs below.
     Logbook { log_sel: usize, qso_sel: usize, on_logs: bool, prompt: Option<LogPrompt> },
 }
@@ -391,6 +393,8 @@ pub struct UiSnapshot {
     pub session_secs: u64,
     pub logged_banner: Option<LoggedBanner>,
     pub session_qsos: u32,
+    /// Of those, the ones on the current band.
+    pub session_band_qsos: u32,
     pub log_total: u32,
     pub queue_sort: QueueSort,
     /// Orders what the first sort ties on.

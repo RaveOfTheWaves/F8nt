@@ -1,6 +1,21 @@
 # Keybindings
 
-Press `?` inside the TUI at any time to open the in-app help overlay. Keys depend on which pane has focus (`Tab` / `Shift-Tab` cycle **Band Activity → FT8 Call Queue → Answering Machine (when callers wait) → Recent CQs → Active QSO & TX**).
+Press `i` for this whole manual, full screen, or `?` for the one-page help (`Enter` there also opens the manual). See [In-app manual](#in-app-manual). Keys depend on which pane has focus (`Tab` / `Shift-Tab` cycle **Band Activity → FT8 Call Queue → Answering Machine (when callers wait) → Recent CQs → Active QSO & TX**).
+
+## In-app manual
+
+`i`, `:manual` or `Enter` from the `?` help. The pages are built into F8nt, so no network is needed. `:manual lever` opens at the first mention of a word.
+
+| Key | Action |
+|-----|--------|
+| `↑` `↓` / `j` `k` | Move in the contents, or scroll a page |
+| `Enter` | Open the highlighted page or section |
+| `Space` / `b`, `PgDn` / `PgUp` | Next / previous screen |
+| `←` `→` | Previous / next page |
+| `/` then `Enter`, `n` | Search all pages, next match |
+| `Esc` | Back to the contents, then close |
+| `q` / `i` | Close |
+| `H` | Halt TX, without leaving the manual |
 
 ## Quick keys
 
