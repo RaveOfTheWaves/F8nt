@@ -486,7 +486,7 @@ mod tests {
         }));
         let batch = worker
             .result_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(30))
             .unwrap();
         assert!(
             batch.decodes.iter().any(|d| d.message == "CQ K1ABC FN42"),

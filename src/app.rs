@@ -1209,6 +1209,13 @@ impl App {
         batch: &DecodeBatch,
         now: Instant,
     ) {
+        // Some programs answer a compound call with no grid: still a call to us.
+        let payload = match payload {
+            DirectedPayload::Other(s) if s.is_empty() && ft8_queue_engine::is_compound(&self.cfg.normalized_call()) => {
+                &DirectedPayload::Grid(String::new())
+            }
+            p => p,
+        };
         // Answering machine: park callers we cannot take right now.
         if crate::answering::AnsweringMachine::is_call(payload) && !self.am.disabled {
             let is_cur = self.qso.dx_call.eq_ignore_ascii_case(from);
@@ -2460,17 +2467,19 @@ impl App {
             };
             let call = match args.get(2) {
                 None => None,
-                Some(c) => match crate::logbook::standard_call(c) {
+                Some(c) => match crate::logbook::event_call(c) {
                     Some(c) => Some(c).filter(|c| *c != self.cfg.home_call()),
-                    None => return format!("FT8 cannot send {} as a callsign; use one like W1A or K0ABC", c.to_ascii_uppercase()),
+                    None => return format!("FT8 cannot send {} as a callsign; use one like W1A, K0ABC or W1AW/0", c.to_ascii_uppercase()),
                 },
             };
             // The hourly identification has to go out as written.
-            if call.is_some() && crate::logbook::standard_call(&self.cfg.home_call()).is_none() {
+            if call.as_deref().is_some_and(crate::logbook::is_one_by_one)
+                && crate::logbook::standard_call(&self.cfg.home_call()).is_none()
+            {
                 return format!("FT8 cannot send {} for the hourly identification", self.cfg.home_call());
             }
             match call {
-                Some(c) => (format!("event-{name}-as-{c}"), "none", name),
+                Some(c) => (format!("event-{name}-as-{}", c.replace('/', "_")), "none", name),
                 None => (format!("event-{name}"), "none", name),
             }
         } else {
@@ -2541,7 +2550,8 @@ impl App {
     /// 55 any message. An event call must be accompanied by ours once an hour.
     fn id_due(&self) -> Option<String> {
         let home = self.cfg.home_call();
-        if self.cfg.normalized_call() == home {
+        // Only a 1x1 call has to be accompanied by ours.
+        if !crate::logbook::is_one_by_one(&self.cfg.normalized_call()) {
             return None;
         }
         let after = if self.qso.active_tx == TxSlot::Tx6 { 45 } else { 55 };
@@ -4096,13 +4106,60 @@ mod safety_tests {
     }
 
     #[test]
+    fn a_stroke_call_event_completes_a_contact() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app_as(&dir, "N0TRG", &[]);
+        let reply = a.apply_command("activate event W1AW W1AW/0KS");
+        assert!(reply.starts_with("activating W1AW as W1AW/0KS"), "{reply}");
+        assert_eq!(a.cfg.normalized_call(), "W1AW/0KS");
+        a.apply_command("run");
+        assert_eq!(a.qso.current_tx_message(), "CQ W1AW/0KS");
+        assert!(a.id_due().is_none(), "no hourly ID: it is not a 1x1 call");
+
+        directed(&mut a, "K1ABC", DirectedPayload::Other(String::new()));
+        assert_eq!((a.qso.dx_call.as_str(), a.qso.active_tx), ("K1ABC", TxSlot::Tx2));
+        sent(&mut a);
+        directed(&mut a, "K1ABC", DirectedPayload::RReport(-8));
+        sent(&mut a);
+        assert_eq!(a.session_qsos, 1);
+        let text = std::fs::read_to_string(&a.cfg.adif).unwrap();
+        assert!(text.contains("<STATION_CALLSIGN:8>W1AW/0KS") && text.contains("<OPERATOR:5>N0TRG"), "{text}");
+    }
+
+    #[test]
+    fn stroke_call_messages_go_out_in_full_and_replies_resolve() {
+        use ft8_queue_engine::{encode_message as encode, Session};
+        let heard = |s: &mut Session, msg: &str, t: u32| {
+            let audio = encode(msg, 1500.0, 12_000, Mode::Ft8).unwrap();
+            let got: Vec<String> = s.decode_window(&audio, 12_000, t).into_iter().map(|d| d.message).collect();
+            got.join(" | ")
+        };
+        // A station that knows nothing about us reads our CQ, and then the rest.
+        let mut other = Session::new(None, 1);
+        assert_eq!(heard(&mut other, "CQ W1AW/0KS", 0), "CQ W1AW/0KS");
+        assert_eq!(heard(&mut other, "K1ABC W1AW/0KS -05", 15), "K1ABC <W1AW/0KS> -05");
+        for (t, end) in [(30, "RR73"), (45, "73")] {
+            let got = heard(&mut other, &format!("K1ABC W1AW/0KS {end}"), t);
+            assert!(got.ends_with(&format!("W1AW/0KS {end}")), "{got}");
+        }
+        // Our own decoder reads a caller who sends our call as a hash.
+        let mut ours = Session::new(Some("W1AW/0KS"), 1);
+        let got = heard(&mut ours, "<W1AW/0KS> K1ABC EM12", 60);
+        assert_eq!(got, "<W1AW/0KS> K1ABC EM12");
+        assert!(matches!(
+            crate::qso::parse_ft8_message(&got),
+            ParsedMessage::Directed { ref to, ref from, .. } if to == "W1AW/0KS" && from == "K1ABC"
+        ));
+    }
+
+    #[test]
     fn special_event_uses_its_call_and_sends_ours_hourly() {
         let dir = tempfile::tempdir().unwrap();
         let mut a = app_as(&dir, "W1AW", &["--qrz-api-key", "TEST-KEY-1234"]);
         let home = std::path::absolute(&a.cfg.adif).unwrap();
         a.record_logged_qso(qso("K1ABC"));
         a.apply_command("run CQ");
-        assert!(a.apply_command("activate event route66 W1AW/4").starts_with("FT8 cannot send"));
+        assert!(a.apply_command("activate event route66 GB13ABC").starts_with("FT8 cannot send"));
         assert!(a.apply_command("activate event route66 w6a").starts_with("activating ROUTE66 as W6A"));
         assert_eq!(a.qso.my_call, "W6A");
         assert!(a.run.is_none() && !a.qso.tx_enabled, "a new callsign must not go out unasked");
@@ -4149,6 +4206,12 @@ mod safety_tests {
         }
         for ok in ["W6A", "K0A", "N0TRG", "W1AW", "VE3ABC", "2E0ABC"] {
             assert!(crate::logbook::standard_call(ok).is_some(), "{ok}");
+        }
+        for ok in ["W1AW/0KS", "W1AW/4", "VE3/W1AW"] {
+            assert!(crate::logbook::event_call(ok).is_some(), "{ok}");
+        }
+        for bad in ["GB13ABC", "W6", "ABC/DEF", "W1AW/0/KS", "W1AW/MOBILE1"] {
+            assert!(crate::logbook::event_call(bad).is_none(), "{bad}");
         }
         for bad in ["W1AW/4", "GB13ABC", "W6", "ABC", "K1ABCD"] {
             assert!(crate::logbook::standard_call(bad).is_none(), "{bad}");

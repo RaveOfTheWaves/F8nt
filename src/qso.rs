@@ -367,6 +367,8 @@ impl QsoSequencer {
         self.tx_messages[3] = format!("{dx} {my} RR73");
         self.tx_messages[4] = format!("{dx} {my} 73");
         self.tx_messages[5] = match &self.cq_directive {
+            // A compound call is sent in full only as a bare CQ.
+            _ if ft8_queue_engine::is_compound(my) => format!("CQ {my}"),
             Some(dir) if !dir.is_empty() => format!("CQ {dir} {my} {grid}"),
             _ => format!("CQ {my} {grid}"),
         };

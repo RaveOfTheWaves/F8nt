@@ -684,6 +684,8 @@ name = "ft8-queue-engine"
 version = "0.1.0"
 dependencies = [
  "ft8-engine",
+ "ft8core",
+ "jt9r",
 ]
 
 [[package]]

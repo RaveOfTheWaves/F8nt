@@ -231,10 +231,16 @@ The event Run calls a plain `CQ`; `:run XYZ` adds a directive of up to 4 letters
 With an event callsign:
 
 - **F8nt transmits as that call.** It stops TX when the call changes; press `O` to start the Run. The log name carries the call, so it is still in use after a restart until you `:activate off`.
-- **Your own call is sent for you** as `DE <your call>`, first thing and then about every 45 to 55 minutes while you transmit. US rules ([47 CFR 97.119(d)](https://www.law.cornell.edu/cfr/text/47/97.119)) require it at least hourly with a 1x1 call.
+- **With a 1x1 call (like `W6A`), your own call is sent for you** as `DE <your call>`, first thing and then about every 45 to 55 minutes while you transmit. US rules ([47 CFR 97.119(d)](https://www.law.cornell.edu/cfr/text/47/97.119)) require it at least hourly with a 1x1 call.
 - Records carry the event call as `STATION_CALLSIGN` and yours as `OPERATOR`.
 - **Nothing is uploaded to QRZ**, and these contacts do not count toward your awards. Upload the event log wherever the event wants it.
-- Only calls FT8 can send as written are accepted: a one or two character prefix, a digit and up to three letters (`W6A`, `K0ABC`). Calls with `/` or longer forms are refused.
+- Accepted calls are standard ones (`W6A`, `K0ABC`) and stroke calls with a standard call on one side, up to 11 characters (`W1AW/0KS`, `VE3/W1AW`). Other long forms are refused.
+
+**Stroke calls** such as `W1AW/0KS` work differently on the air:
+
+- The CQ is sent as `CQ W1AW/0KS`, with no grid and no directive; FT8 has no room for them.
+- Reports carry your call in a short coded form that the other station reads because they heard your CQ. The closing `RR73` or `73` sends it in full again.
+- Some programs answer without a grid; F8nt treats that as a call.
 
 ## Answering machine
 

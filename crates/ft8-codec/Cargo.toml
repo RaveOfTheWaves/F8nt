@@ -8,3 +8,6 @@ readme = "README.md"
 
 [dependencies]
 ft8-engine = "0.5"
+# Used directly to send compound callsigns (see src/stroke.rs).
+ft8core = "0.5"
+jt9r = "0.5"

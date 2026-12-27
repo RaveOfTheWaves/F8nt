@@ -322,7 +322,8 @@ pub fn activation_event(path: &Path) -> Option<Event> {
     }
     let mut parts = rest.split('-');
     let name = event_name(parts.next()?)?;
-    let call = if parts.next() == Some("as") { parts.next().and_then(standard_call) } else { None };
+    // A file name cannot hold the `/` of a compound call: it is written `_`.
+    let call = if parts.next() == Some("as") { parts.next().and_then(|c| event_call(&c.replace('_', "/"))) } else { None };
     Some(Event { name, call })
 }
 
@@ -346,6 +347,25 @@ pub fn standard_call(s: &str) -> Option<String> {
         && prefix.chars().all(|c| c.is_ascii_alphanumeric())
         && prefix.chars().any(|c| c.is_ascii_alphabetic());
     ok.then_some(s)
+}
+
+/// A callsign an event can be run on: [`standard_call`], or a compound one such as
+/// `W1AW/0KS` with a standard call on one side of the `/`.
+pub fn event_call(s: &str) -> Option<String> {
+    if let Some(call) = standard_call(s) {
+        return Some(call);
+    }
+    let s = s.trim().to_ascii_uppercase();
+    let (a, b) = s.split_once('/')?;
+    let short = |p: &str| (1..=4).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphanumeric());
+    let ok = s.len() <= 11 && ((standard_call(a).is_some() && short(b)) || (short(a) && standard_call(b).is_some()));
+    ok.then_some(s)
+}
+
+/// A US 1x1 special event call, such as `W6A`.
+pub fn is_one_by_one(call: &str) -> bool {
+    let b = call.as_bytes();
+    b.len() == 3 && matches!(b[0], b'K' | b'N' | b'W') && b[1].is_ascii_digit() && b[2].is_ascii_alphabetic()
 }
 
 /// The park reference in an activation log's name (`…-pota-US-1234.adi`).

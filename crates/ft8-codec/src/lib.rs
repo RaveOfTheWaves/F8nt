@@ -16,6 +16,9 @@
 
 #![forbid(unsafe_code)]
 
+mod stroke;
+pub use stroke::is_compound;
+
 use std::fmt;
 
 pub mod wav;
@@ -108,10 +111,12 @@ impl Session {
     /// New session for a specific mode (`Mode::Ft8` or `Mode::Ft4`).
     /// `depth` clamped to `1..=3`.
     pub fn with_mode(my_call: Option<&str>, depth: u8, mode: Mode) -> Self {
-        Self {
+        let mut session = Self {
             inner: ft8_engine::Ft8Session::with_mode(my_call, depth.clamp(1, 3), mode),
             mode,
-        }
+        };
+        session.learn(my_call);
+        session
     }
 
     /// Full control, mirroring `ft8_engine::Ft8Session::with_config`.
@@ -145,6 +150,15 @@ impl Session {
                 mode,
             ),
             mode,
+        }
+    }
+
+    /// Callers send a compound call of ours as a hash, which only resolves once
+    /// the call has been heard. Let the decoder hear our CQ first.
+    fn learn(&mut self, my_call: Option<&str>) {
+        let Some(call) = my_call.filter(|c| is_compound(c)) else { return };
+        if let Ok(audio) = self.encode_message(&format!("CQ {call}"), 1500.0, 12_000) {
+            self.decode_window(&audio, 12_000, 0);
         }
     }
 
@@ -270,6 +284,14 @@ impl Session {
         // truncate inside a multi-byte UTF-8 character (it would panic).
         // ASCII control/unknown chars are mapped to space by `pack77`.
         let safe_message: String = message.chars().filter(|c| c.is_ascii()).collect();
+
+        let safe_message = match stroke::rewrite(&safe_message) {
+            Some(stroke::Stroke::Bits(bits)) => {
+                return Ok(stroke::audio(bits, self.mode, freq_hz, sample_rate));
+            }
+            Some(stroke::Stroke::Text(text)) => text,
+            None => safe_message,
+        };
 
         let inner = &self.inner;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
