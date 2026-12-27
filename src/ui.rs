@@ -44,8 +44,20 @@ pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
         render_slim(frame, area, snap);
     } else {
         // Adapt vertical proportions gracefully between compact (80x24) and tall terminals.
-        let waterfall_h = if area.height >= 28 { 6 } else { 5 };
-        let log_h = if area.height >= 24 { 7 } else { 3 }; // 5 event lines when there is room
+        let waterfall_h = if snap.collapsed.has("waterfall") {
+            1
+        } else if area.height >= 28 {
+            6
+        } else {
+            5
+        };
+        let log_h = if snap.collapsed.has("log") {
+            1
+        } else if area.height >= 24 {
+            7 // 5 event lines when there is room
+        } else {
+            3
+        };
 
         let root = Layout::default()
             .direction(Direction::Vertical)
@@ -59,10 +71,18 @@ pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
             .split(area);
 
         render_top_bar(frame, root[0], snap, false);
-        render_waterfall(frame, root[1], snap);
+        if snap.collapsed.has("waterfall") {
+            render_waterfall_strip(frame, root[1], snap);
+        } else {
+            render_waterfall(frame, root[1], snap);
+        }
         let main = run_status_row(frame, root[2], snap);
         render_main_area(frame, main, snap);
-        render_event_log(frame, root[3], snap);
+        if snap.collapsed.has("log") {
+            render_bar(frame, root[3], snap, "log");
+        } else {
+            render_event_log(frame, root[3], snap);
+        }
         render_footer(frame, root[4], snap, false);
 
 
@@ -716,12 +736,122 @@ fn run_status_row(frame: &mut Frame, area: Rect, snap: &UiSnapshot) -> Rect {
     Rect { y: area.y + 1, height: area.height - 1, ..area }
 }
 
+/// True when a pane that takes part in the main layout is collapsed.
+fn collapsed_panes(snap: &UiSnapshot) -> bool {
+    ["activity", "queue", "answering", "cqs", "tx"].iter().any(|n| {
+        snap.collapsed.has(n)
+            && match *n {
+                "queue" | "cqs" => !snap.run,
+                "answering" => snap.run || !snap.answering.is_empty(),
+                _ => true,
+            }
+    })
+}
+
+/// The one-line bar a collapsed section leaves behind.
+fn render_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot, name: &str) {
+    let (title, pane) = match name {
+        "activity" => (format!("Band Activity ({})", snap.decodes.len()), Some(Pane::BandActivity)),
+        "queue" => (format!("Call Queue ({})", snap.queue_entries.len()), Some(Pane::Queue)),
+        "answering" => (format!("Answering ({})", snap.answering.len()), Some(Pane::Answering)),
+        "cqs" => {
+            let what = if snap.hunt { "Heard" } else { "Recent CQs" };
+            (format!("{what} ({})", snap.recent_cqs.len()), Some(Pane::RecentCqs))
+        }
+        "tx" => {
+            let dx = if snap.dx_call.is_empty() { "---" } else { &snap.dx_call };
+            (format!("QSO {dx} {}", snap.stage.label()), Some(Pane::TxMessages))
+        }
+        _ => ("Event Log".to_string(), None),
+    };
+    let focused = pane == Some(snap.focused);
+    let style = if focused {
+        Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Gray).add_modifier(Modifier::BOLD)
+    };
+    let hint = if focused { "  (z opens)" } else { "" };
+    frame.render_widget(Paragraph::new(format!("\u{25b8} {title}{hint}")).style(style), area);
+}
+
+/// Lay out the panes of one column: collapsed ones take a line each and the
+/// open ones share the rest. `fixed` is the wanted height of the TX block.
+fn render_column(frame: &mut Frame, area: Rect, snap: &UiSnapshot, names: &[&str], tx_h: u16, slim: bool) {
+    let open = names.iter().filter(|n| !snap.collapsed.has(n)).count();
+    let constraints: Vec<Constraint> = names
+        .iter()
+        .map(|n| match *n {
+            _ if snap.collapsed.has(n) => Constraint::Length(1),
+            // On a short screen the QSO block takes a share, so the lists keep some room.
+            "tx" if open > 1 => Constraint::Length(if area.height >= 22 { tx_h } else { area.height * 2 / 5 }),
+            "answering" if open > 1 && !snap.run => Constraint::Length(am_panel_height(snap)),
+            _ => Constraint::Fill(1),
+        })
+        .collect();
+    let rows = Layout::default().direction(Direction::Vertical).constraints(constraints).split(area);
+    for (name, row) in names.iter().zip(rows.iter()) {
+        match *name {
+            _ if snap.collapsed.has(name) => render_bar(frame, *row, snap, name),
+            "activity" => render_band_activity(frame, *row, snap, slim),
+            "queue" => render_queue_panel(frame, *row, snap),
+            "answering" => render_answering_panel(frame, *row, snap),
+            "cqs" => render_recent_cqs_panel(frame, *row, snap, slim),
+            _ => render_tx_panel(frame, *row, snap, slim),
+        }
+    }
+}
+
+/// The main area with something collapsed. A column with nothing open gives its
+/// width to the other, and its bars go underneath.
+fn render_collapsed(frame: &mut Frame, area: Rect, snap: &UiSnapshot, tx_h: u16, slim: bool) {
+    let mut left = vec!["activity"];
+    let mut right: Vec<&str> = Vec::new();
+    let mut area = area;
+    // Slim puts the QSO block across the top; full keeps it in the right column.
+    if slim {
+        let h = if snap.collapsed.has("tx") { 1 } else { tx_h.min(area.height) };
+        render_column(frame, Rect { height: h, ..area }, snap, &["tx"], tx_h, slim);
+        area = Rect { y: area.y + h, height: area.height.saturating_sub(h), ..area };
+    } else {
+        right.push("tx");
+    }
+    if snap.run {
+        right.push("answering");
+    } else {
+        right.push("queue");
+        if !snap.answering.is_empty() && snap.am_enabled {
+            right.push("answering");
+        }
+        right.push("cqs");
+    }
+    let is_open = |names: &[&str]| names.iter().any(|n| !snap.collapsed.has(n));
+    if is_open(&left) && is_open(&right) {
+        let share = if slim { 42 } else { 52 };
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(share), Constraint::Percentage(100 - share)])
+            .split(area);
+        render_column(frame, cols[0], snap, &left, tx_h, slim);
+        render_column(frame, cols[1], snap, &right, tx_h, slim);
+    } else if is_open(&right) {
+        right.append(&mut left);
+        render_column(frame, area, snap, &right, tx_h, slim);
+    } else {
+        left.append(&mut right);
+        render_column(frame, area, snap, &left, tx_h, slim);
+    }
+}
+
 /// Slim, stacked layout for narrow (portrait phone) terminals: compact header, a
 /// one-row waterfall strip, the Active QSO block, and below it Band Activity with
 /// the Call Queue stacked over Recent CQs on its right. The footer is always visible.
 fn render_slim(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     let tall = area.height >= 30;
-    let log_h = if tall { 4 } else { 0 };
+    let log_h = match (tall, snap.collapsed.has("log")) {
+        (false, _) => 0,
+        (true, true) => 1,
+        (true, false) => 4,
+    };
     let tx_h = if area.height >= 24 { 11 } else { 8 };
     let root = Layout::default()
         .direction(Direction::Vertical)
@@ -737,36 +867,45 @@ fn render_slim(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
 
     render_top_bar(frame, root[0], snap, true);
     render_waterfall_strip(frame, root[1], snap);
-    let tx_area = run_status_row(frame, root[2], snap);
-    // Active QSO block; the answering machine sits to its right while callers wait.
-    // In Run mode it takes the whole right column instead.
-    if !snap.run && am_panel_height(snap) > 0 {
-        let top = Layout::default()
+    // Collapsing a pane lays the space below the header out again.
+    if collapsed_panes(snap) {
+        let area = Rect { height: root[2].height + root[3].height, ..root[2] };
+        let area = run_status_row(frame, area, snap);
+        render_collapsed(frame, area, snap, tx_h, true);
+    } else {
+        let tx_area = run_status_row(frame, root[2], snap);
+        // Active QSO block; the answering machine sits to its right while callers wait.
+        // In Run mode it takes the whole right column instead.
+        if !snap.run && am_panel_height(snap) > 0 {
+            let top = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Min(34), Constraint::Percentage(40)])
+                .split(tx_area);
+            render_tx_panel(frame, top[0], snap, true);
+            render_answering_panel(frame, top[1], snap);
+        } else {
+            render_tx_panel(frame, tx_area, snap, true);
+        }
+        // Lower area: Band Activity on the left, Call Queue over Recent CQs on the right.
+        let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Min(34), Constraint::Percentage(40)])
-            .split(tx_area);
-        render_tx_panel(frame, top[0], snap, true);
-        render_answering_panel(frame, top[1], snap);
-    } else {
-        render_tx_panel(frame, tx_area, snap, true);
+            .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
+            .split(root[3]);
+        render_band_activity(frame, cols[0], snap, true);
+        if snap.run {
+            render_answering_panel(frame, cols[1], snap);
+        } else {
+        let right = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(cols[1]);
+        render_queue_panel(frame, right[0], snap);
+        render_recent_cqs_panel(frame, right[1], snap, true);
+        }
     }
-    // Lower area: Band Activity on the left, Call Queue over Recent CQs on the right.
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
-        .split(root[3]);
-    render_band_activity(frame, cols[0], snap, true);
-    if snap.run {
-        render_answering_panel(frame, cols[1], snap);
-    } else {
-    let right = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(cols[1]);
-    render_queue_panel(frame, right[0], snap);
-    render_recent_cqs_panel(frame, right[1], snap, true);
-    }
-    if log_h > 0 {
+    if log_h == 1 {
+        render_bar(frame, root[4], snap, "log");
+    } else if log_h > 1 {
         render_event_log(frame, root[4], snap);
     }
     render_footer(frame, root[5], snap, true);
@@ -801,6 +940,10 @@ fn render_waterfall_strip(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
 }
 
 fn render_main_area(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
+    if collapsed_panes(snap) {
+        render_collapsed(frame, area, snap, 10, false);
+        return;
+    }
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
@@ -1927,7 +2070,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from("  Tab / Shift-Tab   Cycle focus pane (Activity / Queue / CQs / TX)"),
+        Line::from("  Tab/Shift-Tab     Cycle pane  |  z collapse/open it  |  Z open all"),
         Line::from("  Up/Down or j/k    Move selection (g/G, Home/End: top/bottom)"),
         Line::from("  Enter             Call selected decode/CQ/queued entry, or pick TX slot"),
         Line::from("  A                 Toggle FT8 Call Queue Arm / Disarm"),
@@ -2027,6 +2170,7 @@ mod tests {
             run: false,
             run_status: String::new(),
             am_order: "recent",
+            collapsed: Default::default(),
             auto_seq: true,
             tx_gain: 0.5,
             qso_step_attempts: 1,

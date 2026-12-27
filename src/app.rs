@@ -24,7 +24,7 @@ use crate::queue::{CallQueue, QueueAction, QueueEntry, QueueKey, QueueSort, Rece
 use crate::radio::{spawn_radio, RadioCommand, RadioEvent, RadioHandle, RadioState};
 use crate::settings::{resolve_config_path, UserSettings};
 use crate::ui::{fmt_expire, fmt_max_calls, fmt_retention};
-use crate::view::{LogPrompt, LogbookView, HeardView, LoggedBanner, QrzStatus, LOGGED_BANNER_MS, DecodeKind, DecodeRow, ModalState, Pane, UiSnapshot};
+use crate::view::{Collapsed, SECTIONS, LogPrompt, LogbookView, HeardView, LoggedBanner, QrzStatus, LOGGED_BANNER_MS, DecodeKind, DecodeRow, ModalState, Pane, UiSnapshot};
 
 pub const MAX_DECODES: usize = 300;
 pub const MAX_LOG: usize = 200;
@@ -217,6 +217,7 @@ pub struct App {
     tx_is_id: bool,
     /// The Run directive to go back to when an activation ends.
     prior_directive: Option<String>,
+    collapsed: Collapsed,
     /// Last key press, for the Run operator watchdog.
     last_key: Instant,
     /// UTC date (`YYYY-MM-DD`) of each contact in the active log.
@@ -366,6 +367,7 @@ impl App {
             last_id: None,
             tx_is_id: false,
             prior_directive: None,
+            collapsed: Collapsed::parse(&cfg.collapsed),
             last_key: Instant::now(),
             log_days: Vec::new(),
             contact_times: Vec::new(),
@@ -1839,6 +1841,15 @@ impl App {
                 return;
             }
         }
+        if self.blocked_by_collapse(key.code) {
+            if key.code == KeyCode::Enter {
+                let r = self.toggle_collapsed(self.focused.section());
+                self.status_msg = Some(r);
+            } else {
+                self.status_msg = Some("pane is collapsed (z opens it)".into());
+            }
+            return;
+        }
         match key.code {
             KeyCode::Char('c') if ctrl => self.quit(),
             KeyCode::Tab => {
@@ -1981,6 +1992,14 @@ impl App {
             's' => {
                 let sel = QueueSort::ALL.iter().position(|s| *s == self.queue.sort).unwrap_or(0);
                 self.modal = ModalState::Sort { sel, then_col: false };
+            }
+            'z' => {
+                let r = self.toggle_collapsed(self.focused.section());
+                self.status_msg = Some(r);
+            }
+            'Z' => {
+                self.collapsed = Collapsed::default();
+                self.status_msg = Some("all panes open".into());
             }
             'O' => {
                 let r = self.toggle_run();
@@ -2577,6 +2596,29 @@ impl App {
         }
         self.state_dirty = true;
         warning
+    }
+
+    fn toggle_collapsed(&mut self, name: &str) -> String {
+        if !self.collapsed.toggle(name) {
+            return format!("usage: collapse <{}|none>", SECTIONS.join("|"));
+        }
+        let how = if self.collapsed.has(name) { "collapsed" } else { "open" };
+        format!("{} {how}", name.to_ascii_lowercase())
+    }
+
+    /// Keys that act on a pane's list do nothing while it cannot be seen.
+    fn blocked_by_collapse(&self, key: KeyCode) -> bool {
+        if !self.collapsed.has(self.focused.section()) {
+            return false;
+        }
+        match key {
+            KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right => true,
+            KeyCode::Home | KeyCode::End | KeyCode::Delete | KeyCode::Enter => true,
+            KeyCode::Char('+') => self.focused == Pane::RecentCqs,
+            KeyCode::Char('d') => self.focused == Pane::Queue,
+            KeyCode::Char(c) => "xXmtbohjkgGKJ[]0123456789".contains(c),
+            _ => false,
+        }
     }
 
     /// Run mode shows the answering machine in place of the queue and Recent CQs.
@@ -3475,6 +3517,15 @@ impl App {
                 Some("on") => self.start_run(args.get(1).copied()),
                 Some(_) => self.start_run(args.first().copied()),
             },
+            "collapse" => match args.first().copied() {
+                Some(a) if a.eq_ignore_ascii_case("none") => {
+                    self.collapsed = Collapsed::default();
+                    "all panes open".into()
+                }
+                Some(a) => self.toggle_collapsed(a),
+                None if self.collapsed.is_empty() => format!("usage: collapse <{}|none>", SECTIONS.join("|")),
+                None => format!("collapsed: {}", self.collapsed.list()),
+            },
             "activate" | "park" => self.activate(&args),
             "run-timeout" => match args.first().map(|a| a.parse::<u64>()) {
                 Some(Ok(m)) => {
@@ -3886,6 +3937,7 @@ impl App {
             hold_tx_freq: q.hold_tx_freq,
             run: self.run.is_some(),
             run_status: self.run_status(),
+            collapsed: self.collapsed,
             am_order: self.am.order.name(),
             auto_seq: q.auto_seq,
             tx_gain: self.tx_gain,
@@ -3999,6 +4051,7 @@ impl App {
         s.lever_unqueued = self.queue.lever_unqueued;
         s.awards = Award::list_name(&self.queue.awards);
         s.hide_helpers = !self.show_helpers;
+        s.collapsed = self.collapsed.list();
         s.no_answering_machine = self.am.disabled;
         s.single_band = self.single_band;
         s.queue_sort = self.queue.sort_name();
@@ -4103,6 +4156,47 @@ mod safety_tests {
         a.tx_in_progress = true;
         a.tx_sent = Some((a.qso.active_tx, a.qso.dx_call.clone(), a.qso.rst_sent));
         a.on_tx_finished();
+    }
+
+    #[test]
+    fn panes_collapse_to_a_bar_and_stay_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let mut a = app(&dir, &["--config", config.to_str().unwrap()]);
+        let draw = |a: &App, w, h| {
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            t.draw(|f| crate::ui::render(f, &a.snapshot())).unwrap();
+            t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>()
+        };
+        a.queue.add("W1AW", "", QueueKey::any());
+        a.focused = Pane::Queue;
+        press(&mut a, KeyCode::Char('z'));
+        for (w, h) in [(50, 40), (48, 22), (120, 32), (80, 24)] {
+            let screen = draw(&a, w, h);
+            assert!(screen.contains("▸ Call Queue (") && screen.contains("Recent CQs (0)"), "{w}x{h}");
+        }
+        // Nothing unseen can be changed.
+        press(&mut a, KeyCode::Char('x'));
+        press(&mut a, KeyCode::Char('X'));
+        press(&mut a, KeyCode::Char('X'));
+        assert_eq!(a.queue_rows().len(), 1);
+        press(&mut a, KeyCode::Enter);
+        assert!(!a.collapsed.has("queue"));
+
+        // Everything collapsed still draws, and is remembered.
+        for name in SECTIONS {
+            a.apply_command(&format!("collapse {name}"));
+        }
+        for (w, h) in [(50, 40), (120, 32)] {
+            let screen = draw(&a, w, h);
+            for bar in ["▸ Band Activity", "▸ Call Queue", "▸ Recent CQs", "▸ QSO ---", "▸ Event Log"] {
+                assert!(screen.contains(bar), "{bar} at {w}x{h}");
+            }
+        }
+        a.save_user_settings().unwrap();
+        assert_eq!(UserSettings::load(&config).unwrap().collapsed, "activity,queue,answering,cqs,tx,waterfall,log");
+        press(&mut a, KeyCode::Char('Z'));
+        assert!(a.collapsed.is_empty());
     }
 
     #[test]

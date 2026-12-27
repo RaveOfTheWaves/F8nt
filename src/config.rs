@@ -285,6 +285,10 @@ pub struct Config {
     #[arg(skip)]
     pub home_archive: Option<PathBuf>,
 
+    /// Panes collapsed to one line: activity, queue, answering, cqs, tx, waterfall, log
+    #[arg(long, default_value = "")]
+    pub collapsed: String,
+
     /// Awards the Wanted sort chases, highest priority first: a250, was, dxcc, grid, wpx
     #[arg(long, default_value = crate::awards::DEFAULT_AWARDS)]
     pub awards: String,

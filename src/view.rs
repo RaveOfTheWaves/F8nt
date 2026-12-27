@@ -45,7 +45,53 @@ pub enum Pane {
     TxMessages,
 }
 
+/// Names of everything that can be collapsed to a one-line bar. The first five
+/// are the focusable panes, in [`Pane`] order.
+pub const SECTIONS: [&str; 7] = ["activity", "queue", "answering", "cqs", "tx", "waterfall", "log"];
+
+/// Which sections are collapsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Collapsed(u8);
+
+impl Collapsed {
+    fn bit(name: &str) -> Option<u8> {
+        SECTIONS.iter().position(|s| name.eq_ignore_ascii_case(s)).map(|i| 1 << i)
+    }
+
+    /// Names separated by commas or spaces; unknown ones are ignored.
+    pub fn parse(list: &str) -> Self {
+        Self(list.split([',', ' ']).filter_map(Self::bit).fold(0, |a, b| a | b))
+    }
+
+    pub fn has(self, name: &str) -> bool {
+        Self::bit(name).is_some_and(|b| self.0 & b != 0)
+    }
+
+    /// Collapse or open `name`. Returns false for an unknown name.
+    pub fn toggle(&mut self, name: &str) -> bool {
+        Self::bit(name).map(|b| self.0 ^= b).is_some()
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn list(self) -> String {
+        SECTIONS.iter().filter(|s| self.has(s)).copied().collect::<Vec<_>>().join(",")
+    }
+}
+
 impl Pane {
+    pub fn section(self) -> &'static str {
+        SECTIONS[match self {
+            Pane::BandActivity => 0,
+            Pane::Queue => 1,
+            Pane::Answering => 2,
+            Pane::RecentCqs => 3,
+            Pane::TxMessages => 4,
+        }]
+    }
+
     pub fn next(self) -> Self {
         match self {
             Pane::BandActivity => Pane::Queue,
@@ -230,6 +276,7 @@ pub struct UiSnapshot {
     pub run: bool,
     pub run_status: String,
     pub am_order: &'static str,
+    pub collapsed: Collapsed,
     pub auto_seq: bool,
     pub tx_gain: f32,
     pub qso_step_attempts: u32,

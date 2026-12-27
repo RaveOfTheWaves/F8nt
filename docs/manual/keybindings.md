@@ -22,6 +22,7 @@ The keys you will use most. The sections below list everything.
 | `B` | Heard Me: who is hearing you, list + map |
 | `L` | Logbook: view, rename, start a new one |
 | `W` | Answering machine on / off |
+| `z` / `Z` | Collapse the focused pane (or open it) / open all |
 | `O` | [Run mode](call-queue.md#run-mode-activating) on / off |
 | `U` | Distances in km / miles |
 | `V` | Layout: auto / slim / full |
@@ -85,6 +86,12 @@ The keys you will use most. The sections below list everything.
 | `Enter` | Reply to the highlighted station (or log/continue if the message is addressed to you) |
 
 Stations already in the queue, and your own callsign, are never added twice.
+
+## Collapsing panes
+
+`z` folds the focused pane into a one-line bar, and the other panes take its space. `Tab` still reaches the bar; `z` or `Enter` opens it, and `Z` opens everything. The keys that act on a pane's list do nothing while it is collapsed, so nothing is deleted unseen.
+
+The waterfall and event log cannot be focused: use `:collapse waterfall` or `:collapse log`. A collapsed waterfall becomes the one-row strip (the slim layout already shows that). `:save` remembers what is collapsed.
 
 ## Answering Machine pane
 

@@ -26,6 +26,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:activate event <NAME> [CALL]` | Start a [special event](call-queue.md#special-events) log, optionally on the event's callsign, for example `:activate event W1AW W1AW/0KS` |
 | `:run-timeout <MIN>` | Run stops transmitting after this long without a key press (`0` = off, default 10) |
 | `:am max <N\|unlimited>` / `:am order <NAME>` | [Answering machine size and order](call-queue.md#pileup-order-and-size) |
+| `:collapse <NAME\|none>` | Collapse or open `activity`, `queue`, `answering`, `cqs`, `tx`, `waterfall` or `log` (key `z`) |
 | `:cq [DIRECTIVE]` | Start calling CQ (optional directive, e.g. `:cq DX` or `:cq POTA`) |
 | `:freq <Hz\|kHz\|MHz>` | QSY dial frequency (auto-detects MHz/kHz/Hz, e.g. `:freq 14.074` or `:freq 14074000`). A new band [clears the panes and queue](call-queue.md#changing-bands) |
 | `:band <BAND>` | QSY to a band preset (e.g. `:band 40m`). [Clears the panes and queue](call-queue.md#changing-bands) |

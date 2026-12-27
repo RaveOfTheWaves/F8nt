@@ -57,6 +57,8 @@ pub struct UserSettings {
     pub lever_unqueued: bool,
     #[serde(default = "default_awards")]
     pub awards: String,
+    #[serde(default)]
+    pub collapsed: String,
     #[serde(default = "default_run_timeout")]
     pub run_timeout: u64,
     #[serde(default = "default_am_max")]
@@ -146,6 +148,7 @@ impl Default for UserSettings {
             hide_logged: false,
             lever_unqueued: false,
             awards: default_awards(),
+            collapsed: String::new(),
             run_timeout: default_run_timeout(),
             am_max: default_am_max(),
             am_order: default_am_order(),
@@ -258,6 +261,7 @@ impl UserSettings {
             hide_logged: cfg.hide_logged,
             lever_unqueued: cfg.lever_unqueued,
             awards: cfg.awards.clone(),
+            collapsed: cfg.collapsed.clone(),
             run_timeout: cfg.run_timeout,
             am_max: cfg.am_max,
             am_order: cfg.am_order.clone(),
@@ -441,6 +445,9 @@ impl UserSettings {
         }
         cfg.home_log = self.home_log.clone();
         cfg.home_archive = self.home_archive.clone();
+        if !cli.has("collapsed") {
+            cfg.collapsed = self.collapsed.clone();
+        }
         if !cli.has("awards") {
             cfg.awards = self.awards.clone();
         }
