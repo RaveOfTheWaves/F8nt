@@ -1,0 +1,313 @@
+#!/usr/bin/env bash
+# f8nt-center: run two F8nt rigs from one screen. See docs/manual/command-center.md.
+#
+# Each F8nt runs in its own tmux session on the machine its radio is plugged into.
+# The center only views them, so closing the center never kills a transmitting F8nt.
+
+set -u
+
+SELF=$(readlink -f "$0")
+CONF=${F8NT_CENTER_CONF:-$HOME/.config/f8nt-center.conf}
+VIEW=${F8NT_CENTER_SOCKET:-f8nt-center}   # tmux server of the center itself
+RIGS=${F8NT_RIG_SOCKET:-f8nt-rig}         # tmux server the F8nts run in
+SSH=${F8NT_SSH:-ssh}
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2)
+
+die() { echo "f8nt-center: $*" >&2; exit 1; }
+
+usage() {
+    cat <<EOF
+usage: f8nt-center [start|halt|stop|status]
+
+  (nothing)  start the rigs if needed and open the command center
+  halt       halt transmit on every rig
+  stop       halt, quit every F8nt and close the command center
+  status     show what is running
+
+Inside: Ctrl-g then 1 or 2 (switch rig), h (HALT ALL), d (leave it running).
+Settings: $CONF
+EOF
+}
+
+write_example_config() {
+    mkdir -p "$(dirname "$CONF")"
+    cat >"$CONF" <<'EOF'
+# f8nt-center settings. Paths without a leading / are inside the home folder
+# of the machine the rig is on.
+
+RIG1_NAME=FLEX
+RIG1_HOST=            # empty = this machine, otherwise user@host
+RIG1_XDG=             # empty = that machine's usual F8nt settings
+RIG1_BIN=             # empty = this copy of F8nt (remote: F8nt/target/release/f8nt)
+RIG1_ARGS=            # extra F8nt options, usually empty
+RIG1_RIGCTLD=         # Hamlib rigs only: options for rigctld
+
+RIG2_NAME=FT710       # leave empty to run one rig
+RIG2_HOST=
+RIG2_XDG=.config/f8nt-rig2
+RIG2_BIN=
+RIG2_ARGS=
+RIG2_RIGCTLD=         # "-m 1049 -r /dev/serial/by-id/YOUR-PORT-if00-port0 -s 38400"
+EOF
+}
+
+rig() { local v="RIG$1_$2"; printf '%s' "${!v-}"; }
+
+load_config() {
+    if [[ ! -f $CONF ]]; then
+        write_example_config
+        die "wrote an example to $CONF. Edit it, then run f8nt-center again."
+    fi
+    # shellcheck disable=SC1090
+    source "$CONF"
+    IDS=()
+    local n
+    for n in 1 2; do
+        [[ -n $(rig "$n" NAME) ]] && IDS+=("$n")
+    done
+    ((${#IDS[@]})) || die "no rig is named in $CONF"
+}
+
+# Run the script on stdin with bash on the rig's machine. Arguments become $1, $2…
+# Using stdin keeps the remote login shell (bash, zsh or fish) out of the quoting.
+on_rig() {
+    local n=$1 host
+    shift
+    host=$(rig "$n" HOST)
+    if [[ -z $host ]]; then
+        bash -s -- "$@"
+    else
+        # ssh joins its arguments into one command line, so escape each one.
+        local quoted=""
+        (($#)) && printf -v quoted ' %q' "$@"
+        $SSH "${SSH_OPTS[@]}" "$host" "bash -s --$quoted"
+    fi
+}
+
+# Everything on_rig scripts need: $1 socket, $2 rig number, $3 binary name.
+REMOTE_LIB='
+sock=$1 n=$2 name=$3
+t() { tmux -L "$sock" -f /dev/null "$@"; }
+running() {
+    local pid
+    pid=$(t display-message -p -t "=rig$n:" "#{pane_pid}" 2>/dev/null) || return 1
+    [ -n "$pid" ] && pgrep -P "$pid" -x "${name:0:15}" >/dev/null
+}
+'
+
+bin_of() {
+    local n=$1 bin
+    bin=$(rig "$n" BIN)
+    if [[ -z $bin ]]; then
+        if [[ -z $(rig "$n" HOST) ]]; then
+            bin=$(dirname "$(dirname "$SELF")")/target/release/f8nt
+        else
+            bin=F8nt/target/release/f8nt
+        fi
+    fi
+    printf '%s' "$bin"
+}
+
+# rig_script <n> <script body> [extra args…]
+rig_script() {
+    local n=$1 body=$2
+    shift 2
+    printf '%s\n%s\n' "$REMOTE_LIB" "$body" |
+        on_rig "$n" "$RIGS" "$n" "$(basename "$(bin_of "$n")")" "$@"
+}
+
+start_rig() {
+    local n=$1
+    # shellcheck disable=SC2016
+    rig_script "$n" '
+shift 3
+bin=$1 xdg=$2 args=$3 rigctld=$4
+cd "$HOME" || exit 1
+case $bin in /*) ;; *) bin=$HOME/$bin ;; esac
+case $xdg in ""|/*) ;; *) xdg=$HOME/$xdg ;; esac
+[ -x "$bin" ] || { echo "no F8nt at $bin (build it with: cargo build --release)"; exit 1; }
+command -v tmux >/dev/null || { echo "tmux is not installed"; exit 1; }
+# Sound needs this, and an ssh login may not set it.
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+unset TMUX
+if [ -n "$rigctld" ] && ! t has-session -t "=rigctld$n" 2>/dev/null; then
+    t new-session -d -s "rigctld$n" bash -c '\''rigctld $1; echo "rigctld stopped. Press Enter to close."; read -r _'\'' bash "$rigctld"
+    sleep 1
+fi
+if ! t has-session -t "=rig$n" 2>/dev/null; then
+    loop='\''bin=$1 xdg=$2 args=$3
+while true; do
+    if [ -n "$xdg" ]; then XDG_CONFIG_HOME=$xdg "$bin" $args; else "$bin" $args; fi
+    echo "F8nt stopped (exit $?). Press Enter to start it again."
+    read -r _ || exit
+done'\''
+    t new-session -d -s "rig$n" -x 80 -y 40 bash -c "$loop" bash "$bin" "$xdg" "$args" || exit 1
+    t set-option -g status off
+    t set-option -g escape-time 10
+fi
+' "$(bin_of "$n")" "$(rig "$n" XDG)" "$(rig "$n" ARGS)" "$(rig "$n" RIGCTLD)"
+}
+
+# Window contents in the center: a view of one rig, reconnecting if the link drops.
+view_rig() {
+    local n=$1 host name
+    host=$(rig "$n" HOST)
+    name=$(rig "$n" NAME)
+    unset TMUX
+    while true; do
+        if [[ -z $host ]]; then
+            tmux -L "$RIGS" attach-session -t "=rig$n"
+        else
+            $SSH "${SSH_OPTS[@]}" -t "$host" tmux -L "$RIGS" attach-session -t "=rig$n"
+        fi
+        echo
+        echo "Lost the view of $name. Trying again in 5 seconds."
+        echo "If F8nt was stopped there, run: f8nt-center stop, then f8nt-center"
+        sleep 5
+    done
+}
+
+write_tmux_conf() {
+    local file=$1 halt
+    halt="run-shell -b \"F8NT_CENTER_CONF='$CONF' F8NT_CENTER_SOCKET='$VIEW' F8NT_RIG_SOCKET='$RIGS' '$SELF' halt --notify\""
+    cat >"$file" <<EOF
+set -g prefix C-g
+unbind-key -a
+unbind-key -a -T root
+bind-key -T prefix 1 select-window -t :1
+bind-key -T prefix 2 select-window -t :2
+bind-key -T prefix h $halt
+bind-key -T prefix C-h $halt
+bind-key -T prefix d detach-client
+bind-key -T prefix C-d detach-client
+bind-key -T root MouseDown1Status select-window -t =
+set -g mouse on
+set -g escape-time 10
+set -g base-index 1
+set -g status-position bottom
+set -g status-left ""
+set -g status-right "^g h:HALT ALL d:leave"
+set -g status-right-length 30
+set -g status-style "bg=colour236,fg=white"
+set -g window-status-format " #I #W "
+set -g window-status-current-format " #I #W "
+set -g window-status-current-style "bg=white,fg=black,bold"
+set -g allow-rename off
+EOF
+}
+
+start() {
+    command -v tmux >/dev/null || die "tmux is not installed"
+    local n out failed=0
+    for n in "${IDS[@]}"; do
+        if ! out=$(start_rig "$n" 2>&1); then
+            echo "$(rig "$n" NAME): could not start. ${out:-no answer from $(rig "$n" HOST)}" >&2
+            failed=1
+        fi
+    done
+    ((failed)) && { echo "Press Enter to open the command center anyway, or Ctrl-C to quit."; read -r _ || exit 1; }
+
+    if ! tmux -L "$VIEW" has-session -t =center 2>/dev/null; then
+        local conf first=1
+        conf=$(mktemp) || die "cannot make a temporary file"
+        write_tmux_conf "$conf"
+        for n in "${IDS[@]}"; do
+            local cmd=(env "F8NT_CENTER_CONF=$CONF" "F8NT_RIG_SOCKET=$RIGS" "F8NT_SSH=$SSH" "$SELF" _view "$n")
+            if ((first)); then
+                TMUX='' tmux -L "$VIEW" -f "$conf" new-session -d -s center -n "$(rig "$n" NAME)" -x 80 -y 40 "${cmd[@]}" || die "could not start tmux"
+                first=0
+            else
+                tmux -L "$VIEW" new-window -d -t center: -n "$(rig "$n" NAME)" "${cmd[@]}"
+            fi
+        done
+        rm -f "$conf"
+    fi
+    [[ -n ${F8NT_NO_ATTACH-} ]] && return 0
+    TMUX='' exec tmux -L "$VIEW" attach-session -t =center
+}
+
+# Esc closes any pop-up, then H halts TX, disarms the queue and ends a Run.
+halt_rig() {
+    local n=$1
+    # shellcheck disable=SC2016
+    rig_script "$n" '
+running || { echo "not running"; exit 0; }
+t send-keys -t "=rig$n:" Escape
+sleep 0.4
+t send-keys -t "=rig$n:" H
+sleep 0.6
+if t capture-pane -p -t "=rig$n:" | grep -q "TX OFF"; then echo "halted"; else echo "halt sent, CHECK THE SCREEN"; fi
+'
+}
+
+# Act on all rigs at once, so one that cannot be reached does not delay the others.
+each_rig() {
+    local action=$1 n dir
+    dir=$(mktemp -d) || die "cannot make a temporary folder"
+    for n in "${IDS[@]}"; do
+        ( out=$("$action" "$n" 2>/dev/null) || out="CANNOT REACH IT"
+          echo "$(rig "$n" NAME): $out" >"$dir/$n" ) &
+    done
+    wait
+    for n in "${IDS[@]}"; do cat "$dir/$n"; done
+    rm -rf "$dir"
+}
+
+halt_all() {
+    local result
+    result=$(each_rig halt_rig)
+    # From Ctrl-g h: print nothing, or tmux would cover the rig with the output.
+    if [[ ${1-} == --notify ]]; then
+        tmux -L "$VIEW" display-message -d 8000 "HALT — ${result//$'\n'/ | }"
+    else
+        echo "$result"
+    fi
+}
+
+status_rig() {
+    # shellcheck disable=SC2016
+    rig_script "$1" 'if running; then echo "F8nt running"; else echo "not running"; fi'
+}
+
+# Quit F8nt properly; only remove its sessions once it has really gone.
+stop_rig() {
+    local n=$1
+    halt_rig "$n" >/dev/null || return 1
+    # shellcheck disable=SC2016
+    rig_script "$n" '
+if running; then
+    t send-keys -t "=rig$n:" Q
+    for _ in $(seq 40); do running || break; sleep 0.25; done
+fi
+if running; then echo "STILL RUNNING, left alone: check it"; exit 0; fi
+t kill-session -t "=rig$n" 2>/dev/null
+t kill-session -t "=rigctld$n" 2>/dev/null
+echo "stopped"
+'
+}
+
+stop_all() {
+    local result
+    result=$(each_rig stop_rig)
+    echo "$result"
+    if grep -qE 'CANNOT REACH|STILL RUNNING' <<<"$result"; then
+        echo "A rig may still be transmitting. Check it, or cut its power. The center stays open."
+        return 1
+    fi
+    tmux -L "$VIEW" kill-server 2>/dev/null
+    return 0
+}
+
+main() {
+    case ${1-start} in
+        start) load_config; start ;;
+        halt) load_config; halt_all "${2-}" ;;
+        stop) load_config; stop_all ;;
+        status) load_config; each_rig status_rig ;;
+        _view) load_config; view_rig "$2" ;;
+        -h | --help | help) usage ;;
+        *) usage >&2; exit 2 ;;
+    esac
+}
+
+main "$@"
