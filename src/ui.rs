@@ -1893,6 +1893,8 @@ fn render_footer(frame: &mut Frame, full: Rect, snap: &UiSnapshot, slim: bool) {
                 Span::raw(":Skip "),
                 Span::styled("M", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
                 Span::raw(":Mode "),
+                Span::styled("O", Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD)),
+                Span::raw(":Op "),
                 Span::styled(":", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
                 Span::raw(":Cmd "),
                 Span::styled("?", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),

@@ -73,6 +73,10 @@ pub struct UserSettings {
     pub collapsed: String,
     #[serde(default = "default_run_timeout")]
     pub run_timeout: u64,
+    #[serde(default = "default_cq_every_qsos")]
+    pub cq_every_qsos: u32,
+    #[serde(default = "default_cq_every_min")]
+    pub cq_every_min: u64,
     #[serde(default = "default_am_max")]
     pub am_max: usize,
     #[serde(default = "default_am_order")]
@@ -168,6 +172,8 @@ impl Default for UserSettings {
             home_grid: None,
             collapsed: String::new(),
             run_timeout: default_run_timeout(),
+            cq_every_qsos: default_cq_every_qsos(),
+            cq_every_min: default_cq_every_min(),
             am_max: default_am_max(),
             am_order: default_am_order(),
             home_log: None,
@@ -287,6 +293,8 @@ impl UserSettings {
             home_grid: cfg.home_grid.clone(),
             collapsed: cfg.collapsed.clone(),
             run_timeout: cfg.run_timeout,
+            cq_every_qsos: cfg.cq_every_qsos,
+            cq_every_min: cfg.cq_every_min,
             am_max: cfg.am_max,
             am_order: cfg.am_order.clone(),
             home_log: cfg.home_log.clone(),
@@ -461,6 +469,12 @@ impl UserSettings {
         if !cli.has("run_timeout") {
             cfg.run_timeout = self.run_timeout;
         }
+        if !cli.has("cq_every_qsos") {
+            cfg.cq_every_qsos = self.cq_every_qsos;
+        }
+        if !cli.has("cq_every_min") {
+            cfg.cq_every_min = self.cq_every_min;
+        }
         if !cli.has("am_max") {
             cfg.am_max = self.am_max;
         }
@@ -582,6 +596,14 @@ fn default_power_step() -> u8 {
 
 fn default_swr_step() -> f32 {
     crate::config::DEFAULT_SWR_STEP
+}
+
+fn default_cq_every_qsos() -> u32 {
+    5
+}
+
+fn default_cq_every_min() -> u64 {
+    10
 }
 
 fn default_run_directive() -> String {

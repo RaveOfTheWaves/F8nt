@@ -265,6 +265,14 @@ pub struct Config {
     #[arg(long)]
     pub run_freq: Option<f32>,
 
+    /// Run mode calls CQ again after this many QSOs without one (0 = off)
+    #[arg(long, default_value_t = 5)]
+    pub cq_every_qsos: u32,
+
+    /// Run mode calls CQ again after this many minutes without one (0 = off)
+    #[arg(long, default_value_t = 10)]
+    pub cq_every_min: u64,
+
     /// Run mode stops transmitting after this many minutes without a key press (0 = never)
     #[arg(long, default_value_t = 10)]
     pub run_timeout: u64,

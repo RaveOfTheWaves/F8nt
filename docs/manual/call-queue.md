@@ -269,6 +269,14 @@ Stations that call **you** (a grid, report or R-report addressed to your callsig
 - While TX is [halted](safety.md#halting), callers wait here and are not answered.
 - A current QSO is never interrupted automatically. To jump the line yourself, focus the pane (`Tab`) and press `Enter`.
 
+### CQ during a pileup
+
+With callers always waiting, Run would otherwise never get back to `CQ`, and stations watching for CQs would not know you are on. So after **5 QSOs or 10 minutes** without one, whichever comes first, Run sends a `CQ`, listens for one slot, then returns to the answering machine. It never interrupts a QSO.
+
+Anyone who answers that `CQ` joins the answering machine and is taken in its order, so callers already waiting are not bumped (with the `recent` order the newest caller still goes first; use `first` for strict turns).
+
+The status line counts down to it, for example `CQ 3q/6:10`. Change it with `:cq-every <QSOS> <MINUTES>` (`0` turns one limit off, `:cq-every off` both), then `:save`.
+
 ### Pileup order and size
 
 `o` in the pane opens a list to choose who is answered first: move with the arrows or `j`/`k` and press `Enter`, or press its number. `Esc` cancels. `:am order <NAME>` does the same. The pane lists callers in that order, and its title names it.

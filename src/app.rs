@@ -234,6 +234,11 @@ struct RunState {
     tx_even: bool,
     previous_hold: bool,
     started: Instant,
+    /// Contacts logged since our last CQ, and when that was.
+    since_cq_qsos: u32,
+    last_cq: Instant,
+    /// An interval CQ has gone out and the slot for its answers is still to come.
+    cq_listen: bool,
 }
 
 /// Tests must never reach the real qrz.com: theirs is a local port nothing listens on.
@@ -730,6 +735,9 @@ impl App {
             return;
         }
         let sent = self.tx_sent.take();
+        if matches!(sent, Some((crate::qso::TxSlot::Tx6, ..))) {
+            self.note_cq_sent();
+        }
         if let Some((crate::qso::TxSlot::Tx2 | crate::qso::TxSlot::Tx3, dx, report)) = &sent {
             self.qso.note_report_sent(dx, *report, self.radio_state.dial_freq_hz);
         }
@@ -999,6 +1007,7 @@ impl App {
     /// Answer the best waiting caller if we are free. Takes priority over the call queue.
     fn try_answering_machine(&mut self) -> bool {
         if self.am.is_empty()
+            || self.cq_break()
             || self.operator_halt
             || self.am.disabled
             || self.tx_lockout.is_some()
@@ -1176,6 +1185,10 @@ impl App {
         self.rec_tx_freq = self.compute_recommended_tx_freq();
         // A slot of the other parity was the chance to answer our last transmission.
         if batch.is_even != self.qso.tx_even && !self.tx_in_progress {
+            // Answers to an interval CQ are in: go back to the answering machine.
+            if let Some(r) = &mut self.run {
+                r.cq_listen = false;
+            }
             self.reply_window_closed();
         }
         self.try_queue_pick();
@@ -1238,13 +1251,20 @@ impl App {
                     self.qso.stage,
                     QsoStage::CallingCq | QsoStage::Idle | QsoStage::Completed
                 );
+            // Whoever answers an interval CQ joins the line behind the same ordering.
+            let cq_break = self.cq_break();
+            let worked = self.queue.was_worked_today(from, self.cur_band());
+            if cq_break && worked && !self.am.is_empty() {
+                return;
+            }
             if !is_cur
-                && (qso_busy || self.is_busy() || self.tx_lockout.is_some() || self.operator_halt)
-                && !self.queue.was_worked_today(from, self.cur_band())
+                && (cq_break || qso_busy || self.is_busy() || self.tx_lockout.is_some() || self.operator_halt)
+                && !worked
             {
                 self.qso.remember_received(from, payload, batch.dial_freq_hz);
                 let is_new = self.am.observe(from, payload, snr, freq, batch.is_even, now);
-                self.log_file(&format!("AM: {from} {snr:+} dB {payload:?} (busy with {})", self.qso.dx_call));
+                let why = if cq_break { "interval CQ".to_string() } else { format!("busy with {}", self.qso.dx_call) };
+                self.log_file(&format!("AM: {from} {snr:+} dB {payload:?} ({why})"));
                 if is_new {
                     self.log(format!("AM: {from} is calling us — on the answering machine ({})", self.am.len()));
                 }
@@ -1341,6 +1361,9 @@ impl App {
 
     /// Write a completed QSO to the ADIF log, mark it worked, announce it, and upload to QRZ.
     fn record_logged_qso(&mut self, mut rec: AdifRecord) {
+        if let Some(r) = &mut self.run {
+            r.since_cq_qsos = r.since_cq_qsos.saturating_add(1);
+        }
         // Note the radio drive setting in the log comment (also goes to QRZ).
         let watts = (self.last_tx_watts >= 0.5).then(|| format!("{:.0}", self.last_tx_watts));
         let power: Vec<String> = [
@@ -2372,6 +2395,31 @@ impl App {
         self.resume_operating_state();
     }
 
+    /// An interval CQ is owed: enough contacts or time have passed without one.
+    fn cq_due(&self) -> bool {
+        let Some(r) = &self.run else { return false };
+        let (qsos, min) = (self.cfg.cq_every_qsos, self.cfg.cq_every_min);
+        (qsos > 0 && r.since_cq_qsos >= qsos)
+            || (min > 0 && r.last_cq.elapsed() >= Duration::from_secs(min.saturating_mul(60)))
+    }
+
+    /// The answering machine waits while an interval CQ goes out and is answered.
+    fn cq_break(&self) -> bool {
+        !self.am.disabled && (self.cq_due() || self.run.as_ref().is_some_and(|r| r.cq_listen))
+    }
+
+    fn note_cq_sent(&mut self) {
+        let due = self.cq_due();
+        if let Some(r) = &mut self.run {
+            r.since_cq_qsos = 0;
+            r.last_cq = Instant::now();
+            r.cq_listen = due;
+        }
+        if due {
+            self.log("RUN: interval CQ sent".into());
+        }
+    }
+
     /// Run mode: go back to CQ as soon as nothing is left to send to anyone.
     fn run_next_cq(&mut self) {
         let Some(tx_even) = self.run.as_ref().map(|r| r.tx_even) else { return };
@@ -2401,7 +2449,11 @@ impl App {
             self.cfg.run_directive = d;
         }
         if self.run.is_none() {
-            self.run = Some(RunState { tx_even: self.qso.tx_even, previous_hold: self.qso.hold_tx_freq, started: Instant::now() });
+            self.run = Some(RunState { tx_even: self.qso.tx_even, previous_hold: self.qso.hold_tx_freq, started: Instant::now(),
+                since_cq_qsos: 0,
+                last_cq: Instant::now(),
+                cq_listen: false,
+            });
             if let Some(f) = self.cfg.run_freq.filter(|f| (200.0..=2800.0).contains(f)) {
                 self.qso.tx_freq_hz = f;
             }
@@ -2514,7 +2566,20 @@ impl App {
                 format!("  stop {}:{:02}", left / 60, left % 60)
             }
         };
-        format!("{count}  {rate}/h  wait {}{stop}", self.am.len())
+        let mut next = Vec::new();
+        if self.cfg.cq_every_qsos > 0 {
+            next.push(format!("{}q", self.cfg.cq_every_qsos.saturating_sub(run.since_cq_qsos)));
+        }
+        if self.cfg.cq_every_min > 0 {
+            let left = self.cfg.cq_every_min.saturating_mul(60).saturating_sub(run.last_cq.elapsed().as_secs());
+            next.push(format!("{}:{:02}", left / 60, left % 60));
+        }
+        let cq = match next.is_empty() {
+            true => String::new(),
+            false if self.cq_due() => "  CQ next".into(),
+            false => format!("  CQ {}", next.join("/")),
+        };
+        format!("{count}  {rate}/h  wait {}{cq}{stop}", self.am.len())
     }
 
     fn set_grid(&mut self, grid: &str) {
@@ -3863,6 +3928,29 @@ impl App {
                 Some(_) => "usage: grid <like EM28>".into(),
                 None => format!("grid {}", self.cfg.normalized_grid()),
             },
+            "cq-every" => {
+                let parsed = match &args[..] {
+                    [off] if off.eq_ignore_ascii_case("off") => Some((0, 0)),
+                    [q, m] => q.parse::<u32>().ok().zip(m.parse::<u64>().ok()),
+                    _ => None,
+                };
+                let shown = |q: u32, m: u64| match (q, m) {
+                    (0, 0) => "interval CQ off".to_string(),
+                    (q, 0) => format!("interval CQ every {q} QSOs"),
+                    (0, m) => format!("interval CQ every {m} min"),
+                    (q, m) => format!("interval CQ every {q} QSOs or {m} min"),
+                };
+                match parsed {
+                    Some((q, m)) => {
+                        (self.cfg.cq_every_qsos, self.cfg.cq_every_min) = (q, m);
+                        format!("{} (:save to keep)", shown(q, m))
+                    }
+                    None => format!(
+                        "usage: cq-every <QSOS> <MINUTES> | off (0 = off; now: {})",
+                        shown(self.cfg.cq_every_qsos, self.cfg.cq_every_min)
+                    ),
+                }
+            }
             "run-timeout" => match args.first().map(|a| a.parse::<u64>()) {
                 Some(Ok(m)) => {
                     self.cfg.run_timeout = m;
@@ -4493,6 +4581,44 @@ mod safety_tests {
         a.tx_in_progress = true;
         a.tx_sent = Some((a.qso.active_tx, a.qso.dx_call.clone(), a.qso.rst_sent));
         a.on_tx_finished();
+    }
+
+    #[test]
+    fn a_pileup_gets_a_cq_at_intervals_and_newcomers_join_the_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(&dir, &[]);
+        a.apply_command("run");
+        a.apply_command("cq-every 1 0");
+        a.apply_command("am order first");
+        assert_eq!(a.qso.stage, QsoStage::CallingCq);
+        // The first caller is worked while a second one waits.
+        directed(&mut a, "K1AAA", DirectedPayload::Grid("EM28".into()));
+        assert_eq!(a.qso.dx_call, "K1AAA");
+        directed(&mut a, "K2BBB", DirectedPayload::Grid("EM29".into()));
+        assert_eq!(a.am.len(), 1);
+        a.record_logged_qso(qso("K1AAA"));
+        a.qso.clear_dx();
+        a.qso.tx_enabled = false;
+
+        a.try_queue_pick();
+        assert_eq!(a.qso.stage, QsoStage::CallingCq, "CQ before the waiting caller");
+        assert!(a.run_status().contains("CQ next"));
+        sent(&mut a);
+        assert_eq!(a.qso.stage, QsoStage::CallingCq, "still listening");
+        directed(&mut a, "K3CCC", DirectedPayload::Grid("EM30".into()));
+        assert_eq!((a.am.len(), a.qso.dx_call.as_str()), (2, ""));
+
+        let batch = DecodeBatch {
+            utc_sec: 0,
+            dial_freq_hz: a.radio_state.dial_freq_hz,
+            mode: a.mode,
+            is_even: !a.qso.tx_even,
+            decodes: Vec::new(),
+        };
+        a.process_batch(batch);
+        assert_eq!(a.qso.dx_call, "K2BBB", "the longest waiting goes first");
+        assert_eq!(a.apply_command("cq-every off"), "interval CQ off (:save to keep)");
+        assert!(!a.run_status().contains("CQ "));
     }
 
     #[test]

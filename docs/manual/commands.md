@@ -27,6 +27,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:event-upload [on\|off]` | Upload special event contacts to QRZ (off by default) |
 | `:grid <GRID>` | Set your grid (`:save` to keep) |
 | `:activate event <NAME> [CALL]` | Start a [special event](call-queue.md#special-events) log, optionally on the event's callsign, for example `:activate event W1AW W1AW/0KS` |
+| `:cq-every <QSOS> <MIN>` / `:cq-every off` | [CQ at intervals](call-queue.md#cq-during-a-pileup) in Run mode (`0` turns one limit off, default 5 and 10) |
 | `:run-timeout <MIN>` | Run stops transmitting after this long without a key press (`0` = off, default 10) |
 | `:am max <N\|unlimited>` / `:am order <NAME>` | [Answering machine size and order](call-queue.md#pileup-order-and-size) |
 | `:collapse <NAME\|none>` | Collapse or open `activity`, `queue`, `answering`, `cqs`, `tx`, `waterfall` or `log` (key `z`) |
