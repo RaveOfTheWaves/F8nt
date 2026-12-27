@@ -60,7 +60,8 @@ pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
 
         render_top_bar(frame, root[0], snap, false);
         render_waterfall(frame, root[1], snap);
-        render_main_area(frame, root[2], snap);
+        let main = run_status_row(frame, root[2], snap);
+        render_main_area(frame, main, snap);
         render_event_log(frame, root[3], snap);
         render_footer(frame, root[4], snap, false);
 
@@ -704,6 +705,17 @@ fn render_waterfall(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// In Run mode, draw the status line at the top of `area` and return the rest.
+fn run_status_row(frame: &mut Frame, area: Rect, snap: &UiSnapshot) -> Rect {
+    if !snap.run || area.height < 2 {
+        return area;
+    }
+    let style = Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD);
+    let line = Paragraph::new(format!(" RUN {}", snap.run_status)).style(style);
+    frame.render_widget(line, Rect { height: 1, ..area });
+    Rect { y: area.y + 1, height: area.height - 1, ..area }
+}
+
 /// Slim, stacked layout for narrow (portrait phone) terminals: compact header, a
 /// one-row waterfall strip, the Active QSO block, and below it Band Activity with
 /// the Call Queue stacked over Recent CQs on its right. The footer is always visible.
@@ -725,17 +737,18 @@ fn render_slim(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
 
     render_top_bar(frame, root[0], snap, true);
     render_waterfall_strip(frame, root[1], snap);
+    let tx_area = run_status_row(frame, root[2], snap);
     // Active QSO block; the answering machine sits to its right while callers wait.
     // In Run mode it takes the whole right column instead.
     if !snap.run && am_panel_height(snap) > 0 {
         let top = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Min(34), Constraint::Percentage(40)])
-            .split(root[2]);
+            .split(tx_area);
         render_tx_panel(frame, top[0], snap, true);
         render_answering_panel(frame, top[1], snap);
     } else {
-        render_tx_panel(frame, root[2], snap, true);
+        render_tx_panel(frame, tx_area, snap, true);
     }
     // Lower area: Band Activity on the left, Call Queue over Recent CQs on the right.
     let cols = Layout::default()
@@ -1214,7 +1227,14 @@ fn render_answering_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         return;
     }
     let focused = snap.focused == Pane::Answering;
-    let block = pane_block(format!(" \u{260e} Answering Machine ({}) ", snap.answering.len()), focused)
+    let block = pane_block({
+        let n = snap.answering.len();
+        match (area.width < 34, snap.run) {
+            (false, _) => format!(" \u{260e} Answering Machine ({n}) {} ", snap.am_order),
+            (true, true) => format!(" \u{260e} Answering ({n}) {} ", snap.am_order),
+            (true, false) => format!(" \u{260e} Answering Machine ({n}) "),
+        }
+    }, focused)
         .border_style(Style::default().fg(if focused { Color::Cyan } else { Color::Magenta }));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1267,6 +1287,8 @@ fn render_answering_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                 Span::styled("Enter:Ans", Style::default().fg(Color::Yellow)),
                 Span::raw(" "),
                 Span::styled("x:Del", Style::default().fg(Color::Gray)),
+                Span::raw(" "),
+                Span::styled("o:Order m:Max", Style::default().fg(Color::Gray)),
             ])
         } else {
             Line::from(vec![
@@ -1275,6 +1297,8 @@ fn render_answering_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
             Span::styled("x:Remove", Style::default().fg(Color::Gray)),
             Span::raw("  "),
             Span::styled("X X:Clear", Style::default().fg(Color::Red)),
+            Span::raw("  "),
+            Span::styled("o:Order m:Max", Style::default().fg(Color::Gray)),
             ])
         };
         frame.render_widget(Paragraph::new(line), h);
@@ -2001,6 +2025,8 @@ mod tests {
             recommended_tx_freq_hz: Some(1820.0),
             hold_tx_freq: true,
             run: false,
+            run_status: String::new(),
+            am_order: "recent",
             auto_seq: true,
             tx_gain: 0.5,
             qso_step_attempts: 1,

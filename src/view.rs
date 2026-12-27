@@ -228,6 +228,8 @@ pub struct UiSnapshot {
     pub hold_tx_freq: bool,
     /// Run (activator) mode is on.
     pub run: bool,
+    pub run_status: String,
+    pub am_order: &'static str,
     pub auto_seq: bool,
     pub tx_gain: f32,
     pub qso_step_attempts: u32,

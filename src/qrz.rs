@@ -98,6 +98,12 @@ struct AdifRecordDef {
     station_callsign: String,
     my_gridsquare: String,
     comment: String,
+    #[serde(default)]
+    my_sig: String,
+    #[serde(default)]
+    my_sig_info: String,
+    #[serde(default)]
+    operator: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -573,6 +579,9 @@ mod tests {
 
     fn rec(call: &str) -> AdifRecord {
         AdifRecord {
+            my_sig: String::new(),
+            my_sig_info: String::new(),
+            operator: String::new(),
             call: call.into(),
             grid: "FN42".into(),
             mode: "FT8".into(),

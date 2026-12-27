@@ -2,12 +2,13 @@
 //! drives them from `tick()`, handles keyboard input and produces `UiSnapshot`s.
 
 use std::io::Write as _;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ft8_queue_engine::Mode;
 
+use crate::answering::AmOrder;
 use crate::adif::{append_adif_record, load_adif_worked, AdifRecord};
 use crate::awards::{Award, Worked};
 use crate::band::{band_dial_freq, canon_band, freq_to_band, mode_name, parse_digital_mode};
@@ -37,6 +38,18 @@ const DECODE_WAIT_S: f64 = 1.2;
 fn run_directive(setting: &str) -> Option<String> {
     let d = setting.trim();
     (!d.is_empty() && !d.eq_ignore_ascii_case("none")).then(|| d.to_ascii_uppercase())
+}
+
+/// `YYYYMMDD` as `YYYY-MM-DD`.
+fn utc_day(date: &str) -> String {
+    match (date.get(..4), date.get(4..6), date.get(6..8)) {
+        (Some(y), Some(m), Some(d)) => format!("{y}-{m}-{d}"),
+        _ => date.to_string(),
+    }
+}
+
+fn fmt_am_max(max: usize) -> String {
+    if max == 0 { "unlimited callers".into() } else { format!("{max} callers") }
 }
 
 const EVENT_LOG_NAME: &str = "f8nt-events.log";
@@ -198,12 +211,25 @@ pub struct App {
     pub return_to_cq: bool,
     /// Run (activator) mode. Never saved: F8nt must not start transmitting at launch.
     run: Option<RunState>,
+    /// When our own call was last sent while on the air under an event call.
+    last_id: Option<Instant>,
+    /// The transmission in flight is that identification.
+    tx_is_id: bool,
+    /// The Run directive to go back to when an activation ends.
+    prior_directive: Option<String>,
+    /// Last key press, for the Run operator watchdog.
+    last_key: Instant,
+    /// UTC date (`YYYY-MM-DD`) of each contact in the active log.
+    log_days: Vec<String>,
+    /// When each contact of this session was logged, for the rate.
+    contact_times: Vec<Instant>,
 }
 
 /// What a Run holds fixed, and what to put back when it ends.
 struct RunState {
     tx_even: bool,
     previous_hold: bool,
+    started: Instant,
 }
 
 /// Tests must never reach the real qrz.com: theirs is a local port nothing listens on.
@@ -317,6 +343,9 @@ impl App {
             am: {
                 let mut am = crate::answering::AnsweringMachine::new();
                 am.disabled = cfg.no_answering_machine;
+                am.max = cfg.am_max;
+                am.order = AmOrder::parse(&cfg.am_order).unwrap_or_default();
+                am.my_grid = cfg.grid.to_ascii_uppercase();
                 am
             },
             am_sel: 0,
@@ -334,6 +363,12 @@ impl App {
             state_dirty: false,
             return_to_cq: false,
             run: None,
+            last_id: None,
+            tx_is_id: false,
+            prior_directive: None,
+            last_key: Instant::now(),
+            log_days: Vec::new(),
+            contact_times: Vec::new(),
             cfg,
         };
 
@@ -360,6 +395,7 @@ impl App {
             Ok(list) => {
                 let n = list.len();
                 app.log_total = n as u32;
+                app.log_days = list.iter().map(|r| r.3.clone()).collect();
                 for (call, band, _mode, day) in list {
                     if !day.is_empty() {
                         app.queue.worked_days.insert((call, band, day));
@@ -370,6 +406,10 @@ impl App {
                 }
             }
             Err(e) => app.log(format!("ADIF load failed: {e}")),
+        }
+        if app.cfg.normalized_call() != app.cfg.home_call() {
+            let (on_air, home) = (app.cfg.normalized_call(), app.cfg.home_call());
+            app.log(format!("SPECIAL EVENT: on the air as {on_air} ({home} is sent hourly; :activate off to end)"));
         }
         if app.cfg.arm {
             app.log("call queue ARMED".into());
@@ -498,6 +538,8 @@ impl App {
         for call in self.am.prune(Instant::now()) {
             self.log(format!("AM: {call} gave up (no answer for 5 min)"));
         }
+        self.sort_am();
+        self.check_run_watchdog();
         if self.focused == Pane::Answering && self.am.is_empty() && self.run.is_none() {
             self.focused = Pane::Queue;
         }
@@ -637,6 +679,7 @@ impl App {
         }
         self.tx_sent = None;
         self.tx_is_courtesy_73 = false;
+        self.tx_is_id = false;
         self.log("TX did not complete — not counted".into());
     }
 
@@ -670,6 +713,10 @@ impl App {
                 .map(|t| format!("  PA {t:.0}°C"))
                 .unwrap_or_default();
             self.log(format!("TX meter: {pwr}  {swr}{temp}{warn}"));
+        }
+        if std::mem::take(&mut self.tx_is_id) {
+            self.last_id = Some(Instant::now());
+            return;
         }
         let sent = self.tx_sent.take();
         if let Some((crate::qso::TxSlot::Tx2 | crate::qso::TxSlot::Tx3, dx, report)) = &sent {
@@ -868,6 +915,7 @@ impl App {
         self.tx_in_progress = false;
         // Whatever was on the air never completed.
         self.tx_is_courtesy_73 = false;
+        self.tx_is_id = false;
         self.tx_sent = None;
         self.reply_due = None;
     }
@@ -1276,20 +1324,33 @@ impl App {
         if let Some(p) = self.radio_state.tx_drive_pct {
             rec.comment = format!("{} | PWR {p}%", rec.comment);
         }
+        if let Some(park) = crate::logbook::activation_ref(&self.cfg.adif) {
+            (rec.my_sig, rec.my_sig_info) = ("POTA".into(), park);
+        } else if let Some(event) = crate::logbook::activation_event(&self.cfg.adif) {
+            rec.my_sig = event.name;
+        }
+        // Contacts under an event call are the event's: not ours for awards or QRZ.
+        let event_call = self.cfg.normalized_call() != self.cfg.home_call();
+        if event_call {
+            rec.operator = self.cfg.home_call();
+        }
         match append_adif_record(&self.cfg.adif, &rec) {
             Ok(()) => {
                 let grid = Some(rec.grid.as_str())
                     .filter(|g| !g.is_empty())
                     .or_else(|| self.queue.recent_cqs.get(&rec.call)?.grid.as_deref())
                     .map(str::to_string);
-                self.queue.worked_awards.add(&rec.call, grid.as_deref(), &rec.band, &rec.qso_date);
+                if !event_call {
+                    self.queue.worked_awards.add(&rec.call, grid.as_deref(), &rec.band, &rec.qso_date);
+                }
                 self.session_qsos += 1;
                 self.log_total += 1;
-                let has_key = self
-                    .cfg
-                    .qrz_api_key
-                    .as_deref()
-                    .is_some_and(|k| !k.trim().is_empty());
+                let has_key = !event_call
+                    && self
+                        .cfg
+                        .qrz_api_key
+                        .as_deref()
+                        .is_some_and(|k| !k.trim().is_empty());
                 self.logged = Some((
                     Instant::now(),
                     LoggedBanner {
@@ -1310,6 +1371,8 @@ impl App {
                 self.status_msg = Some(format!("{} NOT saved to ADIF — see event log", rec.call));
             }
         }
+        self.log_days.push(utc_day(&rec.qso_date));
+        self.contact_times.push(Instant::now());
         self.queue.mark_worked(&rec.call, &rec.band, None);
         self.state_dirty = true;
         self.log(format!("QSO! {} {} {} logged", rec.call, rec.band, rec.mode));
@@ -1320,7 +1383,7 @@ impl App {
             .cfg
             .qrz_api_key
             .as_deref()
-            .filter(|k| !k.trim().is_empty())
+            .filter(|k| !k.trim().is_empty() && !event_call)
         {
             self.qrz.set_key(Some(key));
             let call = rec.call.clone();
@@ -1448,7 +1511,9 @@ impl App {
         {
             return;
         }
-        let msg = self.qso.current_tx_message().to_string();
+        let id = self.id_due();
+        let is_id = id.is_some();
+        let msg = id.unwrap_or_else(|| self.qso.current_tx_message().to_string());
         match encode_tx_audio(&msg, self.qso.tx_freq_hz, self.mode, self.tx_gain) {
             Ok(samples) => {
                 self.radio.send(RadioCommand::TransmitAudio {
@@ -1457,11 +1522,15 @@ impl App {
                 });
                 self.last_tx_slot_index = Some(clock.slot_index);
                 self.tx_in_progress = true;
-                self.tx_sent = Some((self.qso.active_tx, self.qso.dx_call.clone(), self.qso.rst_sent));
+                // An identification is not the sequencer's message: it advances nothing.
+                self.tx_is_id = is_id;
+                self.tx_sent = (!is_id).then(|| (self.qso.active_tx, self.qso.dx_call.clone(), self.qso.rst_sent));
                 self.tx_used = true;
                 self.reply_due = None;
                 let dx = self.qso.dx_call.clone();
-                self.queue.count_call(&dx);
+                if !is_id {
+                    self.queue.count_call(&dx);
+                }
                 self.state_dirty = true;
                 let at_newest = self.is_at_newest_decode();
                 self.decodes.push(DecodeRow {
@@ -1472,7 +1541,7 @@ impl App {
                     message: msg.clone(),
                     kind: DecodeKind::MyTx,
                     is_even: clock.is_even,
-                    call: (!self.qso.dx_call.is_empty()).then(|| self.qso.dx_call.clone()),
+                    call: (!is_id && !self.qso.dx_call.is_empty()).then(|| self.qso.dx_call.clone()),
                     grid: None,
                 });
                 if self.decode_pending.is_some() {
@@ -1480,7 +1549,8 @@ impl App {
                     self.log_file("decode still running — transmitting without it");
                 }
                 self.trim_decodes(at_newest, 1);
-                self.log(format!("TX {} @ {:.0} Hz: {msg}", self.qso.active_tx.label(), self.qso.tx_freq_hz));
+                let label = if is_id { "ID" } else { self.qso.active_tx.label() };
+                self.log(format!("TX {label} @ {:.0} Hz: {msg}", self.qso.tx_freq_hz));
             }
             Err(e) => {
                 self.log(format!("TX encode failed for '{msg}': {e}"));
@@ -1663,6 +1733,7 @@ impl App {
         if key.kind == KeyEventKind::Release {
             return;
         }
+        self.last_key = Instant::now();
         if !matches!(key.code, KeyCode::Char('X')) {
             self.clear_armed = false;
             self.am_clear_armed = false;
@@ -1919,6 +1990,21 @@ impl App {
             'L' => self.open_logbook(),
             'U' => {
                 let r = self.set_units(self.cfg.units.other());
+                self.status_msg = Some(r);
+            }
+            'o' if self.focused == Pane::Answering => {
+                let r = self.set_am_order(self.am.order.next());
+                self.status_msg = Some(r);
+            }
+            'm' if self.focused == Pane::Answering => {
+                let next = match self.am.max {
+                    0 => 12,
+                    n if n < 25 => 25,
+                    n if n < 50 => 50,
+                    n if n < 100 => 100,
+                    _ => 0,
+                };
+                let r = self.set_am_max(next);
                 self.status_msg = Some(r);
             }
             'W' => {
@@ -2221,7 +2307,7 @@ impl App {
             self.cfg.run_directive = d;
         }
         if self.run.is_none() {
-            self.run = Some(RunState { tx_even: self.qso.tx_even, previous_hold: self.qso.hold_tx_freq });
+            self.run = Some(RunState { tx_even: self.qso.tx_even, previous_hold: self.qso.hold_tx_freq, started: Instant::now() });
             if let Some(f) = self.cfg.run_freq.filter(|f| (200.0..=2800.0).contains(f)) {
                 self.qso.tx_freq_hz = f;
             }
@@ -2237,6 +2323,7 @@ impl App {
             }
         }
         self.cfg.run_freq = Some(self.qso.tx_freq_hz);
+        self.last_key = Instant::now();
         self.return_to_cq = false;
         self.resume_tx();
         // A new directive replaces the CQ already being called.
@@ -2264,6 +2351,222 @@ impl App {
             self.qso.clear_dx();
         }
         self.log("RUN off".into());
+    }
+
+    /// Keep the callers in answering order, with the cursor on the same one.
+    fn sort_am(&mut self) {
+        let selected = (self.am_sel > 0).then(|| self.am.entries.get(self.am_sel).map(|e| e.call.clone())).flatten();
+        self.am.sort(Instant::now());
+        if let Some(i) = selected.and_then(|c| self.am.entries.iter().position(|e| e.call == c)) {
+            self.am_sel = i;
+        }
+    }
+
+    fn set_am_order(&mut self, order: AmOrder) -> String {
+        self.am.order = order;
+        self.cfg.am_order = order.name().into();
+        self.sort_am();
+        format!("answering machine answers {} first", order.name())
+    }
+
+    fn set_am_max(&mut self, max: usize) -> String {
+        self.am.set_max(max);
+        self.cfg.am_max = max;
+        self.am_sel = self.am_sel.min(self.am.len().saturating_sub(1));
+        format!("answering machine holds {}", fmt_am_max(max))
+    }
+
+    /// Run mode stops transmitting when nobody has touched a key for a while.
+    fn check_run_watchdog(&mut self) {
+        let limit = self.cfg.run_timeout;
+        if self.run.is_none() || limit == 0 || self.operator_halt {
+            return;
+        }
+        if self.last_key.elapsed() >= Duration::from_secs(limit.saturating_mul(60)) {
+            self.halt_by_operator();
+            let msg = format!("RUN paused: no key press for {limit} min (T resumes)");
+            self.log(msg.clone());
+            self.status_msg = Some(msg);
+            let _ = std::io::stdout().write_all(b"\x07");
+            let _ = std::io::stdout().flush();
+        }
+    }
+
+    /// The Run status line: park, contacts today, rate, callers waiting, watchdog.
+    fn run_status(&self) -> String {
+        let Some(run) = &self.run else { return String::new() };
+        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        let n = self.log_days.iter().filter(|d| **d == today).count();
+        let count = if let Some(park) = crate::logbook::activation_ref(&self.cfg.adif) {
+            format!("{park} {n}/10")
+        } else if let Some(event) = crate::logbook::activation_event(&self.cfg.adif) {
+            format!("{} {} QSOs", event.name, self.log_days.len())
+        } else {
+            format!("{n} today")
+        };
+        // Over the Run or the last hour, but never less than 10 minutes.
+        let window = run.started.elapsed().clamp(Duration::from_secs(600), Duration::from_secs(3600));
+        let recent = self
+            .contact_times
+            .iter()
+            .filter(|t| **t >= run.started && t.elapsed() <= window)
+            .count();
+        let rate = recent as u64 * 3600 / window.as_secs();
+        let stop = match self.cfg.run_timeout {
+            _ if self.operator_halt => "  PAUSED".to_string(),
+            0 => String::new(),
+            m => {
+                let left = (m.saturating_mul(60)).saturating_sub(self.last_key.elapsed().as_secs());
+                format!("  stop {}:{:02}", left / 60, left % 60)
+            }
+        };
+        format!("{count}  {rate}/h  wait {}{stop}", self.am.len())
+    }
+
+    /// `:activate <PARK>` or `:activate event <NAME> [CALL]`: a new log for the
+    /// activation. `:activate off`: back to the home log.
+    fn activate(&mut self, args: &[&str]) -> String {
+        const USAGE: &str = "usage: activate <PARK like US-1234 | event NAME [CALL] | off>";
+        let current = crate::logbook::activation_ref(&self.cfg.adif)
+            .or_else(|| crate::logbook::activation_event(&self.cfg.adif).map(|e| e.name));
+        let Some(first) = args.first() else {
+            return current.map_or_else(|| USAGE.into(), |c| format!("activating {c}"));
+        };
+        if self.is_busy() {
+            return "finish or drop the QSO first".into();
+        }
+        if first.eq_ignore_ascii_case("off") {
+            if current.is_none() {
+                return "no activation running".into();
+            }
+            let (Some(home), Some(previous)) = (self.cfg.home_log.clone(), self.cfg.home_archive.clone()) else {
+                return "home log unknown — pick a log on the logbook screen (L)".into();
+            };
+            if let Err(e) = crate::logbook::restore(&self.cfg.adif, &previous, &home) {
+                return format!("failed: {e}");
+            }
+            self.cfg.home_log = None;
+            self.cfg.home_archive = None;
+            if let Some(d) = self.prior_directive.take() {
+                self.cfg.run_directive = d;
+            }
+            let warning = self.switch_log(home);
+            return format!("activation ended; back to the home log, on the air as {}{warning}", self.cfg.normalized_call());
+        }
+        // (file name part, Run directive, what to call it)
+        let (suffix, directive, label) = if first.eq_ignore_ascii_case("event") {
+            let Some(name) = args.get(1).and_then(|a| crate::logbook::event_name(a)) else {
+                return "usage: activate event <NAME: letters and digits> [CALL]".into();
+            };
+            let call = match args.get(2) {
+                None => None,
+                Some(c) => match crate::logbook::standard_call(c) {
+                    Some(c) => Some(c).filter(|c| *c != self.cfg.home_call()),
+                    None => return format!("FT8 cannot send {} as a callsign; use one like W1A or K0ABC", c.to_ascii_uppercase()),
+                },
+            };
+            // The hourly identification has to go out as written.
+            if call.is_some() && crate::logbook::standard_call(&self.cfg.home_call()).is_none() {
+                return format!("FT8 cannot send {} for the hourly identification", self.cfg.home_call());
+            }
+            match call {
+                Some(c) => (format!("event-{name}-as-{c}"), "none", name),
+                None => (format!("event-{name}"), "none", name),
+            }
+        } else {
+            let Some(park) = crate::logbook::park_ref(first) else { return USAGE.into() };
+            (format!("pota-{park}"), "POTA", park)
+        };
+        if current.as_deref() == Some(label.as_str()) {
+            return format!("already activating {label}");
+        }
+        if current.is_some() {
+            return "end the current activation first (:activate off)".into();
+        }
+        let day = chrono::Utc::now().format("%Y%m%d");
+        let mut name = format!("{day}-{suffix}");
+        let dir = self.cfg.adif.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        let mut n = 2;
+        while dir.join(format!("{name}.adi")).exists() {
+            name = format!("{day}-{suffix}-{n}");
+            n += 1;
+        }
+        let home = std::path::absolute(&self.cfg.adif).unwrap_or_else(|_| self.cfg.adif.clone());
+        let has_qsos = crate::logbook::read_qsos(&home).is_ok_and(|q| !q.is_empty());
+        // A log with contacts moves to the archive; an empty one just stays put.
+        let made = if has_qsos {
+            crate::logbook::rotate(&home, &name).map(|(archived, new)| (Some(archived), new))
+        } else {
+            crate::logbook::create_beside(&home, &name).map(|new| (None, new))
+        };
+        let (archived, new) = match made {
+            Ok(m) => m,
+            Err(e) => return format!("failed: {e}"),
+        };
+        self.cfg.home_archive = archived;
+        self.cfg.home_log = Some(home);
+        self.prior_directive = Some(std::mem::replace(&mut self.cfg.run_directive, directive.into()));
+        let warning = self.switch_log(new);
+        format!(
+            "activating {label} as {} from {} — check :grid{warning}",
+            self.cfg.normalized_call(),
+            self.cfg.normalized_grid()
+        )
+    }
+
+    /// The callsign on the air changed: stop, and start afresh as the new one.
+    fn apply_identity(&mut self) {
+        let call = self.cfg.normalized_call();
+        self.stop_run();
+        self.halt_by_operator();
+        self.queue.clear_active();
+        self.qso.clear_dx();
+        self.am.clear();
+        self.am_active = None;
+        self.gave_up.clear();
+        self.last_id = None;
+        self.qso.my_call = call.clone();
+        self.qso.rebuild_messages();
+        self.decoder = DecoderWorker::spawn(call.clone(), self.cfg.depth, self.mode);
+        self.psk.set_station(call.clone(), self.cfg.normalized_grid());
+        if self.heard_client.is_some() {
+            self.stop_heard();
+            self.heard = crate::heardme::HeardStore::new();
+            self.start_heard();
+        }
+        self.log(format!("now on the air as {call}; TX halted (T to resume)"));
+    }
+
+    /// Our own call, if it is due to be sent: at 45 minutes it replaces a CQ, at
+    /// 55 any message. An event call must be accompanied by ours once an hour.
+    fn id_due(&self) -> Option<String> {
+        let home = self.cfg.home_call();
+        if self.cfg.normalized_call() == home {
+            return None;
+        }
+        let after = if self.qso.active_tx == TxSlot::Tx6 { 45 } else { 55 };
+        self.last_id
+            .map_or(true, |t| t.elapsed() >= Duration::from_secs(after * 60))
+            .then(|| format!("DE {home}"))
+    }
+
+    /// Change logs and take worked-before from the new one only.
+    fn switch_log(&mut self, path: std::path::PathBuf) -> String {
+        let warning = self.use_log(path);
+        self.queue.worked_days.clear();
+        match load_adif_worked(&self.cfg.adif) {
+            Ok(list) => {
+                self.log_total = list.len() as u32;
+                for (call, band, _, day) in list {
+                    if !day.is_empty() {
+                        self.queue.worked_days.insert((call, band, day));
+                    }
+                }
+            }
+            Err(e) => self.log(format!("ADIF load failed: {e}")),
+        }
+        self.state_dirty = true;
+        warning
     }
 
     /// Run mode shows the answering machine in place of the queue and Recent CQs.
@@ -2824,8 +3127,15 @@ impl App {
 
     /// Log to `path` from now on, and remember it in the config. Returns any warning.
     fn use_log(&mut self, path: std::path::PathBuf) -> String {
+        let was = self.cfg.normalized_call();
         self.cfg.adif = path;
+        if self.cfg.normalized_call() != was {
+            self.apply_identity();
+        }
         self.queue.worked_awards = Worked::load(&self.cfg.adif);
+        self.log_days = load_adif_worked(&self.cfg.adif)
+            .map(|l| l.into_iter().map(|r| r.3).collect())
+            .unwrap_or_default();
         let mut warning = String::new();
         if let Err(e) = self.qrz.set_pending_file(pending_path(&self.cfg.adif)) {
             warning = format!(" — could not move the pending QRZ uploads: {e}");
@@ -2844,6 +3154,8 @@ impl App {
         // Change only the log path, so unsaved session settings stay unsaved.
         let saved = match UserSettings::load(&config) {
             Ok(mut s) => {
+                s.home_log = self.cfg.home_log.clone();
+                s.home_archive = self.cfg.home_archive.clone();
                 s.adif = std::path::absolute(&self.cfg.adif).unwrap_or_else(|_| self.cfg.adif.clone());
                 s.save(&config)
             }
@@ -3029,7 +3341,19 @@ impl App {
                     if self.am.disabled { "OFF" } else { "ON" },
                     self.am.len()
                 ),
-                _ => "usage: am [on|off|toggle|clear]".into(),
+                Some("max" | "size") => match args.get(1).map(|a| a.to_ascii_lowercase()) {
+                    None => format!("answering machine holds {}", fmt_am_max(self.am.max)),
+                    Some(a) if a.starts_with("unlim") => self.set_am_max(0),
+                    Some(a) => match a.parse::<usize>() {
+                        Ok(n) => self.set_am_max(n),
+                        Err(_) => "usage: am max <N|unlimited> (0 = unlimited)".into(),
+                    },
+                },
+                Some("order") => match args.get(1).and_then(|a| AmOrder::parse(a)) {
+                    Some(o) => self.set_am_order(o),
+                    None => format!("usage: am order <recent|first|loud|weak|far> (now {})", self.am.order.name()),
+                },
+                _ => "usage: am [on|off|toggle|clear|max N|order NAME]".into(),
             },
             "add-cqs" | "add-all" => self.add_all_cqs(),
             "clear-activity" | "clear-decodes" => {
@@ -3140,6 +3464,15 @@ impl App {
                 }
                 Some("on") => self.start_run(args.get(1).copied()),
                 Some(_) => self.start_run(args.first().copied()),
+            },
+            "activate" | "park" => self.activate(&args),
+            "run-timeout" => match args.first().map(|a| a.parse::<u64>()) {
+                Some(Ok(m)) => {
+                    self.cfg.run_timeout = m;
+                    self.last_key = Instant::now();
+                    if m == 0 { "Run watchdog OFF".into() } else { format!("Run pauses after {m} min without a key press") }
+                }
+                _ => format!("usage: run-timeout <MINUTES> (0 = off; now {})", self.cfg.run_timeout),
             },
             "cq" if self.run.is_some() => self.start_run(args.first().copied()),
             "cq" => {
@@ -3542,6 +3875,8 @@ impl App {
             recommended_tx_freq_hz: self.recommended_tx_freq_hz(),
             hold_tx_freq: q.hold_tx_freq,
             run: self.run.is_some(),
+            run_status: self.run_status(),
+            am_order: self.am.order.name(),
             auto_seq: q.auto_seq,
             tx_gain: self.tx_gain,
             qso_step_attempts: q.step_attempts,
@@ -3692,10 +4027,14 @@ mod safety_tests {
     use tempfile::TempDir;
 
     fn app(dir: &TempDir, extra: &[&str]) -> App {
+        app_as(dir, "N0CALL", extra)
+    }
+
+    fn app_as(dir: &TempDir, call: &str, extra: &[&str]) -> App {
         let state = dir.path().join("state.json");
         let adif = dir.path().join("log.adi");
         let mut args = vec![
-            "f8nt", "--radio", "sim", "--call", "N0CALL", "--grid", "FN31",
+            "f8nt", "--radio", "sim", "--call", call, "--grid", "FN31",
             "--state-file", state.to_str().unwrap(), "--adif", adif.to_str().unwrap(),
         ];
         args.extend_from_slice(extra);
@@ -3719,6 +4058,9 @@ mod safety_tests {
 
     fn qso(call: &str) -> AdifRecord {
         AdifRecord {
+            my_sig: String::new(),
+            my_sig_info: String::new(),
+            operator: String::new(),
             call: call.into(),
             grid: "EM28".into(),
             mode: "FT8".into(),
@@ -3754,6 +4096,119 @@ mod safety_tests {
     }
 
     #[test]
+    fn special_event_uses_its_call_and_sends_ours_hourly() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app_as(&dir, "W1AW", &["--qrz-api-key", "TEST-KEY-1234"]);
+        let home = std::path::absolute(&a.cfg.adif).unwrap();
+        a.record_logged_qso(qso("K1ABC"));
+        a.apply_command("run CQ");
+        assert!(a.apply_command("activate event route66 W1AW/4").starts_with("FT8 cannot send"));
+        assert!(a.apply_command("activate event route66 w6a").starts_with("activating ROUTE66 as W6A"));
+        assert_eq!(a.qso.my_call, "W6A");
+        assert!(a.run.is_none() && !a.qso.tx_enabled, "a new callsign must not go out unasked");
+
+        a.apply_command("run");
+        assert!(a.qso.current_tx_message().starts_with("CQ W6A "));
+        assert_eq!(a.id_due().as_deref(), Some("DE W1AW"));
+        // The identification moves nothing on.
+        a.tx_in_progress = true;
+        a.tx_is_id = true;
+        a.on_tx_finished();
+        assert!(a.id_due().is_none() && a.qso.stage == QsoStage::CallingCq);
+        a.last_id = Instant::now().checked_sub(Duration::from_secs(50 * 60));
+        assert!(a.id_due().is_some(), "replaces a CQ at 45 minutes");
+        a.qso.active_tx = TxSlot::Tx2;
+        assert!(a.id_due().is_none(), "but not an exchange before 55");
+        assert!(a.run_status().starts_with("ROUTE66 0 QSOs"), "{}", a.run_status());
+
+        let mut rec = qso("K2DEF");
+        rec.station_callsign = "W6A".into();
+        a.record_logged_qso(rec);
+        let text = std::fs::read_to_string(&a.cfg.adif).unwrap();
+        assert!(text.contains("<OPERATOR:4>W1AW") && text.contains("<MY_SIG:7>ROUTE66"));
+        assert!(crate::logbook::read_qsos(&a.cfg.adif).unwrap()[0].other_call);
+
+        // The config keeps our own call, and the log name brings the event back.
+        a.stop_run();
+        let saved = UserSettings::from_config(&a.cfg);
+        assert_eq!(saved.call, "W1AW");
+        assert_eq!(a.cfg.normalized_call(), "W6A");
+
+        a.apply_command("activate off");
+        assert_eq!((a.qso.my_call.as_str(), a.cfg.adif.clone()), ("W1AW", home));
+        assert!(a.id_due().is_none());
+    }
+
+    #[test]
+    fn event_calls_and_the_hourly_id_survive_encoding() {
+        for msg in ["CQ W6A EM28", "DE N0TRG", "DE KD8ABC"] {
+            let audio = encode_tx_audio(msg, 1500.0, Mode::Ft8, 0.5).unwrap();
+            let mut session = ft8_queue_engine::Session::new(None, 1);
+            let heard = session.decode_window(&audio, ft8_queue_engine::NATIVE_SAMPLE_RATE, 0);
+            assert!(heard.iter().any(|d| d.message == msg), "{msg}: {heard:?}");
+        }
+        for ok in ["W6A", "K0A", "N0TRG", "W1AW", "VE3ABC", "2E0ABC"] {
+            assert!(crate::logbook::standard_call(ok).is_some(), "{ok}");
+        }
+        for bad in ["W1AW/4", "GB13ABC", "W6", "ABC", "K1ABCD"] {
+            assert!(crate::logbook::standard_call(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn activation_logs_to_its_own_file_and_returns_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(&dir, &[]);
+        let home = std::path::absolute(&a.cfg.adif).unwrap();
+        a.record_logged_qso(qso("K1ABC"));
+        assert!(a.apply_command("activate nonsense").starts_with("usage"));
+        assert!(a.apply_command("activate us-1234").starts_with("activating US-1234"));
+        assert!(a.cfg.adif.to_string_lossy().contains("pota-US-1234"));
+        assert!(!home.exists());
+        // Worked at home today, but new to this park.
+        assert!(!a.queue.was_worked_today("K1ABC", "20M"));
+        a.apply_command("run");
+        a.record_logged_qso(qso("K1ABC"));
+        let text = std::fs::read_to_string(&a.cfg.adif).unwrap();
+        assert!(text.contains("<MY_SIG:4>POTA") && text.contains("<MY_SIG_INFO:7>US-1234"));
+        let status = a.run_status();
+        assert!(status.starts_with("US-1234 ") && status.contains("/10"), "{status}");
+        a.apply_command("run off");
+        let park = a.cfg.adif.clone();
+        assert!(a.apply_command("activate off").contains("home log"));
+        assert_eq!(a.cfg.adif, home);
+        assert!(!park.exists());
+        assert!(std::fs::read_to_string(&home).unwrap().contains("K1ABC"));
+        assert!(a.queue.was_worked_today("K1ABC", "20M") || qso("K1ABC").qso_date != chrono::Utc::now().format("%Y%m%d").to_string());
+        let (logs, _) = crate::logbook::list(&home);
+        assert_eq!(logs.len(), 2);
+        assert_eq!(logs[1].qsos, 1);
+    }
+
+    #[test]
+    fn run_pauses_without_a_key_press_and_am_settings_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(&dir, &[]);
+        a.apply_command("run");
+        a.last_key = Instant::now().checked_sub(Duration::from_secs(601)).unwrap();
+        a.tick();
+        assert!(a.operator_halt && !a.qso.tx_enabled && a.run.is_some());
+        assert!(a.run_status().contains("PAUSED"));
+        press(&mut a, KeyCode::Char('T'));
+        a.tick();
+        assert!(a.qso.tx_enabled && !a.operator_halt);
+
+        assert_eq!(a.apply_command("am max unlimited"), "answering machine holds unlimited callers");
+        assert_eq!(a.am.max, 0);
+        a.apply_command("am order far");
+        assert_eq!(a.am.order, AmOrder::Far);
+        a.focused = Pane::Answering;
+        press(&mut a, KeyCode::Char('m'));
+        press(&mut a, KeyCode::Char('o'));
+        assert_eq!((a.am.max, a.am.order), (12, AmOrder::Recent));
+    }
+
+    #[test]
     fn run_shows_the_answering_machine_in_place_of_queue_and_heard() {
         let dir = tempfile::tempdir().unwrap();
         let mut a = app(&dir, &[]);
@@ -3768,7 +4223,7 @@ mod safety_tests {
             let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
             t.draw(|f| crate::ui::render(f, &a.snapshot())).unwrap();
             let screen: String = t.backend().buffer().content.iter().map(|c| c.symbol()).collect();
-            assert!(screen.contains("Answering Machine (0)") && screen.contains("no callers waiting"));
+            assert!(screen.contains("(0) recent") && screen.contains("no callers waiting"));
             assert!(!screen.contains("Call Queue (") && !screen.contains("Recent CQs ("));
         }
         a.focused = Pane::Answering;

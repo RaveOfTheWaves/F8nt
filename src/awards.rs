@@ -162,7 +162,7 @@ impl Worked {
             .map(|q| (q.call.as_str(), q.grid.as_str()))
             .collect();
         let mut worked = Self::default();
-        for q in &qsos {
+        for q in qsos.iter().filter(|q| !q.other_call) {
             let grid = Some(q.grid.as_str()).filter(|g| !g.is_empty()).or_else(|| grids.get(q.call.as_str()).copied());
             worked.add(&q.call, grid, &q.band, &q.date);
         }

@@ -729,6 +729,9 @@ impl QsoSequencer {
         let shown_rcvd = if rst_rcvd.is_empty() { "--" } else { rst_rcvd.as_str() };
         let comment = format!("Sent: {rst_sent} Rcvd: {shown_rcvd} | F8NT");
         Some(AdifRecord {
+            my_sig: String::new(),
+            my_sig_info: String::new(),
+            operator: String::new(),
             call: self.dx_call.clone(),
             grid: self.dx_grid.clone(),
             mode: mode_name(mode).to_string(),

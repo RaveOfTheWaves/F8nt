@@ -12,6 +12,47 @@ use crate::qso::DirectedPayload;
 pub const AM_TTL: Duration = Duration::from_secs(300);
 /// Most callers kept at once (the stalest is dropped first).
 pub const AM_MAX: usize = 12;
+/// A caller heard this recently is taken to be still calling.
+const STILL_CALLING: Duration = Duration::from_secs(35);
+/// Calls after which a caller moves ahead of the rest.
+const PERSISTENT: u32 = 3;
+
+/// Which waiting caller is answered first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AmOrder {
+    /// Heard most recently, then most calls.
+    #[default]
+    Recent,
+    /// Waiting longest.
+    First,
+    Loud,
+    Weak,
+    /// Farthest from our grid.
+    Far,
+}
+
+impl AmOrder {
+    pub const ALL: [AmOrder; 5] = [Self::Recent, Self::First, Self::Loud, Self::Weak, Self::Far];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Recent => "recent",
+            Self::First => "first",
+            Self::Loud => "loud",
+            Self::Weak => "weak",
+            Self::Far => "far",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|o| o.name().eq_ignore_ascii_case(s.trim()))
+    }
+
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|o| *o == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AmEntry {
@@ -41,10 +82,22 @@ impl AmEntry {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct AnsweringMachine {
+    /// Kept in answering order by [`Self::sort`].
     pub entries: Vec<AmEntry>,
     pub disabled: bool,
+    /// Most callers kept; 0 means no limit.
+    pub max: usize,
+    pub order: AmOrder,
+    /// Our grid, for [`AmOrder::Far`].
+    pub my_grid: String,
+}
+
+impl Default for AnsweringMachine {
+    fn default() -> Self {
+        Self { entries: Vec::new(), disabled: false, max: AM_MAX, order: AmOrder::Recent, my_grid: String::new() }
+    }
 }
 
 impl AnsweringMachine {
@@ -99,16 +152,8 @@ impl AnsweringMachine {
             }
             return false;
         }
-        if self.entries.len() >= AM_MAX {
-            if let Some(i) = self
-                .entries
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, e)| e.last_heard)
-                .map(|(i, _)| i)
-            {
-                self.entries.remove(i);
-            }
+        if self.max > 0 {
+            self.trim(self.max - 1);
         }
         self.entries.push(AmEntry {
             call,
@@ -138,23 +183,61 @@ impl AnsweringMachine {
         gone
     }
 
-    /// Remove and return the caller to answer next: the one heard most recently
-    /// (still calling), then the one who has called most often.
+    /// Drop the callers heard longest ago until at most `keep` are left.
+    fn trim(&mut self, keep: usize) {
+        while self.entries.len() > keep {
+            let Some(i) = (0..self.entries.len()).min_by_key(|i| self.entries[*i].last_heard) else {
+                return;
+            };
+            self.entries.remove(i);
+        }
+    }
+
+    /// Change the size limit (0 = none), dropping the stalest callers over it.
+    pub fn set_max(&mut self, max: usize) {
+        self.max = max;
+        if max > 0 {
+            self.trim(max);
+        }
+    }
+
+    /// Put the callers in answering order; those already tried go last.
+    pub fn sort(&mut self, now: Instant) {
+        let (order, mine) = (self.order, self.my_grid.clone());
+        self.entries.sort_by_cached_key(|e| {
+            // Other orders favour whoever is still calling, then the persistent.
+            let still = now.saturating_duration_since(e.last_heard) < STILL_CALLING;
+            let tier = match order {
+                AmOrder::Recent => (false, false),
+                _ => (!still, e.count < PERSISTENT),
+            };
+            let metric: i64 = match order {
+                AmOrder::Recent => 0,
+                AmOrder::First => -(now.saturating_duration_since(e.first_heard).as_millis() as i64),
+                AmOrder::Loud => -i64::from(e.snr),
+                AmOrder::Weak => i64::from(e.snr),
+                AmOrder::Far => -e
+                    .grid
+                    .as_deref()
+                    .and_then(|g| crate::queue::grid_distance_km(&mine, g))
+                    .map_or(-1, |km| km as i64),
+            };
+            (e.tried, tier, metric, std::cmp::Reverse((e.last_heard, e.count)))
+        });
+    }
+
+    /// Remove and return the caller to answer next.
     pub fn take_best(&mut self) -> Option<AmEntry> {
-        let i = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| !e.tried)
-            .max_by_key(|(_, e)| (e.last_heard, e.count))
-            .map(|(i, _)| i)?;
+        self.sort(Instant::now());
+        let i = self.entries.iter().position(|e| !e.tried)?;
         Some(self.entries.remove(i))
     }
 
     /// Put back a caller we answered but did not complete. They stay listed (until
     /// [`AM_TTL`] after they were last heard) and are retried once they call again.
     pub fn give_back(&mut self, mut entry: AmEntry) {
-        if self.entries.len() >= AM_MAX || self.entries.iter().any(|e| e.call == entry.call) {
+        let full = self.max > 0 && self.entries.len() >= self.max;
+        if full || self.entries.iter().any(|e| e.call == entry.call) {
             return;
         }
         entry.tried = true;
@@ -223,5 +306,35 @@ mod tests {
         }
         assert_eq!(am.len(), AM_MAX);
         assert!(!am.entries.iter().any(|e| e.call == "K0AAA"));
+    }
+
+    #[test]
+    fn orders_and_size_limit() {
+        let mut am = AnsweringMachine::new();
+        am.my_grid = "EM28".into();
+        am.max = 0;
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        for i in 0..30 {
+            am.observe(&format!("K{i}AAA"), &DirectedPayload::Grid("EM29".into()), -10, 1000.0, true, at(0));
+        }
+        assert_eq!(am.len(), 30);
+        am.set_max(2);
+        assert_eq!(am.len(), 2);
+        am.clear();
+        am.set_max(0);
+        am.observe("NEAR", &DirectedPayload::Grid("EM29".into()), 5, 1000.0, true, at(1));
+        am.observe("DX", &DirectedPayload::Grid("PM95".into()), -20, 1000.0, true, at(2));
+        for (order, best) in [(AmOrder::First, "NEAR"), (AmOrder::Loud, "NEAR"), (AmOrder::Weak, "DX"), (AmOrder::Far, "DX"), (AmOrder::Recent, "DX")] {
+            am.order = order;
+            am.sort(at(3));
+            assert_eq!(am.entries[0].call, best, "{}", order.name());
+        }
+        // Someone who keeps calling moves up, whatever the order.
+        am.order = AmOrder::Far;
+        am.observe("NEAR", &DirectedPayload::Grid("EM29".into()), 5, 1000.0, true, at(4));
+        am.observe("NEAR", &DirectedPayload::Grid("EM29".into()), 5, 1000.0, true, at(5));
+        am.sort(at(6));
+        assert_eq!(am.entries[0].call, "NEAR");
     }
 }

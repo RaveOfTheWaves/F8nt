@@ -23,6 +23,12 @@ pub struct AdifRecord {
     pub station_callsign: String,
     pub my_gridsquare: String,
     pub comment: String,
+    /// Activation: `POTA`, or the special event's name; empty otherwise.
+    pub my_sig: String,
+    /// The POTA park reference.
+    pub my_sig_info: String,
+    /// Our own call, when `station_callsign` is an event's.
+    pub operator: String,
 }
 
 fn adif_field(tag: &str, val: &str) -> String {
@@ -54,6 +60,9 @@ impl AdifRecord {
         s.push_str(&adif_field("STATION_CALLSIGN", &self.station_callsign));
         s.push_str(&adif_field("MY_GRIDSQUARE", &self.my_gridsquare));
         s.push_str(&adif_field("COMMENT", &self.comment));
+        s.push_str(&adif_field("MY_SIG", &self.my_sig));
+        s.push_str(&adif_field("MY_SIG_INFO", &self.my_sig_info));
+        s.push_str(&adif_field("OPERATOR", &self.operator));
         s.push_str("<EOR>\n");
         s
     }
@@ -172,6 +181,9 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("test.adi");
         let rec = AdifRecord {
+            my_sig: String::new(),
+            my_sig_info: String::new(),
+            operator: String::new(),
             call: "K1ABC".into(),
             grid: "FN42".into(),
             mode: "FT8".into(),

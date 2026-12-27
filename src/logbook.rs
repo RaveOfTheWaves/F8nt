@@ -49,6 +49,8 @@ pub struct LogInfo {
 
 #[derive(Debug, Clone, Default)]
 pub struct QsoRow {
+    /// Made under a callsign that is not the operator's own.
+    pub other_call: bool,
     pub date: String,
     pub time: String,
     pub call: String,
@@ -90,6 +92,7 @@ pub fn read_qsos(path: &Path) -> std::io::Result<Vec<QsoRow>> {
         .map(|r| {
             let get = |k: &str| r.get(k).cloned().unwrap_or_default();
             QsoRow {
+                other_call: r.get("OPERATOR").is_some_and(|o| !o.is_empty()),
                 date: get("QSO_DATE"),
                 time: get("TIME_ON"),
                 call: get("CALL"),
@@ -301,6 +304,101 @@ pub fn rotate(active: &Path, new_name: &str) -> Result<(PathBuf, PathBuf), Strin
         return Err(undo(e));
     }
     Ok((archived, new))
+}
+
+/// A special event, as named by its log (`20261227-event-NAME[-as-CALL].adi`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub name: String,
+    /// The callsign to use on the air, if not our own.
+    pub call: Option<String>,
+}
+
+pub fn activation_event(path: &Path) -> Option<Event> {
+    let s = stem(path);
+    let (date, rest) = (s.get(..8)?, s.get(8..)?.strip_prefix("-event-")?);
+    if !date.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let mut parts = rest.split('-');
+    let name = event_name(parts.next()?)?;
+    let call = if parts.next() == Some("as") { parts.next().and_then(standard_call) } else { None };
+    Some(Event { name, call })
+}
+
+/// An event name that can sit in a file name, upper-cased.
+pub fn event_name(s: &str) -> Option<String> {
+    let s = s.trim().to_ascii_uppercase();
+    ((1..=16).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric())).then_some(s)
+}
+
+/// A callsign FT8 can send as such: a one or two character prefix, a digit and one
+/// to three letters (1x1 calls included). Others would go out as truncated free text.
+pub fn standard_call(s: &str) -> Option<String> {
+    let s = s.trim().to_ascii_uppercase();
+    let letters = s.chars().rev().take_while(|c| c.is_ascii_alphabetic()).count();
+    let head = &s[..s.len().saturating_sub(letters)];
+    let prefix = head.get(..head.len().checked_sub(1)?)?;
+    let ok = s.is_ascii()
+        && (1..=3).contains(&letters)
+        && head.ends_with(|c: char| c.is_ascii_digit())
+        && (1..=2).contains(&prefix.len())
+        && prefix.chars().all(|c| c.is_ascii_alphanumeric())
+        && prefix.chars().any(|c| c.is_ascii_alphabetic());
+    ok.then_some(s)
+}
+
+/// The park reference in an activation log's name (`…-pota-US-1234.adi`).
+pub fn activation_ref(path: &Path) -> Option<String> {
+    let s = stem(path);
+    let mut parts = s.split_once("pota-")?.1.split('-');
+    park_ref(&format!("{}-{}", parts.next()?, parts.next()?))
+}
+
+/// A POTA park reference such as `US-1234`, upper-cased.
+pub fn park_ref(s: &str) -> Option<String> {
+    let s = s.trim().to_ascii_uppercase();
+    let (program, number) = s.split_once('-')?;
+    let ok = (1..=4).contains(&program.len())
+        && program.chars().all(|c| c.is_ascii_alphanumeric())
+        && (4..=5).contains(&number.len())
+        && number.chars().all(|c| c.is_ascii_digit());
+    ok.then_some(s)
+}
+
+/// Put the archived log `previous` back at `home` and archive the active one
+/// (an active log without a QSO is removed instead).
+pub fn restore(active: &Path, previous: &Path, home: &Path) -> Result<(), String> {
+    if !previous.is_file() {
+        return Err(format!("file is missing (last at {})", previous.display()));
+    }
+    if home.exists() {
+        return Err(format!("{} already exists", home.display()));
+    }
+    let mut catalog = load_catalog(active)?;
+    let qsos = records(active).map(|r| r.len()).unwrap_or(0);
+    let created = created_date(active);
+    move_file(previous, home)?;
+    catalog.previous.retain(|a| absolute(&a.path) != absolute(previous));
+    if qsos > 0 {
+        let archive_dir = log_dir(active).join(ARCHIVE_DIR);
+        let archived = free_path(&archive_dir, &stem(active), &extension(active));
+        if let Err(e) = fs::create_dir_all(&archive_dir).map_err(|e| e.to_string()).and_then(|()| move_file(active, &archived)) {
+            let _ = fs::rename(home, previous);
+            return Err(e);
+        }
+        catalog.previous.push(Archived { path: absolute(&archived), created, rotated: today(), qsos });
+    } else {
+        let _ = fs::remove_file(active);
+    }
+    save_catalog(active, &catalog)
+}
+
+/// Create an empty log for `name` beside `active` without touching the active one.
+pub fn create_beside(active: &Path, name: &str) -> Result<PathBuf, String> {
+    let new = named(&log_dir(active), name, "adi")?;
+    create_log(&new).map_err(|e| format!("cannot create {}: {e}", new.display()))?;
+    Ok(new)
 }
 
 #[cfg(test)]

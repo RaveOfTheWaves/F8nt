@@ -88,7 +88,7 @@ Stations already in the queue, and your own callsign, are never added twice.
 
 ## Answering Machine pane
 
-Visible only while callers are waiting (see [Answering machine](call-queue.md#answering-machine)).
+Visible while callers are waiting, and always in [Run mode](call-queue.md#run-mode-activating) (see [Answering machine](call-queue.md#answering-machine)). `o` changes the answering order and `m` the size.
 
 | Key | Action |
 |-----|--------|

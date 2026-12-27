@@ -265,6 +265,26 @@ pub struct Config {
     #[arg(long)]
     pub run_freq: Option<f32>,
 
+    /// Run mode stops transmitting after this many minutes without a key press (0 = never)
+    #[arg(long, default_value_t = 10)]
+    pub run_timeout: u64,
+
+    /// Most callers the answering machine keeps (0 = unlimited)
+    #[arg(long, default_value_t = 12)]
+    pub am_max: usize,
+
+    /// Who the answering machine answers first: recent, first, loud, weak or far
+    #[arg(long, default_value = "recent")]
+    pub am_order: String,
+
+    /// The log to return to when an activation ends (set by `:activate`).
+    #[arg(skip)]
+    pub home_log: Option<PathBuf>,
+
+    /// Where that log is while the activation runs.
+    #[arg(skip)]
+    pub home_archive: Option<PathBuf>,
+
     /// Awards the Wanted sort chases, highest priority first: a250, was, dxcc, grid, wpx
     #[arg(long, default_value = crate::awards::DEFAULT_AWARDS)]
     pub awards: String,
@@ -400,7 +420,15 @@ impl Config {
         let cfg = Self::from_arg_matches(&matches).expect("clap arg matches valid");
         (cfg, CliOverrides { explicit })
     }
+    /// The callsign on the air: the event's, while logging to an event that has one.
     pub fn normalized_call(&self) -> String {
+        crate::logbook::activation_event(&self.adif)
+            .and_then(|e| e.call)
+            .unwrap_or_else(|| self.home_call())
+    }
+
+    /// The operator's own callsign.
+    pub fn home_call(&self) -> String {
         self.call.trim().to_ascii_uppercase()
     }
 

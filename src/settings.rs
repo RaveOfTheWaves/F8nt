@@ -57,6 +57,16 @@ pub struct UserSettings {
     pub lever_unqueued: bool,
     #[serde(default = "default_awards")]
     pub awards: String,
+    #[serde(default = "default_run_timeout")]
+    pub run_timeout: u64,
+    #[serde(default = "default_am_max")]
+    pub am_max: usize,
+    #[serde(default = "default_am_order")]
+    pub am_order: String,
+    #[serde(default)]
+    pub home_log: Option<PathBuf>,
+    #[serde(default)]
+    pub home_archive: Option<PathBuf>,
     #[serde(default = "default_run_directive")]
     pub run_directive: String,
     #[serde(default)]
@@ -136,6 +146,11 @@ impl Default for UserSettings {
             hide_logged: false,
             lever_unqueued: false,
             awards: default_awards(),
+            run_timeout: default_run_timeout(),
+            am_max: default_am_max(),
+            am_order: default_am_order(),
+            home_log: None,
+            home_archive: None,
             run_directive: default_run_directive(),
             run_freq: None,
             hide_helpers: false,
@@ -212,7 +227,7 @@ impl UserSettings {
     pub fn from_config(cfg: &Config) -> Self {
         Self {
             version: CONFIG_VERSION,
-            call: cfg.normalized_call(),
+            call: cfg.home_call(),
             grid: cfg.normalized_grid(),
             radio: cfg.radio,
             tci_url: cfg.tci_url.clone(),
@@ -243,6 +258,11 @@ impl UserSettings {
             hide_logged: cfg.hide_logged,
             lever_unqueued: cfg.lever_unqueued,
             awards: cfg.awards.clone(),
+            run_timeout: cfg.run_timeout,
+            am_max: cfg.am_max,
+            am_order: cfg.am_order.clone(),
+            home_log: cfg.home_log.clone(),
+            home_archive: cfg.home_archive.clone(),
             run_directive: cfg.run_directive.clone(),
             run_freq: cfg.run_freq,
             hide_helpers: cfg.hide_helpers,
@@ -410,6 +430,17 @@ impl UserSettings {
         if !cli.has("run_freq") {
             cfg.run_freq = self.run_freq;
         }
+        if !cli.has("run_timeout") {
+            cfg.run_timeout = self.run_timeout;
+        }
+        if !cli.has("am_max") {
+            cfg.am_max = self.am_max;
+        }
+        if !cli.has("am_order") {
+            cfg.am_order = self.am_order.clone();
+        }
+        cfg.home_log = self.home_log.clone();
+        cfg.home_archive = self.home_archive.clone();
         if !cli.has("awards") {
             cfg.awards = self.awards.clone();
         }
@@ -508,6 +539,18 @@ fn default_swr_step() -> f32 {
 
 fn default_run_directive() -> String {
     "POTA".into()
+}
+
+fn default_run_timeout() -> u64 {
+    10
+}
+
+fn default_am_max() -> usize {
+    12
+}
+
+fn default_am_order() -> String {
+    "recent".into()
 }
 
 fn default_awards() -> String {

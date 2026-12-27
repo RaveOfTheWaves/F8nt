@@ -206,22 +206,63 @@ F8nt calls `CQ POTA`, works whoever answers, logs the contact, then works anyone
 - **Directive:** `POTA` by default. `:run SOTA` changes it and `:run on none` sends a plain `CQ`.
 - `:save` keeps the directive and the frequency. Run itself is never saved, so F8nt does not start transmitting at launch.
 - `Esc` or `T` pauses; `T` again resumes. `H`, `O`, `:run off`, a band change or a safety lockout ends the Run.
-- There is no time limit: the CQ repeats until you stop it. Stay with the radio.
+- **Operator watchdog:** after 10 minutes without a key press, F8nt stops transmitting and the status line shows `PAUSED`. `T` resumes. Change it with `:run-timeout <MINUTES>` (`0` = off).
 
-Activation references (park numbers) are not written to the log. Set `:grid` to the activation site before you start.
+### Status line
+
+`RUN US-1234  7/10  18/h  wait 3  stop 9:12`: the park, contacts logged today (UTC) toward the 10 a POTA activation needs, the hourly rate, callers waiting, and the time left on the watchdog. The rate covers the Run so far, up to the last hour, and is never worked out over less than 10 minutes.
+
+### Activation log
+
+`:activate US-1234` starts a log for the park, named like `20261227-pota-US-1234.adi`. Every contact in it carries `MY_SIG` `POTA` and `MY_SIG_INFO` with the park, which is the file you upload to POTA.
+
+- Your home log moves to the [logbook](logbook.md) archive, and `:activate off` puts it back and archives the activation log.
+- Only contacts in the activation log count as worked, so stations you worked at home today can be worked again from the park.
+- Set `:grid` to the activation site first. `:activate` does not change it, or start transmitting.
+- The park comes from the log's file name, so it is still set after a restart. Keep `pota-US-1234` in the name if you rename it.
+- One park per log. For a two-fer, check how POTA wants the second park submitted.
+
+### Special events
+
+`:activate event ROUTE66` starts a log for an event, such as `20261227-event-ROUTE66.adi`, with `MY_SIG` set to the event's name. Add the event callsign if it has one: `:activate event ROUTE66 W6A`. `:activate off` ends it, as for a park.
+
+The event Run calls a plain `CQ`; `:run XYZ` adds a directive of up to 4 letters. The status line shows the contacts in the event's log.
+
+With an event callsign:
+
+- **F8nt transmits as that call.** It stops TX when the call changes; press `O` to start the Run. The log name carries the call, so it is still in use after a restart until you `:activate off`.
+- **Your own call is sent for you** as `DE <your call>`, first thing and then about every 45 to 55 minutes while you transmit. US rules ([47 CFR 97.119(d)](https://www.law.cornell.edu/cfr/text/47/97.119)) require it at least hourly with a 1x1 call.
+- Records carry the event call as `STATION_CALLSIGN` and yours as `OPERATOR`.
+- **Nothing is uploaded to QRZ**, and these contacts do not count toward your awards. Upload the event log wherever the event wants it.
+- Only calls FT8 can send as written are accepted: a one or two character prefix, a digit and up to three letters (`W6A`, `K0ABC`). Calls with `/` or longer forms are refused.
 
 ## Answering machine
 
 Stations that call **you** (a grid, report or R-report addressed to your callsign) while you are busy, or while TX is locked out, are no longer ignored. They are parked on the **answering machine**, which has priority over the call queue:
 
-- When the sequencer is free it answers the waiting caller **before** it picks anything from the queue. The caller heard most recently goes first, then the one who has called most often. The QSO resumes at the right step for their message.
+- When the sequencer is free it answers the waiting caller **before** it picks anything from the queue. By default the caller heard most recently goes first, then the one who has called most often; see [pileup order](#pileup-order-and-size). The QSO resumes at the right step for their message.
 - The pane appears (magenta, `☎ Answering Machine`) only while someone is waiting: between the Call Queue and Recent CQs in the full layout, and to the right of the Active QSO block in the slim phone layout (with compact rows). Each row shows the call, what they sent, SNR, how many times they called (`x3`) and how long ago.
 - A waiting caller has top priority. If F8nt is calling a queued station that has not answered, it leaves that call after the current turn and answers the caller. A QSO already under way is finished first.
 - If answering a caller runs out of TX turns (`n`) without a reply, they go back on the machine marked `tried`, and F8nt answers again only once they call again.
-- A caller who stays silent for 5 minutes is dropped. Closing messages (`RR73`, `RRR`, `73`) never go on the machine, and stations you have already worked today on this band are skipped. At most 12 callers are kept.
+- A caller who stays silent for 5 minutes is dropped. Closing messages (`RR73`, `RRR`, `73`) never go on the machine, and stations you have already worked today on this band are skipped. It keeps 12 callers by default; see [pileup order and size](#pileup-order-and-size).
 - **On/off is remembered**: switch it with `W` or `:am on|off`, then `:save` writes `no_answering_machine` to `config.json`, so the choice survives a restart. `--no-answering-machine` starts a session with it off. Callers waiting in the pane are never saved.
 - While TX is [halted](safety.md#halting), callers wait here and are not answered.
 - A current QSO is never interrupted automatically. To jump the line yourself, focus the pane (`Tab`) and press `Enter`.
+
+### Pileup order and size
+
+`o` in the pane, or `:am order <NAME>`, chooses who is answered first. The pane lists callers in that order, and its title names it.
+
+| Order | Answers first |
+|---|---|
+| `recent` | heard most recently (default) |
+| `first` | waiting longest |
+| `loud` / `weak` | strongest / weakest signal |
+| `far` | farthest from your grid |
+
+In every order but `recent`, stations still calling (heard in the last 35 s) go before ones that stopped, and those who have called three or more times go ahead of the rest.
+
+`m` in the pane steps the size through 12, 25, 50, 100 and unlimited. `:am max <N|unlimited>` sets any number. When it is full, the caller heard longest ago is dropped. The 5-minute silence limit still applies. `:save` keeps the order and size.
 
 | Key / command | Action |
 |---|---|

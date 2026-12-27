@@ -52,6 +52,9 @@ Every flag below can also be saved in `~/.config/f8nt/config.json` (use `:save`,
 | `--queue-sort <name>` | `manual` | Queue sort and calling order: `manual`, `called-low`, `called-high`, `loud`, `soft`, `near`, `far`, `lever`, `recent`, `oldest`, `final`, `random`, `wanted`; two joined with `+` combine them (`final+far`) |
 | `--run-directive <D>` | `POTA` | CQ directive sent in [Run mode](call-queue.md#run-mode-activating); `none` for plain CQ |
 | `--run-freq <HZ>` | current offset | TX audio offset held in Run mode |
+| `--run-timeout <MIN>` | `10` | Run stops transmitting after this long without a key press (`0` = off) |
+| `--am-max <N>` | `12` | Callers the answering machine keeps (`0` = unlimited) |
+| `--am-order <NAME>` | `recent` | Answering order: `recent`, `first`, `loud`, `weak` or `far` |
 | `--awards <list>` | `a250,was,dxcc,grid` | Priority for the [Wanted sort](call-queue.md#wanted-awards): `a250`, `was`, `dxcc`, `grid`, `wpx` |
 | `--lever-unqueued` | off | With the Lever sort, also call CQs that match a lever but are not queued |
 | `--power-step <1..50>` | `5` | Percent added or removed by `-`/`+` and `:power +`/`-` |
