@@ -316,6 +316,8 @@ pub struct Event {
 
 pub fn activation_event(path: &Path) -> Option<Event> {
     let s = stem(path);
+    // A rotated log may carry a second date in front.
+    let s = if has_date_prefix(&s) { &s[11..] } else { s.as_str() };
     let (date, rest) = (s.get(..8)?, s.get(8..)?.strip_prefix("-event-")?);
     if !date.chars().all(|c| c.is_ascii_digit()) {
         return None;
@@ -419,6 +421,78 @@ pub fn create_beside(active: &Path, name: &str) -> Result<PathBuf, String> {
     let new = named(&log_dir(active), name, "adi")?;
     create_log(&new).map_err(|e| format!("cannot create {}: {e}", new.display()))?;
     Ok(new)
+}
+
+/// The day an activation log was started (`YYYY-MM-DD`), from its name.
+pub fn activation_day(path: &Path) -> Option<String> {
+    let s = stem(path);
+    let s = if has_date_prefix(&s) { &s[11..] } else { s.as_str() };
+    let d = s.get(..8).filter(|d| d.bytes().all(|b| b.is_ascii_digit()))?;
+    Some(format!("{}-{}-{}", &d[..4], &d[4..6], &d[6..]))
+}
+
+/// Earlier activation logs, newest first: those in the catalog and any left
+/// beside the active log.
+pub fn activations(active: &Path) -> Vec<PathBuf> {
+    let (logs, _) = list(active);
+    let mut found: Vec<PathBuf> = logs.into_iter().map(|l| l.path).collect();
+    if let Ok(dir) = fs::read_dir(log_dir(active)) {
+        found.extend(dir.flatten().map(|e| absolute(&e.path())).filter(|p| p.extension().is_some_and(|x| x == "adi")));
+    }
+    let current = absolute(active);
+    found.retain(|p| {
+        *p != current && p.is_file() && (activation_ref(p).is_some() || activation_event(p).is_some())
+    });
+    let modified = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    found.sort_by_key(|p| std::cmp::Reverse((activation_day(p), modified(p), p.clone())));
+    found.dedup();
+    found
+}
+
+/// Make the earlier log `target` the active one again. The log that was active
+/// moves to the archive if it has contacts. Returns (where it went, new active).
+pub fn resume(active: &Path, target: &Path) -> Result<(Option<PathBuf>, PathBuf), String> {
+    if !target.is_file() {
+        return Err(format!("file is missing (last at {})", target.display()));
+    }
+    let mut catalog = load_catalog(active)?;
+    let dir = log_dir(active);
+    let new = if absolute(&log_dir(target)) == absolute(&dir) {
+        target.to_path_buf()
+    } else {
+        let s = stem(target);
+        let name = if has_date_prefix(&s) { &s[11..] } else { s.as_str() };
+        free_path(&dir, name, "adi")
+    };
+    let moved = absolute(&new) != absolute(target);
+    if moved {
+        move_file(target, &new)?;
+    }
+    let undo = |e: String| {
+        if moved {
+            let _ = fs::rename(&new, target);
+        }
+        e
+    };
+    catalog.previous.retain(|a| absolute(&a.path) != absolute(target));
+    let qsos = records(active).map(|r| r.len()).unwrap_or(0);
+    let mut archived = None;
+    if qsos > 0 {
+        let archive_dir = dir.join(ARCHIVE_DIR);
+        fs::create_dir_all(&archive_dir).map_err(|e| undo(format!("cannot create {}: {e}", archive_dir.display())))?;
+        let created = created_date(active);
+        let to = free_path(&archive_dir, &stem(active), &extension(active));
+        move_file(active, &to).map_err(undo)?;
+        catalog.previous.push(Archived { path: absolute(&to), created, rotated: today(), qsos });
+        archived = Some(to);
+    }
+    if let Err(e) = save_catalog(active, &catalog) {
+        if let Some(to) = &archived {
+            let _ = fs::rename(to, active);
+        }
+        return Err(undo(e));
+    }
+    Ok((archived, new))
 }
 
 #[cfg(test)]

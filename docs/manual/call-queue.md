@@ -218,13 +218,27 @@ F8nt calls `CQ POTA`, works whoever answers, logs the contact, then works anyone
 
 - Your home log moves to the [logbook](logbook.md) archive, and `:activate off` puts it back and archives the activation log.
 - Only contacts in the activation log count as worked, so stations you worked at home today can be worked again from the park.
-- Set `:grid` to the activation site first. `:activate` does not change it, or start transmitting.
+- Set the site's grid in the [activation form](#activation-form) or with `:grid`. Activating does not start transmitting.
 - The park comes from the log's file name, so it is still set after a restart. Keep `pota-US-1234` in the name if you rename it.
 - One park per log. For a two-fer, check how POTA wants the second park submitted.
+
+### Activation form
+
+`:act` (or `:activate` with nothing after it) opens a form. If you have activated before, it first lists **New activation** and your earlier ones, newest first, with their contact counts. Choosing an earlier one carries on in its log: the park or event and its callsign are fixed, the other details are filled in from its last contact, and stations already in that log count as worked.
+
+The form covers the whole set-up: park or special event, its reference or name, the event callsign, grid, state, county, rig and antenna. `Tab` or the arrows move between fields, `Space` switches between park and event, `Enter` starts it and `Esc` cancels.
+
+While an activation runs, `:act` changes the grid and the other details. `:act off` ends it, and your home grid comes back.
+
+State, county, rig and antenna are written only to activation logs, as `MY_STATE`, `MY_CNTY`, `MY_RIG` and `MY_ANTENNA`. The form remembers them, so check them when you move. Every contact, activating or not, records the measured power as `TX_PWR`, and the comment shows watts and drive (`PWR 25W 25%`).
 
 ### Special events
 
 `:activate event ROUTE66` starts a log for an event, such as `20261227-event-ROUTE66.adi`, with `MY_SIG` set to the event's name. Add the event callsign if it has one: `:activate event ROUTE66 W6A`. `:activate off` ends it, as for a park.
+
+Each contact's comment ends with the operator and grid, for example `Sent: -07 Rcvd: -12 | F8NT | PWR 25W 25% | OP N0TRG | GRID EM28`.
+
+**Special event contacts are not uploaded to QRZ** by default; they stay in the event log. `:event-upload on` (then `:save`) uploads those made under your own call as they are logged. It does not send contacts logged while it was off. Park activations upload as usual.
 
 The event Run calls a plain `CQ`; `:run XYZ` adds a directive of up to 4 letters. The status line shows the contacts in the event's log.
 
@@ -233,7 +247,7 @@ With an event callsign:
 - **F8nt transmits as that call.** It stops TX when the call changes; press `O` to start the Run. The log name carries the call, so it is still in use after a restart until you `:activate off`.
 - **With a 1x1 call (like `W6A`), your own call is sent for you** as `DE <your call>`, first thing and then about every 45 to 55 minutes while you transmit. US rules ([47 CFR 97.119(d)](https://www.law.cornell.edu/cfr/text/47/97.119)) require it at least hourly with a 1x1 call.
 - Records carry the event call as `STATION_CALLSIGN` and yours as `OPERATOR`.
-- **Nothing is uploaded to QRZ**, and these contacts do not count toward your awards. Upload the event log wherever the event wants it.
+- **Nothing is uploaded to QRZ**, even with `:event-upload on`, and these contacts do not count toward your awards. Upload the event log wherever the event wants it.
 - Accepted calls are standard ones (`W6A`, `K0ABC`) and stroke calls with a standard call on one side, up to 11 characters (`W1AW/0KS`, `VE3/W1AW`). Other long forms are refused.
 
 **Stroke calls** such as `W1AW/0KS` work differently on the air:
@@ -257,7 +271,7 @@ Stations that call **you** (a grid, report or R-report addressed to your callsig
 
 ### Pileup order and size
 
-`o` in the pane, or `:am order <NAME>`, chooses who is answered first. The pane lists callers in that order, and its title names it.
+`o` in the pane opens a list to choose who is answered first: move with the arrows or `j`/`k` and press `Enter`, or press its number. `Esc` cancels. `:am order <NAME>` does the same. The pane lists callers in that order, and its title names it.
 
 | Order | Answers first |
 |---|---|

@@ -8,7 +8,7 @@ You can view, rename and rotate logs from the [logbook screen](logbook.md). Ever
 - **Late closing messages:** F8nt remembers the reports of an unfinished exchange for 30 minutes, per station and band. If it moves on and their `RR73` arrives later, the contact is logged with both reports. The sent report is the one that actually went out. (The memory is lost on restart.)
 - **No report, no automatic log:** a closing message from a station that never sent you a report is not logged on its own; the event log says `closed without reports exchanged — not logged`. Selecting it with `Enter` still logs it.
 - A report you never received is left blank (`RST_RCVD` empty), not invented.
-- The **COMMENT** field is `Sent: <report> Rcvd: <report> | F8NT | PWR <n>%`. The last part is the radio's drive setting (percent) when the QSO was logged, for example `| PWR 42%`. It is the drive level, not measured output, and it is left out if the radio doesn't report one. QRZ uploads carry the same comment.
+- The **COMMENT** field is `Sent: <report> Rcvd: <report> | F8NT | PWR <watts>W <n>%`, for example `| PWR 25W 42%`: the measured output of the last transmission, then the radio's drive setting. Either is left out if the radio doesn't report it. The watts are also logged as `TX_PWR`. QRZ uploads carry the same comment.
 - FT8 is logged as `MODE=FT8`; FT4 as `MODE=MFSK` with `SUBMODE=FT4` (ADIF 3.1.4).
 - When a QSO is logged, a green banner appears in the Active QSO pane and the screen flashes briefly.
 
@@ -16,7 +16,7 @@ If a record can't be written to the ADIF file, the status bar says so and the ev
 
 ## QRZ Logbook upload
 
-Set your QRZ Logbook API key and every logged QSO is uploaded in the background (the TUI never waits on the network):
+Set your QRZ Logbook API key and every logged QSO is uploaded in the background (the TUI never waits on the network). The exception is [special event](call-queue.md#special-events) contacts, which are not uploaded by default:
 
 ```text
 :qrz-key YOUR-KEY      set the key (then :save to keep it)

@@ -734,6 +734,7 @@ impl QsoSequencer {
             my_sig: String::new(),
             my_sig_info: String::new(),
             operator: String::new(),
+            extra: Vec::new(),
             call: self.dx_call.clone(),
             grid: self.dx_grid.clone(),
             mode: mode_name(mode).to_string(),

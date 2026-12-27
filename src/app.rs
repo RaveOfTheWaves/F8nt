@@ -24,7 +24,7 @@ use crate::queue::{CallQueue, QueueAction, QueueEntry, QueueKey, QueueSort, Rece
 use crate::radio::{spawn_radio, RadioCommand, RadioEvent, RadioHandle, RadioState};
 use crate::settings::{resolve_config_path, UserSettings};
 use crate::ui::{fmt_expire, fmt_max_calls, fmt_retention};
-use crate::view::{Collapsed, SECTIONS, LogPrompt, LogbookView, HeardView, LoggedBanner, QrzStatus, LOGGED_BANNER_MS, DecodeKind, DecodeRow, ModalState, Pane, UiSnapshot};
+use crate::view::{PastActivation, ActivateForm, Collapsed, SECTIONS, LogPrompt, LogbookView, HeardView, LoggedBanner, QrzStatus, LOGGED_BANNER_MS, DecodeKind, DecodeRow, ModalState, Pane, UiSnapshot};
 
 pub const MAX_DECODES: usize = 300;
 pub const MAX_LOG: usize = 200;
@@ -218,6 +218,9 @@ pub struct App {
     /// The Run directive to go back to when an activation ends.
     prior_directive: Option<String>,
     collapsed: Collapsed,
+    /// Highest power measured in the transmission under way, and in the last one.
+    tx_peak_watts: f32,
+    last_tx_watts: f32,
     /// Last key press, for the Run operator watchdog.
     last_key: Instant,
     /// UTC date (`YYYY-MM-DD`) of each contact in the active log.
@@ -368,6 +371,8 @@ impl App {
             tx_is_id: false,
             prior_directive: None,
             collapsed: Collapsed::parse(&cfg.collapsed),
+            tx_peak_watts: 0.0,
+            last_tx_watts: 0.0,
             last_key: Instant::now(),
             log_days: Vec::new(),
             contact_times: Vec::new(),
@@ -691,6 +696,10 @@ impl App {
         if !was {
             return;
         }
+        let peak = std::mem::take(&mut self.tx_peak_watts).max(self.radio_state.tx_power_w.unwrap_or(0.0));
+        if peak > 0.0 {
+            self.last_tx_watts = peak;
+        }
         // A transmission finished within limits: forget earlier back-offs.
         self.safety_backoffs = 0;
         if self.radio_state.tx_power_w.is_some() || self.radio_state.tx_swr.is_some() {
@@ -831,6 +840,9 @@ impl App {
     /// Abort and lock out TX if measured power/SWR exceed the configured limits.
     fn check_tx_safety(&mut self) {
         self.check_pa_temp();
+        if self.tx_in_progress {
+            self.tx_peak_watts = self.tx_peak_watts.max(self.radio_state.tx_power_w.unwrap_or(0.0));
+        }
         if !self.tx_in_progress {
             self.tx_active_since = None;
             return;
@@ -1330,19 +1342,51 @@ impl App {
     /// Write a completed QSO to the ADIF log, mark it worked, announce it, and upload to QRZ.
     fn record_logged_qso(&mut self, mut rec: AdifRecord) {
         // Note the radio drive setting in the log comment (also goes to QRZ).
-        if let Some(p) = self.radio_state.tx_drive_pct {
-            rec.comment = format!("{} | PWR {p}%", rec.comment);
+        let watts = (self.last_tx_watts >= 0.5).then(|| format!("{:.0}", self.last_tx_watts));
+        let power: Vec<String> = [
+            watts.as_ref().map(|w| format!("{w}W")),
+            self.radio_state.tx_drive_pct.map(|p| format!("{p}%")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !power.is_empty() {
+            rec.comment = format!("{} | PWR {}", rec.comment, power.join(" "));
+        }
+        if let Some(w) = watts {
+            rec.extra.push(("TX_PWR".into(), w));
+        }
+        let activating = crate::logbook::activation_ref(&self.cfg.adif).is_some()
+            || crate::logbook::activation_event(&self.cfg.adif).is_some();
+        if activating {
+            let c = &self.cfg;
+            for (tag, value) in [("MY_STATE", &c.my_state), ("MY_CNTY", &c.my_cnty), ("MY_RIG", &c.my_rig), ("MY_ANTENNA", &c.my_antenna)] {
+                if !value.is_empty() {
+                    rec.extra.push((tag.into(), value.clone()));
+                }
+            }
         }
         if let Some(park) = crate::logbook::activation_ref(&self.cfg.adif) {
             (rec.my_sig, rec.my_sig_info) = ("POTA".into(), park);
         } else if let Some(event) = crate::logbook::activation_event(&self.cfg.adif) {
             rec.my_sig = event.name;
+            // Who operated and from where, readable in any logger.
+            rec.comment = format!(
+                "{} | OP {} | GRID {}",
+                rec.comment,
+                self.cfg.home_call(),
+                self.cfg.normalized_grid()
+            );
         }
         // Contacts under an event call are the event's: not ours for awards or QRZ.
         let event_call = self.cfg.normalized_call() != self.cfg.home_call();
         if event_call {
             rec.operator = self.cfg.home_call();
         }
+        // An event's log goes to its organisers: nothing is sent off unasked, and
+        // QRZ would refuse a contact made under another call.
+        let no_upload = event_call
+            || (!self.cfg.event_upload && crate::logbook::activation_event(&self.cfg.adif).is_some());
         match append_adif_record(&self.cfg.adif, &rec) {
             Ok(()) => {
                 let grid = Some(rec.grid.as_str())
@@ -1354,7 +1398,7 @@ impl App {
                 }
                 self.session_qsos += 1;
                 self.log_total += 1;
-                let has_key = !event_call
+                let has_key = !no_upload
                     && self
                         .cfg
                         .qrz_api_key
@@ -1392,7 +1436,7 @@ impl App {
             .cfg
             .qrz_api_key
             .as_deref()
-            .filter(|k| !k.trim().is_empty() && !event_call)
+            .filter(|k| !k.trim().is_empty() && !no_upload)
         {
             self.qrz.set_key(Some(key));
             let call = rec.call.clone();
@@ -1755,6 +1799,7 @@ impl App {
             }
             ModalState::HeardMe { sel } => self.handle_heard_key(key, sel),
             ModalState::Sort { sel, then_col } => self.handle_sort_key(key, sel, then_col),
+            ModalState::AmOrder { sel } => self.handle_am_order_key(key, sel),
             ModalState::Logbook { log_sel, qso_sel, on_logs, prompt } => {
                 self.handle_logbook_key(key, log_sel, qso_sel, on_logs, prompt)
             }
@@ -1762,6 +1807,7 @@ impl App {
             ModalState::AddCall { call, note, band, mode, field_idx } => {
                 self.handle_add_key(key, call, note, band, mode, field_idx)
             }
+            ModalState::Activate(form) => self.handle_activate_key(key, form),
             ModalState::None => self.handle_normal_key(key),
         }
     }
@@ -2019,8 +2065,8 @@ impl App {
                 self.status_msg = Some(r);
             }
             'o' if self.focused == Pane::Answering => {
-                let r = self.set_am_order(self.am.order.next());
-                self.status_msg = Some(r);
+                let sel = AmOrder::ALL.iter().position(|o| *o == self.am.order).unwrap_or(0);
+                self.modal = ModalState::AmOrder { sel };
             }
             'm' if self.focused == Pane::Answering => {
                 let next = match self.am.max {
@@ -2089,6 +2135,28 @@ impl App {
             ':' => self.modal = ModalState::Command { input: String::new() },
             '?' => self.modal = ModalState::Help,
             _ => {}
+        }
+    }
+
+    /// Keys inside the answering machine order pop-up.
+    fn handle_am_order_key(&mut self, key: KeyEvent, sel: usize) {
+        let count = AmOrder::ALL.len();
+        let sel = sel.min(count - 1);
+        let (next, picked) = match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('o') => (None, None),
+            KeyCode::Down | KeyCode::Char('j') => (Some((sel + 1) % count), None),
+            KeyCode::Up | KeyCode::Char('k') => (Some((sel + count - 1) % count), None),
+            KeyCode::Enter => (None, Some(AmOrder::ALL[sel])),
+            KeyCode::Char(c @ '1'..='9') => match AmOrder::ALL.get(c as usize - '1' as usize) {
+                Some(o) => (None, Some(*o)),
+                None => (Some(sel), None),
+            },
+            _ => (Some(sel), None),
+        };
+        self.modal = next.map_or(ModalState::None, |sel| ModalState::AmOrder { sel });
+        if let Some(order) = picked {
+            let r = self.set_am_order(order);
+            self.status_msg = Some(r);
         }
     }
 
@@ -2449,6 +2517,236 @@ impl App {
         format!("{count}  {rate}/h  wait {}{stop}", self.am.len())
     }
 
+    fn set_grid(&mut self, grid: &str) {
+        self.cfg.grid = grid.to_ascii_uppercase();
+        let grid = self.cfg.normalized_grid();
+        self.qso.my_grid = grid.clone();
+        self.qso.rebuild_messages();
+        self.am.my_grid = grid.clone();
+        self.psk.set_station(self.cfg.normalized_call(), grid);
+    }
+
+    fn activation_name(&self) -> Option<(bool, String)> {
+        crate::logbook::activation_ref(&self.cfg.adif)
+            .map(|p| (false, p))
+            .or_else(|| crate::logbook::activation_event(&self.cfg.adif).map(|e| (true, e.name)))
+    }
+
+    fn open_activate(&mut self) {
+        let running = self.activation_name();
+        let event = running.as_ref().is_some_and(|r| r.0);
+        let call = self.cfg.normalized_call();
+        let past = if running.is_some() { Vec::new() } else { self.past_activations() };
+        self.modal = ModalState::Activate(ActivateForm {
+            picking: !past.is_empty(),
+            past,
+            event,
+            call: if event && call != self.cfg.home_call() { call } else { String::new() },
+            grid: self.cfg.normalized_grid(),
+            state: self.cfg.my_state.clone(),
+            county: self.cfg.my_cnty.split_once(',').map_or(self.cfg.my_cnty.as_str(), |c| c.1).to_string(),
+            rig: self.cfg.my_rig.clone(),
+            antenna: self.cfg.my_antenna.clone(),
+            field: if running.is_some() { if event { 3 } else { 2 } } else { 1 },
+            running: running.is_some(),
+            name: running.map(|r| r.1).unwrap_or_default(),
+            ..ActivateForm::default()
+        });
+    }
+
+    fn past_activations(&self) -> Vec<PastActivation> {
+        let home = self.cfg.home_call();
+        crate::logbook::activations(&self.cfg.adif)
+            .into_iter()
+            .map(|path| {
+                let park = crate::logbook::activation_ref(&path);
+                let found = crate::logbook::activation_event(&path);
+                let event = park.is_none();
+                let call = found.as_ref().and_then(|e| e.call.clone()).filter(|c| *c != home).unwrap_or_default();
+                let name = park.or_else(|| found.map(|e| e.name)).unwrap_or_default();
+                let records = std::fs::read_to_string(&path).map(|t| crate::adif::parse_adif_records(&t)).unwrap_or_default();
+                // What the last contact recorded, else what we have now.
+                let last = |tag: &str, now: &str| {
+                    records.last().and_then(|r| r.get(tag)).filter(|v| !v.is_empty()).cloned().unwrap_or_else(|| now.to_string())
+                };
+                let county = last("MY_CNTY", &self.cfg.my_cnty);
+                let day = crate::logbook::activation_day(&path).unwrap_or_default();
+                let short = day.get(5..).unwrap_or_default();
+                let on_air = if call.is_empty() { String::new() } else { format!(" {call}") };
+                PastActivation {
+                    label: format!("{short} {name}{on_air} ({} QSOs)", records.len()),
+                    event,
+                    grid: last("MY_GRIDSQUARE", &self.cfg.normalized_grid()),
+                    state: last("MY_STATE", &self.cfg.my_state),
+                    county: county.split_once(',').map_or(county.as_str(), |c| c.1).to_string(),
+                    rig: last("MY_RIG", &self.cfg.my_rig),
+                    antenna: last("MY_ANTENNA", &self.cfg.my_antenna),
+                    name,
+                    call,
+                    path,
+                }
+            })
+            .collect()
+    }
+
+    /// Carry on logging to an earlier activation.
+    fn resume_activation(&mut self, target: &std::path::Path) -> Result<(), String> {
+        if self.is_busy() {
+            return Err("finish or drop the QSO first".into());
+        }
+        if self.activation_name().is_some() {
+            return Err("end the current activation first (:act off)".into());
+        }
+        let event = crate::logbook::activation_ref(target).is_none();
+        let home = std::path::absolute(&self.cfg.adif).unwrap_or_else(|_| self.cfg.adif.clone());
+        let (archived, new) = crate::logbook::resume(&home, target)?;
+        self.cfg.home_archive = archived;
+        self.cfg.home_log = Some(home);
+        self.cfg.home_grid = Some(self.cfg.normalized_grid());
+        let directive = if event { "none" } else { "POTA" };
+        self.prior_directive = Some(std::mem::replace(&mut self.cfg.run_directive, directive.into()));
+        let warning = self.switch_log(new);
+        if !warning.is_empty() {
+            self.log(format!("activation log{warning}"));
+        }
+        Ok(())
+    }
+
+    fn handle_activate_key(&mut self, key: KeyEvent, mut form: ActivateForm) {
+        if form.picking {
+            let total = form.past.len() + 1;
+            match key.code {
+                KeyCode::Esc => {
+                    self.modal = ModalState::None;
+                    return;
+                }
+                KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => form.pick = (form.pick + 1) % total,
+                KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') => form.pick = (form.pick + total - 1) % total,
+                KeyCode::Enter => {
+                    form.picking = false;
+                    if let Some(p) = form.pick.checked_sub(1).and_then(|i| form.past.get(i)).cloned() {
+                        form.event = p.event;
+                        form.name = p.name;
+                        form.call = p.call;
+                        form.grid = p.grid;
+                        form.state = p.state;
+                        form.county = p.county;
+                        form.rig = p.rig;
+                        form.antenna = p.antenna;
+                        form.resume = Some(p.path);
+                        form.field = if form.event { 3 } else { 2 };
+                    }
+                }
+                _ => {}
+            }
+            self.modal = ModalState::Activate(form);
+            return;
+        }
+        let rows = form.rows().len();
+        match key.code {
+            KeyCode::Esc => {
+                self.modal = ModalState::None;
+                return;
+            }
+            KeyCode::Enter => match self.submit_activate(&form) {
+                Ok(message) => {
+                    self.modal = ModalState::None;
+                    self.log(message.clone());
+                    self.status_msg = Some(message);
+                    return;
+                }
+                Err(e) => form.error = e,
+            },
+            KeyCode::Tab | KeyCode::Down => form.field = (form.field + 1) % rows,
+            KeyCode::BackTab | KeyCode::Up => form.field = (form.field + rows - 1) % rows,
+            KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right if form.field == 0 && !form.locked(0) => {
+                form.event = !form.event;
+                form.name.clear();
+            }
+            KeyCode::Backspace if !form.locked(form.field) => {
+                if let Some(text) = form.selected_mut() {
+                    text.pop();
+                }
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) && !form.locked(form.field) => {
+                form.error.clear();
+                if let Some(text) = form.selected_mut().filter(|t| t.len() < 40 && c.is_ascii() && c != '<') {
+                    text.push(c);
+                }
+            }
+            _ => {}
+        }
+        self.modal = ModalState::Activate(form);
+    }
+
+    /// Check the form, start the activation if none is running, and keep the details.
+    fn submit_activate(&mut self, form: &ActivateForm) -> Result<String, String> {
+        let grid = form.grid.trim().to_ascii_uppercase();
+        if crate::queue::grid_to_latlon(&grid).is_none() {
+            return Err("Grid must be like EM28".into());
+        }
+        let state = form.state.trim().to_ascii_uppercase();
+        if !(state.is_empty() || (state.len() == 2 && state.chars().all(|c| c.is_ascii_alphabetic()))) {
+            return Err("State is two letters, like KS".into());
+        }
+        // ADIF writes a county as `ST,Name`.
+        let county = match form.county.trim() {
+            "" => String::new(),
+            c if c.contains(',') || state.is_empty() => c.to_string(),
+            c => format!("{state},{c}"),
+        };
+        let message = if form.running {
+            "activation details saved".to_string()
+        } else if let Some(target) = &form.resume {
+            self.resume_activation(target)?;
+            format!("continuing {} as {} from {grid}", form.name, self.cfg.normalized_call())
+        } else {
+            let name = form.name.trim().to_string();
+            let call = form.call.trim().to_string();
+            let mut args: Vec<&str> = if form.event { vec!["event", &name] } else { vec![&name] };
+            if form.event && !call.is_empty() {
+                args.push(&call);
+            }
+            if name.is_empty() {
+                return Err(if form.event { "Name the event" } else { "Enter the park, like US-1234" }.into());
+            }
+            let reply = self.activate(&args);
+            if !reply.starts_with("activating ") || self.activation_name().is_none() {
+                return Err(reply);
+            }
+            format!("activating {} as {} from {}", name.to_ascii_uppercase(), self.cfg.normalized_call(), grid)
+        };
+        self.set_grid(&grid);
+        self.cfg.my_state = state;
+        self.cfg.my_cnty = county;
+        self.cfg.my_rig = form.rig.trim().to_string();
+        self.cfg.my_antenna = form.antenna.trim().to_string();
+        match self.save_activation_details() {
+            Ok(()) => Ok(message),
+            Err(e) => Ok(format!("{message} — could not save the details to the config: {e}")),
+        }
+    }
+
+    /// Keep the form's values for a restart, leaving other unsaved settings alone.
+    fn save_activation_details(&mut self) -> std::io::Result<()> {
+        let Some(config) = self.cfg.config.clone().filter(|_| !self.keep_config_on_exit) else {
+            return Ok(());
+        };
+        match UserSettings::load(&config) {
+            Ok(mut s) => {
+                s.grid = self.cfg.normalized_grid();
+                s.home_grid = self.cfg.home_grid.clone();
+                s.my_state = self.cfg.my_state.clone();
+                s.my_cnty = self.cfg.my_cnty.clone();
+                s.my_rig = self.cfg.my_rig.clone();
+                s.my_antenna = self.cfg.my_antenna.clone();
+                s.save(&config)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.save_user_settings().map(|_| ()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// `:activate <PARK>` or `:activate event <NAME> [CALL]`: a new log for the
     /// activation. `:activate off`: back to the home log.
     fn activate(&mut self, args: &[&str]) -> String {
@@ -2465,11 +2763,14 @@ impl App {
             if current.is_none() {
                 return "no activation running".into();
             }
-            let (Some(home), Some(previous)) = (self.cfg.home_log.clone(), self.cfg.home_archive.clone()) else {
+            let Some(home) = self.cfg.home_log.clone() else {
                 return "home log unknown — pick a log on the logbook screen (L)".into();
             };
-            if let Err(e) = crate::logbook::restore(&self.cfg.adif, &previous, &home) {
-                return format!("failed: {e}");
+            // An empty home log was never archived: there is nothing to restore.
+            if let Some(previous) = self.cfg.home_archive.clone() {
+                if let Err(e) = crate::logbook::restore(&self.cfg.adif, &previous, &home) {
+                    return format!("failed: {e}");
+                }
             }
             self.cfg.home_log = None;
             self.cfg.home_archive = None;
@@ -2533,10 +2834,11 @@ impl App {
         };
         self.cfg.home_archive = archived;
         self.cfg.home_log = Some(home);
+        self.cfg.home_grid = Some(self.cfg.normalized_grid());
         self.prior_directive = Some(std::mem::replace(&mut self.cfg.run_directive, directive.into()));
         let warning = self.switch_log(new);
         format!(
-            "activating {label} as {} from {} — check :grid{warning}",
+            "activating {label} as {} from {} — :act sets grid, state and rig{warning}",
             self.cfg.normalized_call(),
             self.cfg.normalized_grid()
         )
@@ -3184,6 +3486,13 @@ impl App {
         if self.cfg.normalized_call() != was {
             self.apply_identity();
         }
+        let activating = crate::logbook::activation_ref(&self.cfg.adif).is_some()
+            || crate::logbook::activation_event(&self.cfg.adif).is_some();
+        if !activating {
+            if let Some(grid) = self.cfg.home_grid.take() {
+                self.set_grid(&grid);
+            }
+        }
         self.queue.worked_awards = Worked::load(&self.cfg.adif);
         self.log_days = load_adif_worked(&self.cfg.adif)
             .map(|l| l.into_iter().map(|r| r.3).collect())
@@ -3208,6 +3517,8 @@ impl App {
             Ok(mut s) => {
                 s.home_log = self.cfg.home_log.clone();
                 s.home_archive = self.cfg.home_archive.clone();
+                s.grid = self.cfg.normalized_grid();
+                s.home_grid = self.cfg.home_grid.clone();
                 s.adif = std::path::absolute(&self.cfg.adif).unwrap_or_else(|_| self.cfg.adif.clone());
                 s.save(&config)
             }
@@ -3443,6 +3754,19 @@ impl App {
                 }
                 None => "usage: lever DIR [WEIGHT]".into(),
             },
+            "event-upload" => {
+                match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+                    Some("on" | "1" | "true") => self.cfg.event_upload = true,
+                    Some("off" | "0" | "false") => self.cfg.event_upload = false,
+                    None => {}
+                    Some(_) => return "usage: event-upload [on|off]".into(),
+                }
+                if self.cfg.event_upload {
+                    "special event contacts upload to QRZ (never under an event callsign; :save to keep)".into()
+                } else {
+                    "special event contacts stay in the event log (no QRZ upload)".into()
+                }
+            }
             "lever-unqueued" => {
                 match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
                     Some("on" | "1" | "true") => self.queue.lever_unqueued = true,
@@ -3526,7 +3850,19 @@ impl App {
                 None if self.collapsed.is_empty() => format!("usage: collapse <{}|none>", SECTIONS.join("|")),
                 None => format!("collapsed: {}", self.collapsed.list()),
             },
-            "activate" | "park" => self.activate(&args),
+            "act" | "activate" | "park" if args.is_empty() => {
+                self.open_activate();
+                "activation form".into()
+            }
+            "act" | "activate" | "park" => self.activate(&args),
+            "grid" => match args.first().map(|g| g.to_ascii_uppercase()) {
+                Some(g) if crate::queue::grid_to_latlon(&g).is_some() => {
+                    self.set_grid(&g);
+                    format!("grid {} (:save to keep)", self.cfg.normalized_grid())
+                }
+                Some(_) => "usage: grid <like EM28>".into(),
+                None => format!("grid {}", self.cfg.normalized_grid()),
+            },
             "run-timeout" => match args.first().map(|a| a.parse::<u64>()) {
                 Some(Ok(m)) => {
                     self.cfg.run_timeout = m;
@@ -4124,6 +4460,7 @@ mod safety_tests {
             my_sig: String::new(),
             my_sig_info: String::new(),
             operator: String::new(),
+            extra: Vec::new(),
             call: call.into(),
             grid: "EM28".into(),
             mode: "FT8".into(),
@@ -4156,6 +4493,131 @@ mod safety_tests {
         a.tx_in_progress = true;
         a.tx_sent = Some((a.qso.active_tx, a.qso.dx_call.clone(), a.qso.rst_sent));
         a.on_tx_finished();
+    }
+
+    #[test]
+    fn an_earlier_activation_can_be_continued() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app_as(&dir, "N0TRG", &[]);
+        let home = std::path::absolute(&a.cfg.adif).unwrap();
+        // One from an empty home log (left beside it), one archived from a used one.
+        a.apply_command("activate US-1111");
+        a.record_logged_qso(qso("K1ABC"));
+        a.apply_command("activate off");
+        a.record_logged_qso(qso("K9HOME"));
+        a.apply_command("activate event W1AW W1AW/0KS");
+        a.record_logged_qso(qso("K2DEF"));
+        a.apply_command("activate off");
+
+        a.apply_command("act");
+        let ModalState::Activate(form) = a.modal.clone() else { panic!("no form") };
+        assert!(form.picking);
+        let labels: Vec<&str> = form.past.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(labels.len(), 2, "{labels:?}");
+        assert!(labels.iter().any(|l| l.ends_with("W1AW W1AW/0KS (1 QSOs)")), "{labels:?}");
+        for (w, h) in [(48, 22), (120, 32)] {
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            t.draw(|f| crate::ui::render(f, &a.snapshot())).unwrap();
+            let screen: String = t.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+            assert!(screen.contains("New activation") && screen.contains("US-1111 (1 QSOs)"), "{w}x{h}");
+        }
+
+        for park in ["US-1111", "W1AW"] {
+            a.apply_command("act");
+            let ModalState::Activate(form) = a.modal.clone() else { panic!("no form") };
+            let at = form.past.iter().position(|p| p.name == park).unwrap();
+            for _ in 0..=at {
+                press(&mut a, KeyCode::Down);
+            }
+            press(&mut a, KeyCode::Enter);
+            press(&mut a, KeyCode::Enter);
+            assert_eq!(a.modal, ModalState::None, "{:?}", a.status_msg);
+            assert_eq!(a.activation_name().map(|n| n.1).as_deref(), Some(park));
+            let worked = if park == "W1AW" { "K2DEF" } else { "K1ABC" };
+            assert!(std::fs::read_to_string(&a.cfg.adif).unwrap().contains(worked));
+            assert!(a.queue.was_worked_today(worked, "20M") || qso(worked).qso_date != chrono::Utc::now().format("%Y%m%d").to_string());
+            a.apply_command("activate off");
+            assert_eq!(a.cfg.adif, home);
+            assert!(std::fs::read_to_string(&home).unwrap().contains("K9HOME"), "home log intact after {park}");
+        }
+        assert_eq!(crate::logbook::activations(&home).len(), 2);
+    }
+
+    #[test]
+    fn event_contacts_are_not_uploaded_unless_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app_as(&dir, "W1AW", &["--qrz-api-key", "TEST-KEY-1234"]);
+        a.apply_command("activate event FIELDDAY");
+        let pending = pending_path(&a.cfg.adif);
+        let queued = || std::fs::read_to_string(&pending).unwrap_or_default();
+        a.record_logged_qso(qso("K1ABC"));
+        assert!(!queued().contains("K1ABC"), "{}", queued());
+        assert!(a.apply_command("event-upload on").contains("upload to QRZ"));
+        a.record_logged_qso(qso("K2DEF"));
+        assert!(queued().contains("K2DEF") && !queued().contains("K1ABC"), "{}", queued());
+    }
+
+    #[test]
+    fn the_act_form_starts_an_activation_and_fills_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let mut a = app_as(&dir, "N0TRG", &["--config", config.to_str().unwrap()]);
+        fn type_in(a: &mut App, text: &str) {
+            for c in text.chars() {
+                press(a, KeyCode::Char(c));
+            }
+            press(a, KeyCode::Tab);
+        }
+        press(&mut a, KeyCode::Char(':'));
+        type_in(&mut a, "act");
+        press(&mut a, KeyCode::Enter);
+        let ModalState::Activate(form) = a.modal.clone() else { panic!("no form: {:?}", a.modal) };
+        assert_eq!((form.field, form.grid.as_str()), (1, "FN31"));
+
+        press(&mut a, KeyCode::BackTab);
+        press(&mut a, KeyCode::Char(' '));
+        press(&mut a, KeyCode::Tab);
+        type_in(&mut a, "W1AW");
+        type_in(&mut a, "W1AW/0KS");
+        for _ in 0..4 {
+            press(&mut a, KeyCode::Backspace);
+        }
+        type_in(&mut a, "em28");
+        type_in(&mut a, "ks");
+        type_in(&mut a, "Johnson");
+        type_in(&mut a, "FT-710");
+        type_in(&mut a, "EFHW 40m");
+        for (w, h) in [(48, 22), (50, 40), (120, 32)] {
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            t.draw(|f| crate::ui::render(f, &a.snapshot())).unwrap();
+            let screen: String = t.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+            for text in ["Start activation", "Event call", "Antenna", "Enter:Start"] {
+                assert!(screen.contains(text), "{text} at {w}x{h}");
+            }
+        }
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.modal, ModalState::None, "{:?}", a.status_msg);
+        assert_eq!((a.cfg.normalized_call().as_str(), a.qso.my_grid.as_str()), ("W1AW/0KS", "EM28"));
+        let saved = UserSettings::load(&config).unwrap();
+        assert_eq!((saved.grid.as_str(), saved.my_cnty.as_str(), saved.home_grid.as_deref()), ("EM28", "KS,Johnson", Some("FN31")));
+
+        a.radio_state.tx_drive_pct = Some(25);
+        a.last_tx_watts = 24.6;
+        let mut rec = qso("K1ABC");
+        rec.comment = "Sent: -07 Rcvd: -12 | F8NT".into();
+        a.record_logged_qso(rec);
+        let text = std::fs::read_to_string(&a.cfg.adif).unwrap();
+        for part in ["| PWR 25W 25% | OP N0TRG | GRID EM28", "<TX_PWR:2>25", "<MY_STATE:2>KS", "<MY_CNTY:10>KS,Johnson", "<MY_RIG:6>FT-710", "<MY_ANTENNA:8>EFHW 40m"] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+
+        // Ending it brings the home grid back, and home contacts carry no site details.
+        a.apply_command("activate off");
+        assert_eq!((a.qso.my_grid.as_str(), a.cfg.home_grid.clone()), ("FN31", None));
+        assert_eq!(UserSettings::load(&config).unwrap().grid, "FN31");
+        a.record_logged_qso(qso("K2DEF"));
+        let home = std::fs::read_to_string(&a.cfg.adif).unwrap();
+        assert!(home.contains("<TX_PWR:2>25") && !home.contains("MY_STATE"), "{home}");
     }
 
     #[test]
@@ -4218,6 +4680,7 @@ mod safety_tests {
         assert_eq!(a.session_qsos, 1);
         let text = std::fs::read_to_string(&a.cfg.adif).unwrap();
         assert!(text.contains("<STATION_CALLSIGN:8>W1AW/0KS") && text.contains("<OPERATOR:5>N0TRG"), "{text}");
+        assert!(text.contains("| OP N0TRG | GRID FN31"), "{text}");
     }
 
     #[test]
@@ -4362,7 +4825,17 @@ mod safety_tests {
         a.focused = Pane::Answering;
         press(&mut a, KeyCode::Char('m'));
         press(&mut a, KeyCode::Char('o'));
-        assert_eq!((a.am.max, a.am.order), (12, AmOrder::Recent));
+        assert_eq!(a.modal, ModalState::AmOrder { sel: 4 });
+        press(&mut a, KeyCode::Down);
+        assert_eq!(a.am.order, AmOrder::Far);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!((a.am.max, a.am.order, &a.modal), (12, AmOrder::Recent, &ModalState::None));
+        press(&mut a, KeyCode::Char('o'));
+        press(&mut a, KeyCode::Char('3'));
+        assert_eq!(a.am.order, AmOrder::Loud);
+        press(&mut a, KeyCode::Char('o'));
+        press(&mut a, KeyCode::Esc);
+        assert_eq!((a.am.order, &a.modal), (AmOrder::Loud, &ModalState::None));
     }
 
     #[test]

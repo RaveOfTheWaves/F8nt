@@ -289,6 +289,24 @@ pub struct Config {
     #[arg(long, default_value = "")]
     pub collapsed: String,
 
+    /// State, county (`ST,Name`), rig and antenna written to activation logs.
+    #[arg(long, default_value = "")]
+    pub my_state: String,
+    #[arg(long, default_value = "")]
+    pub my_cnty: String,
+    #[arg(long, default_value = "")]
+    pub my_rig: String,
+    #[arg(long, default_value = "")]
+    pub my_antenna: String,
+
+    /// The grid to go back to when an activation ends.
+    #[arg(skip)]
+    pub home_grid: Option<String>,
+
+    /// Upload special event contacts to QRZ as they are logged (off by default)
+    #[arg(long)]
+    pub event_upload: bool,
+
     /// Awards the Wanted sort chases, highest priority first: a250, was, dxcc, grid, wpx
     #[arg(long, default_value = crate::awards::DEFAULT_AWARDS)]
     pub awards: String,

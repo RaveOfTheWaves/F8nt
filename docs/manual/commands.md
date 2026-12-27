@@ -23,6 +23,9 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:skip` | Skip the active queued station and rotate |
 | `:run [on\|off] [DIRECTIVE]` | [Run mode](call-queue.md#run-mode-activating): CQ loop on a held TX frequency (key `O`); directive `POTA` by default, `none` for plain CQ |
 | `:activate <PARK\|off>` (alias `:park`) | Start or end a [POTA activation log](call-queue.md#activation-log) |
+| `:act` | Open the [activation form](call-queue.md#activation-form) |
+| `:event-upload [on\|off]` | Upload special event contacts to QRZ (off by default) |
+| `:grid <GRID>` | Set your grid (`:save` to keep) |
 | `:activate event <NAME> [CALL]` | Start a [special event](call-queue.md#special-events) log, optionally on the event's callsign, for example `:activate event W1AW W1AW/0KS` |
 | `:run-timeout <MIN>` | Run stops transmitting after this long without a key press (`0` = off, default 10) |
 | `:am max <N\|unlimited>` / `:am order <NAME>` | [Answering machine size and order](call-queue.md#pileup-order-and-size) |

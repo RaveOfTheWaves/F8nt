@@ -44,13 +44,18 @@ impl AmOrder {
         }
     }
 
-    pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|o| o.name().eq_ignore_ascii_case(s.trim()))
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Recent => "heard most recently",
+            Self::First => "waiting longest",
+            Self::Loud => "strongest signal",
+            Self::Weak => "weakest signal",
+            Self::Far => "farthest away",
+        }
     }
 
-    pub fn next(self) -> Self {
-        let i = Self::ALL.iter().position(|o| *o == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|o| o.name().eq_ignore_ascii_case(s.trim()))
     }
 }
 

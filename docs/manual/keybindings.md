@@ -95,7 +95,7 @@ The waterfall and event log cannot be focused: use `:collapse waterfall` or `:co
 
 ## Answering Machine pane
 
-Visible while callers are waiting, and always in [Run mode](call-queue.md#run-mode-activating) (see [Answering machine](call-queue.md#answering-machine)). `o` changes the answering order and `m` the size.
+Visible while callers are waiting, and always in [Run mode](call-queue.md#run-mode-activating) (see [Answering machine](call-queue.md#answering-machine)). `o` picks the answering order from a list and `m` changes the size.
 
 | Key | Action |
 |-----|--------|

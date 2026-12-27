@@ -3,6 +3,7 @@
 //! Consumes an immutable [`UiSnapshot`] and renders a high-contrast ham-radio
 //! transceiver layout that adapts gracefully to terminal sizes >= 80x24.
 
+use crate::answering::AmOrder;
 use std::time::Instant;
 
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -18,7 +19,7 @@ use crate::band::{freq_to_band, mode_name};
 use crate::dsp::{WATERFALL_MAX_HZ, WATERFALL_MIN_HZ};
 use crate::qso::{format_snr, TxSlot};
 use crate::queue::QueueSort;
-use crate::view::{DecodeKind, ModalState, Pane, QrzStatus, UiSnapshot, LOGGED_FLASH_MS};
+use crate::view::{ActivateForm, DecodeKind, ModalState, Pane, QrzStatus, UiSnapshot, LOGGED_FLASH_MS};
 
 /// Terminals narrower than this use the slim vertical layout.
 pub const SLIM_WIDTH: u16 = 80;
@@ -97,10 +98,12 @@ pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
             mode,
             field_idx,
         } => render_add_call_modal(frame, area, call, note, band, mode, *field_idx),
+        ModalState::Activate(form) => render_activate_modal(frame, area, form),
         ModalState::Help => render_help_modal(frame, area),
         ModalState::Sort { sel, then_col } => {
             render_sort_modal(frame, area, snap.queue_sort, snap.queue_sort_then, *sel, *then_col)
         }
+        ModalState::AmOrder { sel } => render_am_order_modal(frame, area, snap.am_order, *sel),
         ModalState::HeardMe { sel } => crate::heard_ui::render_heard_screen(frame, area, snap, *sel),
         ModalState::Logbook { log_sel, qso_sel, on_logs, prompt } => {
             if let Some(view) = &snap.logbook {
@@ -1913,6 +1916,35 @@ fn centered_rect(max_w: u16, max_h: u16, area: Rect) -> Rect {
     Rect::new(x, y, w, h)
 }
 
+fn render_am_order_modal(frame: &mut Frame, area: Rect, current: &str, sel: usize) {
+    let popup = centered_rect(44, AmOrder::ALL.len() as u16 + 3, area);
+    frame.render_widget(Clear, popup);
+    let style = Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow))
+        .title(Span::styled(" Answer who first? ", style));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let mut lines: Vec<Line> = AmOrder::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let marker = if i == sel { ">" } else { " " };
+            let mark = if o.name() == current { "\u{25cf}" } else { " " };
+            let row = if i == sel { style } else { Style::default().fg(Color::White) };
+            let text = format!("{marker}{mark} {} {:<7} {}", i + 1, o.name(), o.describe());
+            Line::from(Span::styled(text, row))
+        })
+        .collect();
+    lines.push(Line::from(Span::styled(
+        "Enter:Choose  1-5:Pick  Esc:Cancel",
+        Style::default().fg(Color::Cyan),
+    )));
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 fn render_sort_modal(
     frame: &mut Frame,
     area: Rect,
@@ -2044,6 +2076,104 @@ fn render_add_call_modal(
         Style::default().fg(Color::Cyan),
     )));
 
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_activate_modal(frame: &mut Frame, area: Rect, form: &ActivateForm) {
+    if form.picking {
+        render_activate_list(frame, area, form);
+        return;
+    }
+    let rows = form.rows();
+    let popup = centered_rect(50, rows.len() as u16 + 6, area);
+    frame.render_widget(Clear, popup);
+    let title = if form.running {
+        " Activation details "
+    } else if form.resume.is_some() {
+        " Continue activation "
+    } else {
+        " Start activation "
+    };
+    let style = Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow))
+        .title(Span::styled(title, style));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let mut lines: Vec<Line> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (label, value))| {
+            let active = i == form.field;
+            let label_style = if active { style } else { Style::default().fg(Color::Gray) };
+            let value_style = if form.locked(i) {
+                Style::default().fg(Color::DarkGray)
+            } else if active {
+                Style::default().fg(Color::White).bg(Color::DarkGray).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::White)
+            };
+            let cursor = if active && i > 0 && !form.locked(i) { "_" } else { "" };
+            Line::from(vec![
+                Span::styled(format!("{}{label:<11}", if active { ">" } else { " " }), label_style),
+                Span::styled(format!(" {value}{cursor} "), value_style),
+            ])
+        })
+        .collect();
+    let hint = if !form.error.is_empty() {
+        Span::styled(form.error.clone(), Style::default().fg(Color::Red))
+    } else if form.running {
+        Span::styled("End it with :act off", Style::default().fg(Color::Gray))
+    } else {
+        Span::styled("Space changes Type", Style::default().fg(Color::Gray))
+    };
+    lines.push(Line::from(hint));
+    let go = if form.running {
+        "Save"
+    } else if form.resume.is_some() {
+        "Continue"
+    } else {
+        "Start"
+    };
+    lines.push(Line::from(Span::styled(
+        format!("Enter:{go}  Tab/Up/Down:Field  Esc:Cancel"),
+        Style::default().fg(Color::Cyan),
+    )));
+    frame.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }), inner);
+}
+
+/// The first step of the form: a new activation, or one to carry on with.
+fn render_activate_list(frame: &mut Frame, area: Rect, form: &ActivateForm) {
+    let total = form.past.len() + 1;
+    let popup = centered_rect(50, total.min(10) as u16 + 3, area);
+    frame.render_widget(Clear, popup);
+    let style = Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow))
+        .title(Span::styled(" Activation: new or continue ", style));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    // Keep the highlight in view when there are more than fit.
+    let shown = inner.height.saturating_sub(1).max(1) as usize;
+    let first = form.pick.saturating_sub(shown - 1);
+    let mut lines: Vec<Line> = (first..total)
+        .take(shown)
+        .map(|i| {
+            let text = if i == 0 { "New activation" } else { form.past[i - 1].label.as_str() };
+            let active = i == form.pick;
+            let marker = if active { "> " } else { "  " };
+            let row = if active { style } else { Style::default().fg(Color::White) };
+            Line::from(Span::styled(format!("{marker}{text}"), row))
+        })
+        .collect();
+    lines.push(Line::from(Span::styled(
+        "Enter:Choose  Up/Down:Move  Esc:Cancel",
+        Style::default().fg(Color::Cyan),
+    )));
     frame.render_widget(Paragraph::new(lines), inner);
 }
 

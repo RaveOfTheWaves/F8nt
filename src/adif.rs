@@ -29,6 +29,8 @@ pub struct AdifRecord {
     pub my_sig_info: String,
     /// Our own call, when `station_callsign` is an event's.
     pub operator: String,
+    /// Further ADIF fields as (tag, value), such as `TX_PWR`.
+    pub extra: Vec<(String, String)>,
 }
 
 fn adif_field(tag: &str, val: &str) -> String {
@@ -63,6 +65,9 @@ impl AdifRecord {
         s.push_str(&adif_field("MY_SIG", &self.my_sig));
         s.push_str(&adif_field("MY_SIG_INFO", &self.my_sig_info));
         s.push_str(&adif_field("OPERATOR", &self.operator));
+        for (tag, value) in &self.extra {
+            s.push_str(&adif_field(tag, value));
+        }
         s.push_str("<EOR>\n");
         s
     }
@@ -184,6 +189,7 @@ mod tests {
             my_sig: String::new(),
             my_sig_info: String::new(),
             operator: String::new(),
+            extra: Vec::new(),
             call: "K1ABC".into(),
             grid: "FN42".into(),
             mode: "FT8".into(),

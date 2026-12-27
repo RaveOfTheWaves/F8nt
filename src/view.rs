@@ -203,14 +203,100 @@ pub enum ModalState {
         mode: String,
         field_idx: usize, // 0=call, 1=note, 2=band, 3=mode
     },
+    /// The `:act` form for starting or updating an activation.
+    Activate(ActivateForm),
     /// Full keybinding & command help overlay.
     Help,
     /// Full-screen "who is hearing me" list + world map (selected row index).
     HeardMe { sel: usize },
     /// Queue sort picker pop-up (selected row index into `QueueSort::ALL`).
     Sort { sel: usize, then_col: bool },
+    /// Answering machine order pop-up (selected row index into `AmOrder::ALL`).
+    AmOrder { sel: usize },
     /// Full-screen logbook: log files on top, the selected log's QSOs below.
     Logbook { log_sel: usize, qso_sel: usize, on_logs: bool, prompt: Option<LogPrompt> },
+}
+
+/// An earlier activation, with the details its last contact recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PastActivation {
+    pub path: std::path::PathBuf,
+    pub label: String,
+    pub event: bool,
+    pub name: String,
+    pub call: String,
+    pub grid: String,
+    pub state: String,
+    pub county: String,
+    pub rig: String,
+    pub antenna: String,
+}
+
+/// What the `:act` form collects.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActivateForm {
+    /// A special event rather than a POTA park.
+    pub event: bool,
+    /// Park reference, or the event's name.
+    pub name: String,
+    pub call: String,
+    pub grid: String,
+    pub state: String,
+    pub county: String,
+    pub rig: String,
+    pub antenna: String,
+    /// Selected row, an index into [`ActivateForm::rows`].
+    pub field: usize,
+    /// An activation is running: only the details can change.
+    pub running: bool,
+    /// Earlier activations that can be continued.
+    pub past: Vec<PastActivation>,
+    /// Choosing between a new activation and an earlier one.
+    pub picking: bool,
+    /// Highlighted row of that list: 0 is a new activation.
+    pub pick: usize,
+    /// The earlier log being continued.
+    pub resume: Option<std::path::PathBuf>,
+    pub error: String,
+}
+
+impl ActivateForm {
+    /// Labels and values of the rows shown, `Type` first.
+    pub fn rows(&self) -> Vec<(&'static str, &str)> {
+        let kind = if self.event { "Special event" } else { "POTA park" };
+        let mut rows = vec![("Type", kind), (if self.event { "Event name" } else { "Park" }, self.name.as_str())];
+        if self.event {
+            rows.push(("Event call", self.call.as_str()));
+        }
+        rows.extend([
+            ("Grid", self.grid.as_str()),
+            ("State", self.state.as_str()),
+            ("County", self.county.as_str()),
+            ("Rig", self.rig.as_str()),
+            ("Antenna", self.antenna.as_str()),
+        ]);
+        rows
+    }
+
+    /// The text behind the selected row; `None` for `Type`.
+    pub fn selected_mut(&mut self) -> Option<&mut String> {
+        let label = self.rows().get(self.field)?.0;
+        Some(match label {
+            "Park" | "Event name" => &mut self.name,
+            "Event call" => &mut self.call,
+            "Grid" => &mut self.grid,
+            "State" => &mut self.state,
+            "County" => &mut self.county,
+            "Rig" => &mut self.rig,
+            "Antenna" => &mut self.antenna,
+            _ => return None,
+        })
+    }
+
+    /// Rows that cannot be edited while an activation runs.
+    pub fn locked(&self, row: usize) -> bool {
+        (self.running || self.resume.is_some()) && self.rows().get(row).is_some_and(|r| matches!(r.0, "Type" | "Park" | "Event name" | "Event call"))
+    }
 }
 
 /// Name being typed on the logbook screen.

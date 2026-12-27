@@ -104,6 +104,8 @@ struct AdifRecordDef {
     my_sig_info: String,
     #[serde(default)]
     operator: String,
+    #[serde(default)]
+    extra: Vec<(String, String)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -582,6 +584,7 @@ mod tests {
             my_sig: String::new(),
             my_sig_info: String::new(),
             operator: String::new(),
+            extra: Vec::new(),
             call: call.into(),
             grid: "FN42".into(),
             mode: "FT8".into(),

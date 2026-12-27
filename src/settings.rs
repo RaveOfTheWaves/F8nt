@@ -58,6 +58,18 @@ pub struct UserSettings {
     #[serde(default = "default_awards")]
     pub awards: String,
     #[serde(default)]
+    pub event_upload: bool,
+    #[serde(default)]
+    pub my_state: String,
+    #[serde(default)]
+    pub my_cnty: String,
+    #[serde(default)]
+    pub my_rig: String,
+    #[serde(default)]
+    pub my_antenna: String,
+    #[serde(default)]
+    pub home_grid: Option<String>,
+    #[serde(default)]
     pub collapsed: String,
     #[serde(default = "default_run_timeout")]
     pub run_timeout: u64,
@@ -148,6 +160,12 @@ impl Default for UserSettings {
             hide_logged: false,
             lever_unqueued: false,
             awards: default_awards(),
+            event_upload: false,
+            my_state: String::new(),
+            my_cnty: String::new(),
+            my_rig: String::new(),
+            my_antenna: String::new(),
+            home_grid: None,
             collapsed: String::new(),
             run_timeout: default_run_timeout(),
             am_max: default_am_max(),
@@ -261,6 +279,12 @@ impl UserSettings {
             hide_logged: cfg.hide_logged,
             lever_unqueued: cfg.lever_unqueued,
             awards: cfg.awards.clone(),
+            event_upload: cfg.event_upload,
+            my_state: cfg.my_state.clone(),
+            my_cnty: cfg.my_cnty.clone(),
+            my_rig: cfg.my_rig.clone(),
+            my_antenna: cfg.my_antenna.clone(),
+            home_grid: cfg.home_grid.clone(),
             collapsed: cfg.collapsed.clone(),
             run_timeout: cfg.run_timeout,
             am_max: cfg.am_max,
@@ -447,6 +471,22 @@ impl UserSettings {
         cfg.home_archive = self.home_archive.clone();
         if !cli.has("collapsed") {
             cfg.collapsed = self.collapsed.clone();
+        }
+        if !cli.has("my_state") {
+            cfg.my_state = self.my_state.clone();
+        }
+        if !cli.has("my_cnty") {
+            cfg.my_cnty = self.my_cnty.clone();
+        }
+        if !cli.has("my_rig") {
+            cfg.my_rig = self.my_rig.clone();
+        }
+        if !cli.has("my_antenna") {
+            cfg.my_antenna = self.my_antenna.clone();
+        }
+        cfg.home_grid = self.home_grid.clone();
+        if !cli.has("event_upload") {
+            cfg.event_upload = self.event_upload;
         }
         if !cli.has("awards") {
             cfg.awards = self.awards.clone();
