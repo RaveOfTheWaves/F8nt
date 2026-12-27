@@ -2,6 +2,8 @@
 
 Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 
+In the command bar, `↑` steps back through the commands you have run this session and `↓` comes forward again. Edit a recalled command before pressing `Enter` if you like. Commands that set the QRZ key are not kept.
+
 | Command | Description |
 |---------|-------------|
 | `:add <CALL> [--band B] [--mode M] [note]` | Add a callsign to a queue (defaults to `ANY/ANY` if omitted) |
@@ -29,6 +31,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:activate event <NAME> [CALL]` | Start a [special event](call-queue.md#special-events) log, optionally on the event's callsign, for example `:activate event W1AW W1AW/0KS` |
 | `:cq-every <QSOS> <MIN>` / `:cq-every off` | [CQ at intervals](call-queue.md#cq-during-a-pileup) in Run mode (`0` turns one limit off, default 5 and 10) |
 | `:manual [WORD]` (`:man`, `:help`) | Open the [in-app manual](keybindings.md#in-app-manual), at the first mention of `WORD` if given |
+| `:cmd-history <N>` | How many commands `↑` can bring back (default 10, `0` = off) |
 | `:run-timeout <MIN>` | Run stops transmitting after this long without a key press (`0` = off, default 10) |
 | `:am max <N\|unlimited>` / `:am order <NAME>` | [Answering machine size and order](call-queue.md#pileup-order-and-size) |
 | `:collapse <NAME\|none>` | Collapse or open `activity`, `queue`, `answering`, `cqs`, `tx`, `waterfall` or `log` (key `z`) |

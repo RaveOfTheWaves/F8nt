@@ -155,6 +155,11 @@ pub struct App {
     tx_rows_ahead: usize,
     /// Slot, target and report of the transmission on the air.
     tx_sent: Option<(crate::qso::TxSlot, String, i32)>,
+    /// Commands entered this session, oldest first, and how far Up has gone back.
+    history: Vec<String>,
+    history_back: usize,
+    /// What was typed before Up was first pressed.
+    history_draft: String,
     /// When each (call, band, mode) was last logged, for [`REPEAT_WINDOW`].
     just_logged: std::collections::HashMap<(String, String, &'static str), Instant>,
     single_band: bool,
@@ -232,6 +237,14 @@ pub struct App {
     log_days: Vec<String>,
     /// When each contact of this session was logged, for the rate.
     contact_times: Vec<Instant>,
+}
+
+/// A command that sets the QRZ key: never shown, logged or kept for recall.
+fn carries_key(input: &str) -> bool {
+    let mut words = input.trim_start_matches([':', ' ']).split_whitespace();
+    let command = words.next().unwrap_or_default().to_ascii_lowercase();
+    matches!(command.as_str(), "qrz-key" | "qrz-api-key" | "qrz")
+        && words.next().is_some_and(|a| !a.eq_ignore_ascii_case("clear"))
 }
 
 /// A station calling again this soon after we logged them didn't get our confirmation.
@@ -338,6 +351,9 @@ impl App {
             tx_rows_ahead: 0,
             tx_sent: None,
             just_logged: Default::default(),
+            history: Vec::new(),
+            history_back: 0,
+            history_draft: String::new(),
             operator_halt: false,
             tx_used: false,
             courtesy_counts: Default::default(),
@@ -1878,11 +1894,34 @@ impl App {
             KeyCode::Enter => {
                 self.modal = ModalState::None;
                 let res = self.apply_command(&input);
-                self.log(format!(":{input} -> {res}"));
+                let shown = match carries_key(&input) {
+                    true => "qrz-key ****".to_string(),
+                    false => {
+                        self.remember_command(&input);
+                        input.clone()
+                    }
+                };
+                self.log(format!(":{shown} -> {res}"));
                 self.status_msg = Some(res);
             }
             KeyCode::Backspace => {
                 input.pop();
+                self.modal = ModalState::Command { input };
+            }
+            KeyCode::Up if self.history_back < self.history.len() => {
+                if self.history_back == 0 {
+                    self.history_draft = input;
+                }
+                self.history_back += 1;
+                let input = self.history[self.history.len() - self.history_back].clone();
+                self.modal = ModalState::Command { input };
+            }
+            KeyCode::Down if self.history_back > 0 => {
+                self.history_back -= 1;
+                let input = match self.history_back {
+                    0 => std::mem::take(&mut self.history_draft),
+                    n => self.history[self.history.len() - n].clone(),
+                };
                 self.modal = ModalState::Command { input };
             }
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -1891,6 +1930,22 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Keep a command for Up to bring back; one run again moves to the newest.
+    fn remember_command(&mut self, input: &str) {
+        let input = input.trim();
+        if input.is_empty() {
+            return;
+        }
+        self.history.retain(|c| c != input);
+        self.history.push(input.to_string());
+        self.trim_history();
+    }
+
+    fn trim_history(&mut self) {
+        let excess = self.history.len().saturating_sub(self.cfg.cmd_history);
+        self.history.drain(..excess);
     }
 
     fn handle_add_key(
@@ -2192,7 +2247,10 @@ impl App {
             }
             '-' | '_' => self.adjust_radio_power(-i16::from(self.cfg.power_step)),
             '+' | '=' => self.adjust_radio_power(i16::from(self.cfg.power_step)),
-            ':' => self.modal = ModalState::Command { input: String::new() },
+            ':' => {
+                self.history_back = 0;
+                self.modal = ModalState::Command { input: String::new() };
+            }
             '?' => self.modal = ModalState::Help,
             'i' | 'I' => self.modal = ModalState::Manual(ManualView::default()),
             _ => {}
@@ -4038,6 +4096,14 @@ impl App {
                 self.modal = ModalState::Manual(ManualView::open(&args.join(" ")));
                 "manual".into()
             }
+            "cmd-history" => match args.first().map(|a| a.parse::<usize>()) {
+                Some(Ok(n)) if n <= 500 => {
+                    self.cfg.cmd_history = n;
+                    self.trim_history();
+                    format!("command history keeps {n} (:save to keep)")
+                }
+                _ => format!("usage: cmd-history <0-500> (now {})", self.cfg.cmd_history),
+            },
             "run-timeout" => match args.first().map(|a| a.parse::<u64>()) {
                 Some(Ok(m)) => {
                     self.cfg.run_timeout = m;
@@ -4789,6 +4855,44 @@ mod safety_tests {
         press(&mut a, KeyCode::Esc);
         a.apply_command("manual lever");
         assert!(matches!(&a.modal, ModalState::Manual(v) if v.page.is_some() && v.query == "lever"));
+    }
+
+    #[test]
+    fn up_recalls_commands_up_to_the_cap_and_never_a_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(&dir, &[]);
+        let run = |a: &mut App, cmd: &str| {
+            press(a, KeyCode::Char(':'));
+            cmd.chars().for_each(|c| press(a, KeyCode::Char(c)));
+            press(a, KeyCode::Enter);
+        };
+        let shown = |a: &App| match &a.modal {
+            ModalState::Command { input } => input.clone(),
+            other => panic!("{other:?}"),
+        };
+        for n in 0..12 {
+            run(&mut a, &format!("am max {n}"));
+        }
+        run(&mut a, "qrz-key SECRET-1234");
+        assert_eq!(a.history.len(), 10);
+        assert!(!a.history.iter().any(|c| c.contains("SECRET")));
+        assert!(!a.event_log.iter().any(|l| l.contains("SECRET")), "{:?}", a.event_log);
+
+        press(&mut a, KeyCode::Char(':'));
+        press(&mut a, KeyCode::Char('x'));
+        press(&mut a, KeyCode::Up);
+        assert_eq!(shown(&a), "am max 11");
+        press(&mut a, KeyCode::Up);
+        assert_eq!(shown(&a), "am max 10");
+        press(&mut a, KeyCode::Down);
+        press(&mut a, KeyCode::Down);
+        assert_eq!(shown(&a), "x");
+        (0..20).for_each(|_| press(&mut a, KeyCode::Up));
+        assert_eq!(shown(&a), "am max 2");
+        press(&mut a, KeyCode::Esc);
+
+        run(&mut a, "cmd-history 3");
+        assert_eq!(a.history, ["am max 10", "am max 11", "cmd-history 3"]);
     }
 
     #[test]

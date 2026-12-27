@@ -54,6 +54,7 @@ Every flag below can also be saved in `~/.config/f8nt/config.json` (use `:save`,
 | `--run-freq <HZ>` | current offset | TX audio offset held in Run mode |
 | `--cq-every-qsos <N>` | `5` | Run calls CQ again after this many QSOs without one (`0` = off) |
 | `--cq-every-min <MIN>` | `10` | Run calls CQ again after this many minutes without one (`0` = off) |
+| `--cmd-history <N>` | `10` | Commands kept for recall in the command bar |
 | `--run-timeout <MIN>` | `10` | Run stops transmitting after this long without a key press (`0` = off) |
 | `--am-max <N>` | `12` | Callers the answering machine keeps (`0` = unlimited) |
 | `--am-order <NAME>` | `recent` | Answering order: `recent`, `first`, `loud`, `weak` or `far` |

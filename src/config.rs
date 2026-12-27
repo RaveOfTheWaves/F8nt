@@ -265,6 +265,10 @@ pub struct Config {
     #[arg(long)]
     pub run_freq: Option<f32>,
 
+    /// Commands kept for recall with Up in the command bar (0 = off)
+    #[arg(long, default_value_t = 10)]
+    pub cmd_history: usize,
+
     /// Run mode calls CQ again after this many QSOs without one (0 = off)
     #[arg(long, default_value_t = 5)]
     pub cq_every_qsos: u32,

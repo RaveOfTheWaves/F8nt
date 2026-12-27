@@ -73,6 +73,8 @@ pub struct UserSettings {
     pub collapsed: String,
     #[serde(default = "default_run_timeout")]
     pub run_timeout: u64,
+    #[serde(default = "default_cmd_history")]
+    pub cmd_history: usize,
     #[serde(default = "default_cq_every_qsos")]
     pub cq_every_qsos: u32,
     #[serde(default = "default_cq_every_min")]
@@ -172,6 +174,7 @@ impl Default for UserSettings {
             home_grid: None,
             collapsed: String::new(),
             run_timeout: default_run_timeout(),
+            cmd_history: default_cmd_history(),
             cq_every_qsos: default_cq_every_qsos(),
             cq_every_min: default_cq_every_min(),
             am_max: default_am_max(),
@@ -293,6 +296,7 @@ impl UserSettings {
             home_grid: cfg.home_grid.clone(),
             collapsed: cfg.collapsed.clone(),
             run_timeout: cfg.run_timeout,
+            cmd_history: cfg.cmd_history,
             cq_every_qsos: cfg.cq_every_qsos,
             cq_every_min: cfg.cq_every_min,
             am_max: cfg.am_max,
@@ -469,6 +473,9 @@ impl UserSettings {
         if !cli.has("run_timeout") {
             cfg.run_timeout = self.run_timeout;
         }
+        if !cli.has("cmd_history") {
+            cfg.cmd_history = self.cmd_history;
+        }
         if !cli.has("cq_every_qsos") {
             cfg.cq_every_qsos = self.cq_every_qsos;
         }
@@ -596,6 +603,10 @@ fn default_power_step() -> u8 {
 
 fn default_swr_step() -> f32 {
     crate::config::DEFAULT_SWR_STEP
+}
+
+fn default_cmd_history() -> usize {
+    10
 }
 
 fn default_cq_every_qsos() -> u32 {

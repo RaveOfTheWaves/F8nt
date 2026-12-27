@@ -29,6 +29,7 @@
 - **Where they are**: the call queue and the Recent CQs / Heard pane show each station's US state, or a three-letter country code outside the US, worked out on your computer from the grid square ([details](docs/manual/call-queue.md#state-or-country)).
 - **Recent CQs**: see CQ directives at a glance, hide stations already logged today (UTC day), and add or remove them from the queue with `→` / `←`. `a` opens the manual add dialog from any pane, and `Enter` calls the highlighted station immediately.
 - **Built-in manual**: press `i` (or `:manual WORD`) for the whole manual full screen, with contents and search, offline and readable on a phone. See [In-app manual](docs/manual/keybindings.md#in-app-manual).
+- **Command history**: in the `:` command bar, `↑` brings back earlier commands (10 by default, `:cmd-history N`). Commands that set the QRZ key are never logged or kept.
 - **Logbook**: press `L` to see your logged QSOs, rename the log (suggested name prefixed with the date it was created) or start a new one. Previous logs move to `logbooks/`, and F8nt records where each was last put. See [Logbook](docs/manual/logbook.md).
 - **Metric or imperial**: press `U` (or `:units`, `--units`) to show distances in kilometres or miles; `:save` keeps the choice.
 - **Radio backends**: TCI (ExpertSDR3 / SunSDR2 / Thetis), native FlexRadio SmartSDR, Hamlib `rigctld` + soundcard, direct soundcard with VOX, and a built-in RF simulator.
