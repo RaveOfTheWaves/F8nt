@@ -390,6 +390,8 @@ pub struct UiSnapshot {
     pub tx_lockout: Option<String>,
     /// Pop-up shown after a power/SWR safety trip until dismissed (or lockout cleared).
     pub safety_alert: Option<SafetyAlert>,
+    /// Seconds without a key press, while the Run inactivity pop-up is up.
+    pub idle_alert_s: Option<u64>,
     pub session_secs: u64,
     pub logged_banner: Option<LoggedBanner>,
     pub session_qsos: u32,

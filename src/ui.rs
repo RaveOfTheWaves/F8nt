@@ -124,6 +124,9 @@ pub fn render(frame: &mut Frame, snap: &UiSnapshot) {
     }
 
     // Safety trip pop-up goes on top of everything else.
+    if let Some(secs) = snap.idle_alert_s {
+        render_idle_popup(frame, area, secs);
+    }
     if let Some(a) = &snap.safety_alert {
         render_safety_popup(frame, area, a);
     }
@@ -169,6 +172,33 @@ fn render_safety_popup(frame: &mut Frame, area: Rect, alert: &crate::view::Safet
         .alignment(Alignment::Center),
     ];
     frame.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: true }), inner);
+}
+
+fn render_idle_popup(frame: &mut Frame, area: Rect, secs: u64) {
+    let popup = centered_rect(48, 12, area);
+    frame.render_widget(Clear, popup);
+    let bold = |c: Color| Style::default().fg(c).add_modifier(Modifier::BOLD);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Thick)
+        .border_style(Style::default().fg(Color::Red))
+        .style(Style::default().bg(Color::Black))
+        .title(Span::styled(" RUN TIMED OUT ", Style::default().fg(Color::White).bg(Color::Red).add_modifier(Modifier::BOLD)));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let (h, m, s) = (secs / 3600, (secs / 60) % 60, secs % 60);
+    let lines = vec![
+        Line::from(Span::styled("TX DISABLED", bold(Color::Red))),
+        Line::raw(""),
+        Line::from("No key press for"),
+        Line::from(Span::styled(format!("{h:02}:{m:02}:{s:02}"), bold(Color::Yellow))),
+        Line::raw(""),
+        Line::from(vec![Span::styled("T", bold(Color::Green)), Span::raw(": resume transmitting")]),
+        Line::from(vec![Span::styled("Enter/Esc", bold(Color::Cyan)), Span::raw(": dismiss, stay off")]),
+        Line::raw(""),
+        Line::from(Span::styled("Tip: :run-timeout 20 sets minutes, 0 = off", Style::default().fg(Color::Gray))),
+    ];
+    frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), inner);
 }
 
 fn format_freq_mhz(hz: u64) -> String {
@@ -2337,6 +2367,7 @@ mod tests {
             max_swr: 2.0,
             max_pa_temp: 0.0,
             tx_lockout: None,
+            idle_alert_s: None,
             safety_alert: None,
             session_secs: 3725,
             session_qsos: 4,
@@ -2486,6 +2517,20 @@ mod tests {
         assert!(text.contains("Session 4"), "missing session count");
         assert!(text.contains("20m 3"), "missing band count");
         assert!(text.contains("Log 128"), "missing log total");
+    }
+
+    #[test]
+    fn run_timeout_popup_shows_the_elapsed_time() {
+        for (w, h) in [(120u16, 32u16), (48, 30)] {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let mut snap = sample_snapshot(ModalState::Help);
+            snap.idle_alert_s = Some(725);
+            terminal.draw(|f| render(f, &snap)).unwrap();
+            let text = buffer_text(&terminal);
+            for want in ["RUN TIMED OUT", "TX DISABLED", "00:12:05", "resume transmitting", ":run-timeout 20"] {
+                assert!(text.contains(want), "{want} missing at {w}x{h}");
+            }
+        }
     }
 
     #[test]

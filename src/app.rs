@@ -145,6 +145,8 @@ pub struct App {
     tx_lockout: Option<String>,
     safety_alert_at: Option<Instant>,
     safety_alert_dismissed: bool,
+    /// The last key press before Run timed out; set while its pop-up is up.
+    idle_since: Option<Instant>,
     /// Drive back-offs applied since the last clean transmission (max `SAFETY_BACKOFF_TRIES`).
     safety_backoffs: u8,
     /// Queue pane shows only the current band/mode, without the band/mode tags.
@@ -346,6 +348,7 @@ impl App {
             tx_lockout: None,
             safety_alert_at: None,
             safety_alert_dismissed: false,
+            idle_since: None,
             safety_backoffs: 0,
             decode_pending: None,
             tx_rows_ahead: 0,
@@ -846,6 +849,7 @@ impl App {
     /// The operator asked to transmit again.
     fn resume_tx(&mut self) {
         self.operator_halt = false;
+        self.idle_since = None;
     }
 
     /// Arming the queue also lifts a halt; a QSO left half-done by the halt is dropped
@@ -951,6 +955,11 @@ impl App {
         // Audible alert (terminal bell) so a trip is noticed even when not watching the screen.
         let _ = std::io::stdout().write_all(b"\x07");
         let _ = std::io::stdout().flush();
+    }
+
+    /// Seconds without a key press, while the Run timeout pop-up should show.
+    fn idle_alert(&self) -> Option<u64> {
+        self.idle_since.filter(|_| self.operator_halt && self.run.is_some()).map(|t| t.elapsed().as_secs())
     }
 
     fn safety_popup_visible(&self) -> bool {
@@ -1854,6 +1863,12 @@ impl App {
             return;
         }
         self.last_key = Instant::now();
+        // The timeout pop-up takes Enter or Esc wherever the operator was; TX stays off.
+        let typing = matches!(self.modal, ModalState::Command { .. });
+        if !typing && self.idle_alert().is_some() && matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
+            self.idle_since = None;
+            return;
+        }
         if !matches!(key.code, KeyCode::Char('X')) {
             self.clear_armed = false;
             self.am_clear_armed = false;
@@ -2626,6 +2641,7 @@ impl App {
         }
         if self.last_key.elapsed() >= Duration::from_secs(limit.saturating_mul(60)) {
             self.halt_by_operator();
+            self.idle_since = Some(self.last_key);
             let msg = format!("RUN paused: no key press for {limit} min (T resumes)");
             self.log(msg.clone());
             self.status_msg = Some(msg);
@@ -4108,6 +4124,7 @@ impl App {
                 Some(Ok(m)) => {
                     self.cfg.run_timeout = m;
                     self.last_key = Instant::now();
+                    self.idle_since = None;
                     if m == 0 { "Run watchdog OFF".into() } else { format!("Run pauses after {m} min without a key press") }
                 }
                 _ => format!("usage: run-timeout <MINUTES> (0 = off; now {})", self.cfg.run_timeout),
@@ -4547,6 +4564,7 @@ impl App {
             max_swr: self.cfg.max_swr,
             max_pa_temp: self.cfg.max_pa_temp,
             tx_lockout: self.tx_lockout.clone(),
+            idle_alert_s: self.idle_alert(),
             safety_alert: if self.safety_popup_visible() {
                 Some(crate::view::SafetyAlert {
                     reason: self.tx_lockout.clone().unwrap_or_default(),
@@ -4855,6 +4873,33 @@ mod safety_tests {
         press(&mut a, KeyCode::Esc);
         a.apply_command("manual lever");
         assert!(matches!(&a.modal, ModalState::Manual(v) if v.page.is_some() && v.query == "lever"));
+    }
+
+    #[test]
+    fn a_run_timeout_pops_up_until_dismissed_or_resumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(&dir, &[]);
+        a.apply_command("run");
+        let idle = |a: &mut App| {
+            a.last_key = Instant::now().checked_sub(Duration::from_secs(605)).unwrap();
+            a.tick();
+        };
+        idle(&mut a);
+        assert!(a.snapshot().idle_alert_s.is_some_and(|s| s >= 605));
+        press(&mut a, KeyCode::Enter);
+        assert!(a.snapshot().idle_alert_s.is_none() && !a.qso.tx_enabled && a.operator_halt);
+        press(&mut a, KeyCode::Char('T'));
+        assert!(a.qso.tx_enabled);
+        idle(&mut a);
+        press(&mut a, KeyCode::Char('T'));
+        assert!(a.snapshot().idle_alert_s.is_none() && a.qso.tx_enabled);
+        // Following the tip: the command runs on the first Enter.
+        idle(&mut a);
+        press(&mut a, KeyCode::Char(':'));
+        "run-timeout 20".chars().for_each(|c| press(&mut a, KeyCode::Char(c)));
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.cfg.run_timeout, 20);
+        assert!(a.snapshot().idle_alert_s.is_none() && !a.qso.tx_enabled);
     }
 
     #[test]
