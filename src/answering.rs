@@ -73,12 +73,15 @@ pub struct AmEntry {
     pub count: u32,
     /// Answered without success; waiting for them to call again.
     pub tried: bool,
+    /// Already logged minutes ago and calling again: run the exchange, don't log it twice.
+    pub repeat: bool,
 }
 
 impl AmEntry {
     /// Short label for the message type.
     pub fn kind(&self) -> &'static str {
         match self.payload {
+            _ if self.repeat => "Again",
             DirectedPayload::Grid(_) => "Grid",
             DirectedPayload::Report(_) => "Rpt",
             DirectedPayload::RReport(_) => "R-Rpt",
@@ -171,6 +174,7 @@ impl AnsweringMachine {
             last_heard: now,
             count: 1,
             tried: false,
+            repeat: false,
         });
         true
     }
@@ -236,6 +240,12 @@ impl AnsweringMachine {
         self.sort(Instant::now());
         let i = self.entries.iter().position(|e| !e.tried)?;
         Some(self.entries.remove(i))
+    }
+
+    pub fn mark_repeat(&mut self, call: &str) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.call.eq_ignore_ascii_case(call)) {
+            e.repeat = true;
+        }
     }
 
     /// Put back a caller we answered but did not complete. They stay listed (until

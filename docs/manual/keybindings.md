@@ -82,6 +82,7 @@ The keys you will use most. The sections below list everything.
 | Key | Action |
 |-----|--------|
 | `Right` | Add the **caller** (the station that sent the highlighted message) to the queue. For a CQ, that is the CQing station |
+| `Right` (Run mode) | Add the caller to the [answering machine](call-queue.md#adding-a-station-by-hand) instead |
 | `Left` | Add the **target** (the station the message was addressed to) to the queue. A CQ has no target, so nothing is added |
 | `Enter` | Reply to the highlighted station (or log/continue if the message is addressed to you) |
 

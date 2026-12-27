@@ -154,6 +154,8 @@ pub struct App {
     tx_rows_ahead: usize,
     /// Slot, target and report of the transmission on the air.
     tx_sent: Option<(crate::qso::TxSlot, String, i32)>,
+    /// When each (call, band, mode) was last logged, for [`REPEAT_WINDOW`].
+    just_logged: std::collections::HashMap<(String, String, &'static str), Instant>,
     single_band: bool,
     /// Dial frequency we just commanded, until the radio reports it.
     qsy: Option<(u64, Instant)>,
@@ -228,6 +230,9 @@ pub struct App {
     /// When each contact of this session was logged, for the rate.
     contact_times: Vec<Instant>,
 }
+
+/// A station calling again this soon after we logged them didn't get our confirmation.
+const REPEAT_WINDOW: Duration = Duration::from_secs(600);
 
 /// What a Run holds fixed, and what to put back when it ends.
 struct RunState {
@@ -329,6 +334,7 @@ impl App {
             decode_pending: None,
             tx_rows_ahead: 0,
             tx_sent: None,
+            just_logged: Default::default(),
             operator_halt: false,
             tx_used: false,
             courtesy_counts: Default::default(),
@@ -949,6 +955,9 @@ impl App {
             .qso
             .on_directed_to_me(&e.call, &e.payload, e.snr, e.freq_hz, e.is_even, dial, mode);
         if self.qso.dx_call.eq_ignore_ascii_case(&e.call) {
+            if e.repeat {
+                self.qso.logged_current_dx = true;
+            }
             self.queue.on_directed_to_me(&e.call, Instant::now());
             self.am_active = Some(e.clone());
         }
@@ -993,7 +1002,7 @@ impl App {
             .am
             .entries
             .iter()
-            .any(|e| !e.tried && !self.queue.was_worked_today(&e.call, band));
+            .any(|e| !e.tried && (e.repeat || !self.queue.was_worked_today(&e.call, band)));
         if !unanswered || !waiting || self.operator_halt || self.am.disabled || self.tx_lockout.is_some() || !self.qso.auto_seq {
             return false;
         }
@@ -1017,7 +1026,7 @@ impl App {
             return false;
         }
         while let Some(e) = self.am.take_best() {
-            if self.queue.was_worked_today(&e.call, self.cur_band()) {
+            if !e.repeat && self.queue.was_worked_today(&e.call, self.cur_band()) {
                 self.log_file(&format!("AM: dropping {} (already worked today)", e.call));
                 continue;
             }
@@ -1254,19 +1263,24 @@ impl App {
             // Whoever answers an interval CQ joins the line behind the same ordering.
             let cq_break = self.cq_break();
             let worked = self.queue.was_worked_today(from, self.cur_band());
-            if cq_break && worked && !self.am.is_empty() {
+            let again = self.logged_just_now(from);
+            if cq_break && worked && !again && !self.am.is_empty() {
                 return;
             }
             if !is_cur
                 && (cq_break || qso_busy || self.is_busy() || self.tx_lockout.is_some() || self.operator_halt)
-                && !worked
+                && (!worked || again)
             {
                 self.qso.remember_received(from, payload, batch.dial_freq_hz);
                 let is_new = self.am.observe(from, payload, snr, freq, batch.is_even, now);
+                if again {
+                    self.am.mark_repeat(from);
+                }
                 let why = if cq_break { "interval CQ".to_string() } else { format!("busy with {}", self.qso.dx_call) };
                 self.log_file(&format!("AM: {from} {snr:+} dB {payload:?} ({why})"));
                 if is_new {
-                    self.log(format!("AM: {from} is calling us — on the answering machine ({})", self.am.len()));
+                    let note = if again { " again, already logged" } else { "" };
+                    self.log(format!("AM: {from} is calling us{note} — on the answering machine ({})", self.am.len()));
                 }
                 return;
             }
@@ -1284,9 +1298,10 @@ impl App {
         );
         self.log_file(&format!("RX to me from {from} {snr:+} dB: {payload:?} [{before}]"));
         // A logged station repeating its R-report gets another RR73, not a second log entry.
-        let repeat = matches!(payload, DirectedPayload::RReport(_))
-            && !self.qso.dx_call.eq_ignore_ascii_case(from)
-            && self.queue.was_worked_today(from, self.cur_band());
+        let repeat = !self.qso.dx_call.eq_ignore_ascii_case(from)
+            && (self.logged_just_now(from)
+                || (matches!(payload, DirectedPayload::RReport(_))
+                    && self.queue.was_worked_today(from, self.cur_band())));
         let rec = self.qso.on_directed_to_me(
             from,
             payload,
@@ -1360,7 +1375,15 @@ impl App {
     }
 
     /// Write a completed QSO to the ADIF log, mark it worked, announce it, and upload to QRZ.
+    /// We logged this station on this band and mode only minutes ago.
+    fn logged_just_now(&self, call: &str) -> bool {
+        let key = (call.to_ascii_uppercase(), self.cur_band().to_ascii_uppercase(), mode_name(self.mode));
+        self.just_logged.get(&key).is_some_and(|t| t.elapsed() < REPEAT_WINDOW)
+    }
+
     fn record_logged_qso(&mut self, mut rec: AdifRecord) {
+        let key = (rec.call.to_ascii_uppercase(), rec.band.to_ascii_uppercase(), mode_name(self.mode));
+        self.just_logged.insert(key, Instant::now());
         if let Some(r) = &mut self.run {
             r.since_cq_qsos = r.since_cq_qsos.saturating_add(1);
         }
@@ -3161,6 +3184,8 @@ impl App {
     ///   Left adds the station it was addressed to (the target).
     fn arrow_add(&mut self, right: bool) {
         match self.focused {
+            // Run mode keeps no queue: the sender goes on the answering machine.
+            Pane::BandActivity if right && self.run.is_some() => self.add_to_answering(),
             Pane::RecentCqs => {
                 let Some(call) = self
                     .queue
@@ -3204,6 +3229,49 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Put the station that sent the selected decode on the answering machine. One
+    /// already worked today is answered but not logged a second time.
+    fn add_to_answering(&mut self) {
+        let Some(row) = self.selected_decode().cloned() else { return };
+        let my = self.cfg.normalized_call();
+        let (call, payload) = match parse_ft8_message(&row.message) {
+            _ if row.kind == DecodeKind::MyTx => (String::new(), None),
+            ParsedMessage::Cq { call, grid, .. } => (call, grid.map(DirectedPayload::Grid)),
+            ParsedMessage::Directed { to, from, payload } => {
+                let to_me = to == my && crate::answering::AnsweringMachine::is_call(&payload);
+                (from, to_me.then_some(payload))
+            }
+            ParsedMessage::FreeText(_) => (String::new(), None),
+        };
+        let msg = if call.is_empty() || call.contains('<') {
+            "no sending station in that message".to_string()
+        } else if call == my {
+            "that is your own call".into()
+        } else if self.am.disabled {
+            "answering machine is OFF (W)".into()
+        } else if self.qso.dx_call == call && self.is_busy() {
+            format!("already working {call}")
+        } else if self.am.entries.iter().any(|e| e.call == call) {
+            format!("{call} is already on the answering machine")
+        } else {
+            // With nothing from them to us, open with a signal report.
+            let payload = payload
+                .or_else(|| row.grid.clone().map(DirectedPayload::Grid))
+                .unwrap_or_else(|| DirectedPayload::Grid(String::new()));
+            let worked = self.queue.was_worked_today(&call, self.cur_band());
+            self.am.observe(&call, &payload, row.snr_db, row.freq_hz, row.is_even, Instant::now());
+            if worked {
+                self.am.mark_repeat(&call);
+            }
+            let note = if worked { " (B4: worked today)" } else { "" };
+            let msg = format!("AM: added {call}{note}");
+            self.log(msg.clone());
+            self.try_answering_machine();
+            msg
+        };
+        self.status_msg = Some(msg);
     }
 
     fn on_enter(&mut self) {
@@ -4423,6 +4491,7 @@ impl App {
                         count: e.count,
                         age_s: now.saturating_duration_since(e.last_heard).as_secs(),
                         kind: e.kind(),
+                        worked: self.queue.was_worked_today(&e.call, self.cur_band()),
                         tried: e.tried,
                     })
                     .collect()
@@ -4619,6 +4688,68 @@ mod safety_tests {
         assert_eq!(a.qso.dx_call, "K2BBB", "the longest waiting goes first");
         assert_eq!(a.apply_command("cq-every off"), "interval CQ off (:save to keep)");
         assert!(!a.run_status().contains("CQ "));
+    }
+
+    #[test]
+    fn a_station_calling_again_is_answered_without_a_second_log_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(&dir, &[]);
+        let log = a.cfg.adif.clone();
+        let records = || std::fs::read_to_string(&log).unwrap().matches("<EOR>").count();
+        let mut done = qso("K1ABC");
+        done.band = a.cur_band().to_string();
+        a.record_logged_qso(done);
+
+        // Busy with someone else: K1ABC is parked, K9OLD (worked long ago) is not.
+        a.queue.mark_worked("K9OLD", a.cur_band(), None);
+        directed(&mut a, "W2XYZ", DirectedPayload::Grid("EM28".into()));
+        directed(&mut a, "K1ABC", DirectedPayload::Grid("FN42".into()));
+        directed(&mut a, "K9OLD", DirectedPayload::Grid("EN50".into()));
+        assert_eq!(a.am.len(), 1);
+        assert_eq!(a.am.entries[0].kind(), "Again");
+
+        a.qso.clear_dx();
+        a.qso.tx_enabled = false;
+        a.queue.clear_active();
+        assert!(a.try_answering_machine());
+        assert_eq!(a.qso.dx_call, "K1ABC");
+        sent(&mut a);
+        directed(&mut a, "K1ABC", DirectedPayload::RReport(-12));
+        sent(&mut a);
+        assert_eq!(records(), 1);
+    }
+
+    #[test]
+    fn right_arrow_in_run_mode_adds_to_the_answering_machine_and_marks_b4() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(&dir, &[]);
+        a.apply_command("run");
+        a.queue.mark_worked("K1ABC", a.cur_band(), None);
+        a.decodes.push(DecodeRow {
+            utc_hhmmss: "120000".into(),
+            snr_db: -9,
+            dt_s: 0.0,
+            freq_hz: 900.0,
+            message: "CQ K1ABC FN42".into(),
+            kind: DecodeKind::WorkedBefore,
+            is_even: !a.qso.tx_even,
+            call: Some("K1ABC".into()),
+            grid: Some("FN42".into()),
+        });
+        a.focused = Pane::BandActivity;
+        a.jump_selection(true);
+        // Keep them waiting so the row can be seen.
+        a.operator_halt = true;
+        press(&mut a, KeyCode::Right);
+        let rows = a.snapshot().answering;
+        assert_eq!((rows.len(), rows[0].call.as_str(), rows[0].worked), (1, "K1ABC", true));
+        press(&mut a, KeyCode::Right);
+        assert_eq!(a.am.len(), 1);
+
+        a.operator_halt = false;
+        assert!(a.try_answering_machine());
+        assert_eq!(a.qso.dx_call, "K1ABC");
+        assert!(a.qso.logged_current_dx, "no second log entry");
     }
 
     #[test]

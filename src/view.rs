@@ -146,6 +146,8 @@ pub struct AmRow {
     pub age_s: u64,
     /// Already answered without success; waiting for another call.
     pub tried: bool,
+    /// Already worked today (UTC) on this band.
+    pub worked: bool,
     pub kind: &'static str,
 }
 

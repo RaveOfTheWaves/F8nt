@@ -1401,6 +1401,7 @@ fn render_answering_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                 return ListItem::new(Line::from(vec![
                     Span::styled(format!("{:<8}", r.call), Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD)),
                     Span::styled(format!("{:+3}", r.snr), Style::default().fg(Color::White)),
+                    Span::styled(if r.worked { " B4" } else { "" }, Style::default().fg(Color::LightRed).add_modifier(Modifier::BOLD)),
                     Span::styled(format!(" x{}", r.count), Style::default().fg(Color::Gray)),
                     Span::styled(
                     format!(" {}{}", format_age(r.age_s), if r.tried { " tried" } else { "" }),
@@ -1412,6 +1413,7 @@ fn render_answering_panel(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
                 Span::styled(format!("{:<9}", r.call), Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD)),
                 Span::styled(format!(" {:<5}", r.kind), Style::default().fg(Color::Yellow)),
                 Span::styled(format!(" {:+3}dB", r.snr), Style::default().fg(Color::White)),
+                Span::styled(if r.worked { " B4" } else { "" }, Style::default().fg(Color::LightRed).add_modifier(Modifier::BOLD)),
                 Span::styled(format!(" x{}", r.count), Style::default().fg(Color::Gray)),
                 Span::styled(
                     format!(" {}{}", format_age(r.age_s), if r.tried { " tried" } else { "" }),
@@ -2559,6 +2561,7 @@ mod tests {
                 count: 3,
                 age_s: 42,
                 tried: false,
+                worked: true,
                 kind: "Grid",
             }];
             terminal.draw(|f| render(f, &snap)).unwrap();

@@ -269,6 +269,14 @@ Stations that call **you** (a grid, report or R-report addressed to your callsig
 - While TX is [halted](safety.md#halting), callers wait here and are not answered.
 - A current QSO is never interrupted automatically. To jump the line yourself, focus the pane (`Tab`) and press `Enter`.
 
+### Stations calling again
+
+A station that calls you again within 10 minutes of being logged on the same band and mode probably missed your `RR73`. It is answered again, or listed on the answering machine as `Again`, so the exchange can finish on their side. No second log entry is made. After 10 minutes the answering machine leaves out stations already worked that day.
+
+### Adding a station by hand
+
+In Run mode, the right arrow on a Band Activity line puts the sending station on the answering machine. It takes its turn in the usual order. A station already worked that UTC day on this band is marked `B4`: it is answered, but not logged again.
+
 ### CQ during a pileup
 
 With callers always waiting, Run would otherwise never get back to `CQ`, and stations watching for CQs would not know you are on. So after **5 QSOs or 10 minutes** without one, whichever comes first, Run sends a `CQ`, listens for one slot, then returns to the answering machine. It never interrupts a QSO.
