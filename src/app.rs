@@ -108,6 +108,12 @@ const GAVE_UP_HOLD: std::time::Duration = std::time::Duration::from_secs(600);
 /// Longest we hold a commanded frequency against the radio's reports.
 const QSY_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
 const TX_SAFETY_GRACE: std::time::Duration = std::time::Duration::from_millis(400);
+/// The meter is instantaneous: power must stay over the limit this long to act on it.
+const POWER_SUSTAIN: Duration = Duration::from_secs(1);
+/// After a drive change the output may surge while the radio settles.
+const POWER_SETTLE: Duration = Duration::from_millis(1500);
+/// This far over the limit (50 W against 35 W) is acted on at once.
+const POWER_HARD_FACTOR: f32 = 10.0 / 7.0;
 
 pub struct App {
     pub cfg: Config,
@@ -191,6 +197,10 @@ pub struct App {
     am_active: Option<crate::answering::AmEntry>,
     /// When the current transmission began (for the key-down grace period).
     tx_active_since: Option<Instant>,
+    /// Power over the limit: since when, and the highest reading.
+    over_power: Option<(Instant, f32)>,
+    /// When F8nt last changed the drive.
+    power_set_at: Option<Instant>,
     /// Last logged QSO + when, for the banner/flash.
     logged: Option<(Instant, LoggedBanner)>,
     /// Program launch time (for the session run-time readout).
@@ -371,6 +381,8 @@ impl App {
             connected_since: None,
             am_active: None,
             tx_active_since: None,
+            over_power: None,
+            power_set_at: None,
             logged: None,
             started: Instant::now(),
             session_qsos: 0,
@@ -883,6 +895,7 @@ impl App {
         }
         if !self.tx_in_progress {
             self.tx_active_since = None;
+            self.end_power_spike();
             return;
         }
         let since = *self.tx_active_since.get_or_insert_with(Instant::now);
@@ -893,8 +906,24 @@ impl App {
         let (max_w, max_swr) = (self.cfg.max_tx_watts, self.cfg.max_swr);
         let mut reason = None;
         if max_w > 0.0 {
-            if let Some(w) = self.radio_state.tx_power_w.filter(|w| *w > max_w) {
-                reason = Some(format!("power {w:.1}W exceeds limit {max_w:.1}W"));
+            match self.radio_state.tx_power_w.filter(|w| *w > max_w) {
+                Some(w) if w >= max_w * POWER_HARD_FACTOR => {
+                    self.over_power = None;
+                    reason = Some(format!("power {w:.1}W exceeds limit {max_w:.1}W"));
+                }
+                Some(w) => {
+                    let (since, peak) = self.over_power.get_or_insert((Instant::now(), w));
+                    *peak = peak.max(w);
+                    // The second is counted from when the radio has settled.
+                    let settled = self.power_set_at.map(|t| t + POWER_SETTLE);
+                    let from = settled.map_or(*since, |t| t.max(*since));
+                    if Instant::now().saturating_duration_since(from) >= POWER_SUSTAIN {
+                        let (peak, held) = (*peak, since.elapsed().as_secs_f32());
+                        self.over_power = None;
+                        reason = Some(format!("power {peak:.1}W exceeds limit {max_w:.1}W for {held:.1}s"));
+                    }
+                }
+                None => self.end_power_spike(),
             }
         }
         if reason.is_none() && max_swr > 0.0 {
@@ -904,6 +933,14 @@ impl App {
         }
         if let Some(r) = reason {
             self.safety_overage(r);
+        }
+    }
+
+    /// Power came back under the limit (or TX ended) before it had to be acted on.
+    fn end_power_spike(&mut self) {
+        if let Some((since, peak)) = self.over_power.take() {
+            let (held, max) = (since.elapsed().as_secs_f32(), self.cfg.max_tx_watts);
+            self.log_file(&format!("power spike: peak {peak:.1}W for {held:.2}s (limit {max:.1}W) — no cut"));
         }
     }
 
@@ -2458,6 +2495,7 @@ impl App {
 
     fn set_radio_power(&mut self, pct: u8) {
         let p = pct.min(100);
+        self.power_set_at = Some(Instant::now());
         self.radio_state.tx_drive_pct = Some(p);
         self.radio.send(RadioCommand::SetDrive(p));
         let msg = format!("radio power {p}%");
@@ -4873,6 +4911,40 @@ mod safety_tests {
         press(&mut a, KeyCode::Esc);
         a.apply_command("manual lever");
         assert!(matches!(&a.modal, ModalState::Manual(v) if v.page.is_some() && v.query == "lever"));
+    }
+
+    #[test]
+    fn a_brief_power_spike_is_logged_but_not_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(&dir, &["--max-tx-watts", "35"]);
+        let ago = |ms| Instant::now().checked_sub(Duration::from_millis(ms));
+        let key = |a: &mut App, w: f32| {
+            a.tx_in_progress = true;
+            a.qso.tx_enabled = true;
+            a.radio_state.tx_drive_pct.get_or_insert(45);
+            a.radio_state.tx_power_w = Some(w);
+            a.tx_active_since = ago(2000);
+            a.check_tx_safety();
+        };
+        key(&mut a, 36.3);
+        assert_eq!((a.safety_backoffs, a.over_power.is_some()), (0, true));
+        key(&mut a, 28.0);
+        assert_eq!((a.safety_backoffs, a.over_power.is_some()), (0, false));
+
+        // Held for a second: cut.
+        key(&mut a, 36.3);
+        a.over_power = ago(1100).map(|t| (t, 36.3));
+        key(&mut a, 36.0);
+        assert_eq!(a.safety_backoffs, 1);
+
+        // The radio is still settling from that change, so the same reading waits.
+        key(&mut a, 36.0);
+        a.over_power = ago(1100).map(|t| (t, 36.0));
+        key(&mut a, 36.0);
+        assert_eq!(a.safety_backoffs, 1);
+        // Far over is cut at once, settling or not.
+        key(&mut a, 51.0);
+        assert_eq!(a.safety_backoffs, 2);
     }
 
     #[test]

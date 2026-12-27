@@ -22,6 +22,14 @@ The voltage is for information only: there is no voltage limit.
 
 Set any of them to `0` to turn that limit off (`:temp off` also works). Turning off the power or SWR limit is not recommended. `:save` stores them in your config. The current limits show in the top bar as `LIM:35W/2.0`.
 
+The power meter is instantaneous, so a brief spike is not acted on:
+
+- Power must stay over the limit for **1 second**.
+- At about 1.4 times the limit or more (50 W against 35 W) it is acted on at once.
+- After F8nt changes the drive, the second is counted only once the radio has had 1.5 seconds to settle.
+
+A spike that passes by itself is noted in the event log with its peak and length (`power spike: peak 36.3W for 0.20s`). SWR and temperature are acted on as soon as they are read.
+
 When the power or SWR limit is exceeded F8nt first tries to fix it by backing off. It aborts that transmission, cuts the radio drive by **5%**, and leaves TX enabled so the next slot retries at the lower power. It does this up to **three times (15% in total)**, and a transmission that finishes within the limits resets the count. If the radio still reports an overage after the third cut, or the drive level isn't known, F8nt does the full stop:
 
 1. aborts the transmission and drops PTT,
