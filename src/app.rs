@@ -259,6 +259,9 @@ fn carries_key(input: &str) -> bool {
         && words.next().is_some_and(|a| !a.eq_ignore_ascii_case("clear"))
 }
 
+/// Band Activity held on an older line goes back to the newest after this long untouched.
+const BAND_HOLD: Duration = Duration::from_secs(60);
+
 /// A station calling again this soon after we logged them didn't get our confirmation.
 const REPEAT_WINDOW: Duration = Duration::from_secs(600);
 
@@ -593,6 +596,7 @@ impl App {
         }
         self.sort_am();
         self.check_run_watchdog();
+        self.release_band_hold();
         if self.focused == Pane::Answering && self.am.is_empty() && self.run.is_none() {
             self.focused = Pane::Queue;
         }
@@ -1572,6 +1576,17 @@ impl App {
         }
     }
 
+    /// Follow the newest decode again once the operator has left Band Activity, or has
+    /// not touched a key for [`BAND_HOLD`].
+    fn release_band_hold(&mut self) {
+        if self.focused == Pane::BandActivity && self.last_key.elapsed() < BAND_HOLD {
+            return;
+        }
+        if !self.is_at_newest_decode() {
+            self.decode_sel = if self.cfg.invert_band_activity { self.decodes.len() - 1 } else { 0 };
+        }
+    }
+
     fn selected_decode(&self) -> Option<&DecodeRow> {
         let len = self.decodes.len();
         if len == 0 || self.decode_sel >= len {
@@ -1595,6 +1610,13 @@ impl App {
             self.decode_sel = 0;
             return;
         }
+        // A highlighted line that has aged out of the list has nothing left to hold the
+        // view on: go back to the newest rather than sit at the oldest end for good.
+        let dropped = match self.cfg.invert_band_activity {
+            true => self.decode_sel < drained,
+            false => self.decode_sel + added >= self.decodes.len(),
+        };
+        let follow_newest = follow_newest || dropped;
         if self.cfg.invert_band_activity {
             // Oldest at top (0), newest at bottom (len - 1)
             self.decode_sel = self.decode_sel.saturating_sub(drained);
@@ -1606,7 +1628,7 @@ impl App {
             if follow_newest {
                 self.decode_sel = 0;
             } else {
-                self.decode_sel = (self.decode_sel + added).min(self.decodes.len() - 1);
+                self.decode_sel += added;
             }
         }
     }
@@ -4911,6 +4933,52 @@ mod safety_tests {
         press(&mut a, KeyCode::Esc);
         a.apply_command("manual lever");
         assert!(matches!(&a.modal, ModalState::Manual(v) if v.page.is_some() && v.query == "lever"));
+    }
+
+    #[test]
+    fn a_highlight_that_ages_out_returns_band_activity_to_the_newest() {
+        for invert in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut a = app(&dir, &[]);
+            a.cfg.invert_band_activity = invert;
+            let row = DecodeRow {
+                utc_hhmmss: "120000".into(),
+                snr_db: -9,
+                dt_s: 0.0,
+                freq_hz: 900.0,
+                message: "CQ K1ABC FN42".into(),
+                kind: DecodeKind::Cq,
+                is_even: true,
+                call: None,
+                grid: None,
+            };
+            let add = |a: &mut App, n: usize| {
+                let follow = a.is_at_newest_decode();
+                a.decodes.extend(std::iter::repeat_n(row.clone(), n));
+                a.trim_decodes(follow, n);
+            };
+            add(&mut a, MAX_DECODES);
+            // Highlight a line a little way back: the view holds on it.
+            a.decode_sel = if invert { MAX_DECODES - 11 } else { 10 };
+            add(&mut a, 5);
+            assert!(!a.is_at_newest_decode(), "invert={invert}");
+            add(&mut a, MAX_DECODES);
+            assert!(a.is_at_newest_decode(), "invert={invert} sel={}", a.decode_sel);
+
+            // Held while the operator is on the pane, released by time or by leaving.
+            let back = if invert { MAX_DECODES - 11 } else { 10 };
+            a.focused = Pane::BandActivity;
+            (a.decode_sel, a.last_key) = (back, Instant::now());
+            a.release_band_hold();
+            assert_eq!(a.decode_sel, back);
+            a.last_key = Instant::now().checked_sub(Duration::from_secs(61)).unwrap();
+            a.release_band_hold();
+            assert!(a.is_at_newest_decode(), "after a minute, invert={invert}");
+            (a.decode_sel, a.last_key) = (back, Instant::now());
+            press(&mut a, KeyCode::Tab);
+            a.tick();
+            assert!(a.is_at_newest_decode(), "after leaving, invert={invert}");
+        }
     }
 
     #[test]

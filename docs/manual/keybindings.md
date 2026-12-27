@@ -94,6 +94,8 @@ The keys you will use most. The sections below list everything.
 
 ## Band Activity pane
 
+Moving the highlight off the newest line holds the view there while you read, so new decodes arrive out of sight. `g` returns to the newest (`G` if the list is set to read oldest first); it also returns by itself when you move to another pane, after 60 seconds without a key press, or once the highlighted line has aged out of the list.
+
 | Key | Action |
 |-----|--------|
 | `Right` | Add the **caller** (the station that sent the highlighted message) to the queue. For a CQ, that is the CQing station |
