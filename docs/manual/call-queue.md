@@ -206,7 +206,7 @@ F8nt calls `CQ POTA`, works whoever answers, logs the contact, then works anyone
 - **Directive:** `POTA` by default. `:run SOTA` changes it and `:run on none` sends a plain `CQ`.
 - `:save` keeps the directive and the frequency. Run itself is never saved, so F8nt does not start transmitting at launch.
 - `Esc` or `T` pauses; `T` again resumes. `H`, `O`, `:run off`, a band change or a safety lockout ends the Run.
-- **Operator watchdog:** after 10 minutes without a key press, F8nt stops transmitting, the status line shows `PAUSED` and a red pop-up says TX is disabled and how long it has been since your last key press. `T` resumes; `Enter` or `Esc` closes the pop-up and leaves TX off. The pop-up also reminds you how to change the limit. Change it with `:run-timeout <MINUTES>` (`0` = off).
+- **Operator watchdog:** after 10 minutes without a key press, Run stops. A contact already under way is finished first, or dropped when it runs out of TX turns (with unlimited turns, each step gets a single send, and a step already repeated stops at once). No new CQ or caller is started while the status line shows `STOPPING`, any key press calls the stop off, and 10 minutes is the most it will take. F8nt then stops transmitting, the status line shows `PAUSED` and a red pop-up says TX is disabled and how long it has been since your last key press. `T` resumes; `Enter` or `Esc` closes the pop-up and leaves TX off. The pop-up also reminds you how to change the limit. Change it with `:run-timeout <MINUTES>` (`0` = off).
 
 ### Status line
 

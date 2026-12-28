@@ -32,7 +32,7 @@ In the command bar, `↑` steps back through the commands you have run this sess
 | `:cq-every <QSOS> <MIN>` / `:cq-every off` | [CQ at intervals](call-queue.md#cq-during-a-pileup) in Run mode (`0` turns one limit off, default 5 and 10) |
 | `:manual [WORD]` (`:man`, `:help`) | Open the [in-app manual](keybindings.md#in-app-manual), at the first mention of `WORD` if given |
 | `:cmd-history <N>` | How many commands `↑` can bring back (default 10, `0` = off) |
-| `:run-timeout <MIN>` | Run stops transmitting after this long without a key press (`0` = off, default 10) |
+| `:run-timeout <MIN>` | Run stops after this long without a key press, finishing the contact in progress first (`0` = off, default 10) |
 | `:am max <N\|unlimited>` / `:am order <NAME>` | [Answering machine size and order](call-queue.md#pileup-order-and-size) |
 | `:collapse <NAME\|none>` | Collapse or open `activity`, `queue`, `answering`, `cqs`, `tx`, `waterfall` or `log` (key `z`) |
 | `:cq [DIRECTIVE]` | Start calling CQ (optional directive, e.g. `:cq DX` or `:cq POTA`) |

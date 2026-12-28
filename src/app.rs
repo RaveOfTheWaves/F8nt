@@ -92,6 +92,9 @@ impl EventFile {
     }
 }
 
+/// Longest a timed-out Run keeps going to finish the contact in progress.
+const WIND_DOWN_MAX: Duration = Duration::from_secs(600);
+
 const FINAL_WAIT: std::time::Duration = std::time::Duration::from_secs(35);
 /// Ignore power/SWR readings this long after key-down (radio ramp-up transient).
 /// On an over-limit reading, drop drive by this many percent points and retry...
@@ -153,6 +156,8 @@ pub struct App {
     safety_alert_dismissed: bool,
     /// The last key press before Run timed out; set while its pop-up is up.
     idle_since: Option<Instant>,
+    /// The Run timed out mid-contact: when, and the TX turn limit to restore afterwards.
+    winding_down: Option<(Instant, u32)>,
     /// Drive back-offs applied since the last clean transmission (max `SAFETY_BACKOFF_TRIES`).
     safety_backoffs: u8,
     /// Queue pane shows only the current band/mode, without the band/mode tags.
@@ -362,6 +367,7 @@ impl App {
             safety_alert_at: None,
             safety_alert_dismissed: false,
             idle_since: None,
+            winding_down: None,
             safety_backoffs: 0,
             decode_pending: None,
             tx_rows_ahead: 0,
@@ -856,6 +862,7 @@ impl App {
 
     /// The operator wants silence: stop now and stay stopped until they resume.
     fn halt_by_operator(&mut self) {
+        self.end_wind_down();
         self.halt_tx_now();
         self.operator_halt = true;
         self.return_to_cq = false;
@@ -864,6 +871,7 @@ impl App {
 
     /// The operator asked to transmit again.
     fn resume_tx(&mut self) {
+        self.end_wind_down();
         self.operator_halt = false;
         self.idle_since = None;
     }
@@ -1073,7 +1081,7 @@ impl App {
             .entries
             .iter()
             .any(|e| !e.tried && (e.repeat || !self.queue.was_worked_today(&e.call, band)));
-        if !unanswered || !waiting || self.operator_halt || self.am.disabled || self.tx_lockout.is_some() || !self.qso.auto_seq {
+        if !unanswered || !waiting || self.winding_down.is_some() || self.operator_halt || self.am.disabled || self.tx_lockout.is_some() || !self.qso.auto_seq {
             return false;
         }
         self.log(format!("AM: caller waiting — leaving {dx} to answer it"));
@@ -1086,6 +1094,7 @@ impl App {
     /// Answer the best waiting caller if we are free. Takes priority over the call queue.
     fn try_answering_machine(&mut self) -> bool {
         if self.am.is_empty()
+            || self.winding_down.is_some()
             || self.cq_break()
             || self.operator_halt
             || self.am.disabled
@@ -1107,7 +1116,7 @@ impl App {
     }
 
     fn try_queue_pick(&mut self) {
-        if self.operator_halt || self.tx_lockout.is_some() {
+        if self.operator_halt || self.winding_down.is_some() || self.tx_lockout.is_some() {
             return;
         }
         if self.try_answering_machine() {
@@ -1338,7 +1347,12 @@ impl App {
                 return;
             }
             if !is_cur
-                && (cq_break || qso_busy || self.is_busy() || self.tx_lockout.is_some() || self.operator_halt)
+                && (cq_break
+                    || qso_busy
+                    || self.is_busy()
+                    || self.tx_lockout.is_some()
+                    || self.operator_halt
+                    || self.winding_down.is_some())
                 && (!worked || again)
             {
                 self.qso.remember_received(from, payload, batch.dial_freq_hz);
@@ -1354,6 +1368,12 @@ impl App {
                 }
                 return;
             }
+        }
+        if self.winding_down.is_some()
+            && crate::answering::AnsweringMachine::is_call(payload)
+            && !self.qso.dx_call.eq_ignore_ascii_case(from)
+        {
+            return;
         }
         if crate::answering::AnsweringMachine::is_call(payload)
             && !self.qso.dx_call.eq_ignore_ascii_case(from)
@@ -2693,21 +2713,73 @@ impl App {
         format!("answering machine holds {}", fmt_am_max(max))
     }
 
-    /// Run mode stops transmitting when nobody has touched a key for a while.
+    /// Run mode stops transmitting when nobody has touched a key for a while. A contact
+    /// already under way is finished, or dropped by the TX turn limit, first.
     fn check_run_watchdog(&mut self) {
         let limit = self.cfg.run_timeout;
-        if self.run.is_none() || limit == 0 || self.operator_halt {
+        let timed_out = self.run.is_some()
+            && limit > 0
+            && !self.operator_halt
+            && self.last_key.elapsed() >= Duration::from_secs(limit.saturating_mul(60));
+        if !timed_out {
+            // A key press (or the Run ending) calls the stop off.
+            self.end_wind_down();
             return;
         }
-        if self.last_key.elapsed() >= Duration::from_secs(limit.saturating_mul(60)) {
-            self.halt_by_operator();
-            self.idle_since = Some(self.last_key);
-            let msg = format!("RUN paused: no key press for {limit} min (T resumes)");
-            self.log(msg.clone());
-            self.status_msg = Some(msg);
-            let _ = std::io::stdout().write_all(b"\x07");
-            let _ = std::io::stdout().flush();
+        if let Some((since, _)) = self.winding_down {
+            if !self.contact_under_way() || since.elapsed() >= WIND_DOWN_MAX {
+                self.stop_for_timeout();
+            }
+            return;
         }
+        // Unlimited turns: each step gets one send, and one already repeated stops here.
+        let turns = self.qso.max_step_attempts;
+        let repeated = turns == 0 && self.qso.step_attempts > 1;
+        if repeated || !self.contact_under_way() {
+            self.stop_for_timeout();
+            return;
+        }
+        self.winding_down = Some((Instant::now(), turns));
+        if turns == 0 {
+            self.qso.max_step_attempts = 1;
+        }
+        let msg = format!("RUN timed out: finishing {}, then TX off", self.qso.dx_call);
+        self.log(msg.clone());
+        self.status_msg = Some(msg);
+    }
+
+    /// A contact we are still sending, or still expecting an answer, for.
+    fn contact_under_way(&self) -> bool {
+        if self.tx_lockout.is_some() || self.qso.dx_call.is_empty() {
+            return false;
+        }
+        if self.tx_in_progress || self.holding_for_final() {
+            return true;
+        }
+        match self.qso.stage {
+            // Out of turns with no reply slot left to wait for: nothing more will happen.
+            QsoStage::Calling | QsoStage::ReportSent | QsoStage::RReportSent | QsoStage::Rr73Sent => {
+                self.qso.tx_enabled && (!self.qso.attempts_exhausted() || self.reply_due.is_some())
+            }
+            QsoStage::Completed => self.qso.tx_enabled,
+            QsoStage::Idle | QsoStage::CallingCq => false,
+        }
+    }
+
+    fn end_wind_down(&mut self) {
+        if let Some((_, turns)) = self.winding_down.take() {
+            self.qso.max_step_attempts = turns;
+        }
+    }
+
+    fn stop_for_timeout(&mut self) {
+        self.halt_by_operator();
+        self.idle_since = Some(self.last_key);
+        let msg = format!("RUN paused: no key press for {} min (T resumes)", self.cfg.run_timeout);
+        self.log(msg.clone());
+        self.status_msg = Some(msg);
+        let _ = std::io::stdout().write_all(b"\x07");
+        let _ = std::io::stdout().flush();
     }
 
     /// The Run status line: park, contacts today, rate, callers waiting, watchdog.
@@ -2732,6 +2804,7 @@ impl App {
         let rate = recent as u64 * 3600 / window.as_secs();
         let stop = match self.cfg.run_timeout {
             _ if self.operator_halt => "  PAUSED".to_string(),
+            _ if self.winding_down.is_some() => "  STOPPING".to_string(),
             0 => String::new(),
             m => {
                 let left = (m.saturating_mul(60)).saturating_sub(self.last_key.elapsed().as_secs());
@@ -2746,7 +2819,7 @@ impl App {
             let left = self.cfg.cq_every_min.saturating_mul(60).saturating_sub(run.last_cq.elapsed().as_secs());
             next.push(format!("{}:{:02}", left / 60, left % 60));
         }
-        let cq = match next.is_empty() {
+        let cq = match next.is_empty() || self.winding_down.is_some() {
             true => String::new(),
             false if self.cq_due() => "  CQ next".into(),
             false => format!("  CQ {}", next.join("/")),
@@ -5040,6 +5113,70 @@ mod safety_tests {
         press(&mut a, KeyCode::Enter);
         assert_eq!(a.cfg.run_timeout, 20);
         assert!(a.snapshot().idle_alert_s.is_none() && !a.qso.tx_enabled);
+    }
+
+    #[test]
+    fn a_run_timeout_lets_the_contact_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = app(&dir, &[]);
+        a.apply_command("run");
+        let idle = |a: &mut App| {
+            a.last_key = Instant::now().checked_sub(Duration::from_secs(605)).unwrap();
+            a.check_run_watchdog();
+        };
+        directed(&mut a, "K1AAA", DirectedPayload::Grid("EM28".into()));
+        sent(&mut a);
+        idle(&mut a);
+        assert!(!a.operator_halt && a.qso.tx_enabled, "waits for K1AAA");
+        assert!(a.run_status().contains("STOPPING"));
+        // A newcomer waits on the answering machine.
+        directed(&mut a, "K2BBB", DirectedPayload::Grid("EM29".into()));
+        assert_eq!((a.qso.dx_call.as_str(), a.am.len()), ("K1AAA", 1));
+        directed(&mut a, "K1AAA", DirectedPayload::RReport(-7));
+        sent(&mut a);
+        idle(&mut a);
+        assert!(a.operator_halt && !a.qso.tx_enabled);
+        assert!(a.snapshot().idle_alert_s.is_some());
+        assert_eq!(a.am.len(), 1);
+    }
+
+    #[test]
+    fn a_run_timeout_drops_the_contact_at_the_turn_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        // With a limit it is used up; unlimited allows one send a step.
+        for (turns, more_sends) in [(3, 2), (0, 0)] {
+            let mut a = app(&dir, &[]);
+            a.apply_command("run");
+            a.qso.max_step_attempts = turns;
+            let idle = |a: &mut App| {
+                a.last_key = Instant::now().checked_sub(Duration::from_secs(605)).unwrap();
+                a.check_run_watchdog();
+            };
+            directed(&mut a, "K1AAA", DirectedPayload::Grid("EM28".into()));
+            sent(&mut a);
+            idle(&mut a);
+            assert!(!a.operator_halt, "{turns}: the reply slot is still to come");
+            for _ in 0..more_sends {
+                a.reply_window_closed();
+                sent(&mut a);
+                idle(&mut a);
+                assert!(!a.operator_halt);
+            }
+            a.reply_window_closed();
+            idle(&mut a);
+            assert!(a.operator_halt && !a.qso.tx_enabled, "{turns}");
+            assert_eq!(a.qso.max_step_attempts, turns);
+        }
+        // Unlimited and already repeating: stop at once.
+        let mut a = app(&dir, &[]);
+        a.apply_command("run");
+        a.qso.max_step_attempts = 0;
+        directed(&mut a, "K1AAA", DirectedPayload::Grid("EM28".into()));
+        sent(&mut a);
+        sent(&mut a);
+        a.last_key = Instant::now().checked_sub(Duration::from_secs(605)).unwrap();
+        a.check_run_watchdog();
+        assert!(a.operator_halt && !a.qso.tx_enabled);
     }
 
     #[test]
