@@ -60,6 +60,8 @@ pub struct UserSettings {
     #[serde(default)]
     pub event_upload: bool,
     #[serde(default)]
+    pub cq_odd: bool,
+    #[serde(default)]
     pub my_state: String,
     #[serde(default)]
     pub my_cnty: String,
@@ -167,6 +169,7 @@ impl Default for UserSettings {
             lever_unqueued: false,
             awards: default_awards(),
             event_upload: false,
+            cq_odd: false,
             my_state: String::new(),
             my_cnty: String::new(),
             my_rig: String::new(),
@@ -289,6 +292,7 @@ impl UserSettings {
             lever_unqueued: cfg.lever_unqueued,
             awards: cfg.awards.clone(),
             event_upload: cfg.event_upload,
+            cq_odd: cfg.cq_odd,
             my_state: cfg.my_state.clone(),
             my_cnty: cfg.my_cnty.clone(),
             my_rig: cfg.my_rig.clone(),
@@ -506,6 +510,9 @@ impl UserSettings {
             cfg.my_antenna = self.my_antenna.clone();
         }
         cfg.home_grid = self.home_grid.clone();
+        if !cli.has("cq_odd") {
+            cfg.cq_odd = self.cq_odd;
+        }
         if !cli.has("event_upload") {
             cfg.event_upload = self.event_upload;
         }

@@ -69,7 +69,7 @@ The keys you will use most. The sections below list everything.
 | `S` | **Skip** the active queued target (sets a cooldown and rotates) |
 | `d` | **Drop** the active QSO (back to the armed queue or CQ mode); when idle in the Queue pane, removes the selected entry |
 | `M` | Toggle digital mode (`FT8` / `FT4`) |
-| `E` | Toggle TX slot parity (`EVEN` / `ODD`) |
+| `E` | Toggle TX slot parity (`EVEN` / `ODD`). A new CQ or Run starts on even, or odd with `:cq-slot odd` |
 | `f` | Toggle **Hold TX Freq** |
 | `n` / `N` | Cycle max TX turns per QSO step (`1..5`, `Off`) |
 | `<` / `>` | Nudge the TX audio offset (`-50 Hz` / `+50 Hz`) |

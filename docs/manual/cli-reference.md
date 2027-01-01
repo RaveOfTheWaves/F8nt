@@ -59,6 +59,7 @@ Every flag below can also be saved in `~/.config/f8nt/config.json` (use `:save`,
 | `--am-max <N>` | `12` | Callers the answering machine keeps (`0` = unlimited) |
 | `--am-order <NAME>` | `recent` | Answering order: `recent`, `first`, `loud`, `weak` or `far` |
 | `--collapsed <LIST>` | none | Panes to start [collapsed](keybindings.md#collapsing-panes), comma-separated |
+| `--cq-odd` | off | Start a CQ or Run on the odd slot instead of even (`:cq-slot`) |
 | `--event-upload` | off | Upload special event contacts to QRZ |
 | `--awards <list>` | `a250,was,dxcc,grid` | Priority for the [Wanted sort](call-queue.md#wanted-awards): `a250`, `was`, `dxcc`, `grid`, `wpx` |
 | `--lever-unqueued` | off | With the Lever sort, also call CQs that match a lever but are not queued |

@@ -26,6 +26,7 @@ In the command bar, `↑` steps back through the commands you have run this sess
 | `:run [on\|off] [DIRECTIVE]` | [Run mode](call-queue.md#run-mode-activating): CQ loop on a held TX frequency (key `O`); directive `POTA` by default, `none` for plain CQ |
 | `:activate <PARK\|off>` (alias `:park`) | Start or end a [POTA activation log](call-queue.md#activation-log) |
 | `:act` | Open the [activation form](call-queue.md#activation-form) |
+| `:cq-slot [even\|odd]` | Slot a new CQ or Run starts on (even by default) |
 | `:event-upload [on\|off]` | Upload special event contacts to QRZ (off by default) |
 | `:grid <GRID>` | Set your grid (`:save` to keep) |
 | `:activate event <NAME> [CALL]` | Start a [special event](call-queue.md#special-events) log, optionally on the event's callsign, for example `:activate event W1AW W1AW/0KS` |

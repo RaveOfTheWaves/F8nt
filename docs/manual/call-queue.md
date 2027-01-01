@@ -202,7 +202,7 @@ F8nt calls `CQ POTA`, works whoever answers, logs the contact, then works anyone
 
 - **Simpler screen:** the Call Queue and Recent CQs / Heard panes are hidden, and the answering machine takes their place, even while nobody is waiting.
 - **The queue is not called** during a Run. Its contents are kept.
-- **The TX frequency and slot are held.** Callers do not move you. Change them with `<` / `>`, `r`, `:tx-freq` or `E`.
+- **The TX frequency and slot are held.** Run starts on the even slot, or odd with `:cq-slot odd` (`:save` to keep). Callers do not move you. Change them with `<` / `>`, `r`, `:tx-freq` or `E`.
 - **Directive:** `POTA` by default. `:run SOTA` changes it and `:run on none` sends a plain `CQ`.
 - `:save` keeps the directive and the frequency. Run itself is never saved, so F8nt does not start transmitting at launch.
 - `Esc` or `T` pauses; `T` again resumes. `H`, `O`, `:run off`, a band change or a safety lockout ends the Run.

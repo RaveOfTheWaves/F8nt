@@ -210,10 +210,8 @@ pub struct App {
     logged: Option<(Instant, LoggedBanner)>,
     /// Program launch time (for the session run-time readout).
     started: Instant,
-    /// QSOs logged since launch.
-    session_qsos: u32,
-    /// The band of each QSO logged this session.
-    session_bands: Vec<String>,
+    /// (our callsign, band) of each QSO logged since launch.
+    session: Vec<(String, String)>,
     /// QSOs in the ADIF log (loaded at start + logged this session).
     log_total: u32,
     /// True after the first `X` press; a second consecutive `X` clears the queue.
@@ -394,8 +392,7 @@ impl App {
             power_set_at: None,
             logged: None,
             started: Instant::now(),
-            session_qsos: 0,
-            session_bands: Vec::new(),
+            session: Vec::new(),
             log_total: 0,
             clear_armed: false,
             show_helpers: !cfg.hide_helpers,
@@ -1532,8 +1529,7 @@ impl App {
                 if !event_call {
                     self.queue.worked_awards.add(&rec.call, grid.as_deref(), &rec.band, &rec.qso_date);
                 }
-                self.session_qsos += 1;
-                self.session_bands.push(rec.band.clone());
+                self.session.push((self.cfg.normalized_call(), rec.band.clone()));
                 self.log_total += 1;
                 let has_key = !no_upload
                     && self
@@ -2240,6 +2236,7 @@ impl App {
                 self.resume_tx();
                 self.return_to_cq = true;
                 self.queue.clear_active();
+                self.qso.tx_even = !self.cfg.cq_odd;
                 self.qso.start_cq(None);
                 self.status_msg = Some("calling CQ".into());
             }
@@ -2640,7 +2637,7 @@ impl App {
             self.cfg.run_directive = d;
         }
         if self.run.is_none() {
-            self.run = Some(RunState { tx_even: self.qso.tx_even, previous_hold: self.qso.hold_tx_freq, started: Instant::now(),
+            self.run = Some(RunState { tx_even: !self.cfg.cq_odd, previous_hold: self.qso.hold_tx_freq, started: Instant::now(),
                 since_cq_qsos: 0,
                 last_cq: Instant::now(),
                 cq_listen: false,
@@ -2655,6 +2652,10 @@ impl App {
                 self.qso.clear_dx();
             }
             self.queue.clear_active();
+            // A contact under way keeps its slot; the Run takes its own at the next CQ.
+            if !self.contact_under_way() {
+                self.qso.tx_even = !self.cfg.cq_odd;
+            }
             if !self.pane_shown(self.focused) {
                 self.focused = Pane::Answering;
             }
@@ -3152,6 +3153,15 @@ impl App {
             self.cfg.normalized_call(),
             self.cfg.normalized_grid()
         )
+    }
+
+    /// This session's QSOs under the callsign now on the air: all, and on this band.
+    fn session_counts(&self) -> (u32, u32) {
+        let call = self.cfg.normalized_call();
+        let band = self.cur_band();
+        let ours = || self.session.iter().filter(|(c, _)| *c == call);
+        let on_band = ours().filter(|(_, b)| b.eq_ignore_ascii_case(band)).count();
+        (ours().count() as u32, on_band as u32)
     }
 
     /// The callsign on the air changed: stop, and start afresh as the new one.
@@ -4109,6 +4119,16 @@ impl App {
                 }
                 None => "usage: lever DIR [WEIGHT]".into(),
             },
+            "cq-slot" => {
+                match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+                    Some("even") => self.cfg.cq_odd = false,
+                    Some("odd") => self.cfg.cq_odd = true,
+                    None => {}
+                    Some(_) => return "usage: cq-slot [even|odd]".into(),
+                }
+                let slot = if self.cfg.cq_odd { "odd" } else { "even" };
+                format!("a new CQ or Run starts on {slot} slots (E flips the current one; :save to keep)")
+            }
             "event-upload" => {
                 match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
                     Some("on" | "1" | "true") => self.cfg.event_upload = true,
@@ -4267,6 +4287,7 @@ impl App {
                 self.resume_tx();
                 self.return_to_cq = true;
                 self.queue.clear_active();
+                self.qso.tx_even = !self.cfg.cq_odd;
                 self.qso.start_cq(args.first().map(|s| s.to_string()));
                 match args.first() {
                     Some(d) => format!("calling CQ {}", d.to_ascii_uppercase()),
@@ -4707,8 +4728,8 @@ impl App {
                 None
             },
             session_secs: self.started.elapsed().as_secs(),
-            session_qsos: self.session_qsos,
-            session_band_qsos: self.session_bands.iter().filter(|b| b.eq_ignore_ascii_case(self.cur_band())).count() as u32,
+            session_qsos: self.session_counts().0,
+            session_band_qsos: self.session_counts().1,
             log_total: self.log_total,
             queue_sort: self.queue.sort,
             queue_sort_then: self.queue.then,
@@ -5399,7 +5420,7 @@ mod safety_tests {
         sent(&mut a);
         directed(&mut a, "K1ABC", DirectedPayload::RReport(-8));
         sent(&mut a);
-        assert_eq!(a.session_qsos, 1);
+        assert_eq!(a.session_counts().0, 1);
         let text = std::fs::read_to_string(&a.cfg.adif).unwrap();
         assert!(text.contains("<STATION_CALLSIGN:8>W1AW/0KS") && text.contains("<OPERATOR:5>N0TRG"), "{text}");
         assert!(text.contains("| OP N0TRG | GRID FN31"), "{text}");
@@ -5602,12 +5623,12 @@ mod safety_tests {
         sent(&mut a);
         directed(&mut a, "W1AW", DirectedPayload::RReport(-8));
         sent(&mut a); // our RR73: logged, and the waiting caller is next
-        assert_eq!(a.session_qsos, 1);
+        assert_eq!(a.session_counts().0, 1);
         assert_eq!(a.qso.dx_call, "K1ABC");
 
         directed(&mut a, "K1ABC", DirectedPayload::RReport(-3));
         sent(&mut a);
-        assert_eq!(a.session_qsos, 2);
+        assert_eq!(a.session_counts().0, 2);
         assert_eq!(a.qso.stage, QsoStage::CallingCq);
         assert!(a.qso.tx_enabled);
         assert_eq!(a.qso.tx_even, even);
@@ -5617,7 +5638,7 @@ mod safety_tests {
         directed(&mut a, "K1ABC", DirectedPayload::RReport(-3));
         assert_eq!(a.qso.active_tx, TxSlot::Tx4);
         sent(&mut a);
-        assert_eq!(a.session_qsos, 2);
+        assert_eq!(a.session_counts().0, 2);
         assert_eq!(a.qso.stage, QsoStage::CallingCq);
     }
 
@@ -5821,6 +5842,44 @@ mod safety_tests {
     }
 
     #[test]
+    fn session_counts_follow_the_callsign() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        let work = |a: &mut App, call: &str| {
+            let band = a.cur_band().to_string();
+            a.record_logged_qso(AdifRecord { band, ..qso(call) });
+        };
+        work(&mut a, "K1ABC");
+        assert_eq!(a.session_counts(), (1, 1));
+        a.apply_command("activate event W1AW W1AW/0");
+        assert_eq!(a.session_counts(), (0, 0));
+        work(&mut a, "K2ABC");
+        work(&mut a, "K3ABC");
+        assert_eq!(a.session_counts(), (2, 2));
+        a.apply_command("activate off");
+        assert_eq!(a.session_counts(), (1, 1));
+        a.apply_command("activate event W1AW W1AW/0");
+        assert_eq!(a.session_counts(), (2, 2), "kept for the rest of the session");
+    }
+
+    #[test]
+    fn a_new_cq_takes_the_preferred_slot() {
+        let dir = TempDir::new().unwrap();
+        let mut a = app(&dir, &[]);
+        a.qso.tx_even = false;
+        press(&mut a, KeyCode::Char('C'));
+        assert!(a.qso.tx_even, "even unless told otherwise");
+        a.apply_command("cq-slot odd");
+        a.apply_command("cq");
+        assert!(!a.qso.tx_even);
+        a.qso.tx_even = true;
+        press(&mut a, KeyCode::Char('O'));
+        assert!(!a.qso.tx_even);
+        press(&mut a, KeyCode::Char('E'));
+        assert!(a.qso.tx_even, "E still flips a running CQ");
+    }
+
+    #[test]
     fn aborted_tx_is_not_counted_or_logged() {
         let dir = TempDir::new().unwrap();
         let mut a = app(&dir, &[]);
@@ -5831,7 +5890,7 @@ mod safety_tests {
         a.on_tx_aborted();
         assert!(!a.tx_in_progress);
         assert!(!a.qso.logged_current_dx, "their RR73 never went out");
-        assert_eq!(a.session_qsos, 0);
+        assert_eq!(a.session_counts().0, 0);
         assert_eq!(a.qso.dx_call, "K6JJ", "still being worked");
     }
 

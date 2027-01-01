@@ -319,6 +319,10 @@ pub struct Config {
     #[arg(long)]
     pub event_upload: bool,
 
+    /// Start a CQ or a Run on the odd slot (even by default)
+    #[arg(long)]
+    pub cq_odd: bool,
+
     /// Awards the Wanted sort chases, highest priority first: a250, was, dxcc, grid, wpx
     #[arg(long, default_value = crate::awards::DEFAULT_AWARDS)]
     pub awards: String,
